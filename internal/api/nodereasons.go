@@ -46,6 +46,16 @@ const (
 	// NotAppliedPrefix): the deployment that asked is not applied yet, and
 	// stays open (tracking.go). The reason of the apply's error follows.
 	notAppliedYet = "Not applied yet. "
+	// The reasons of an image the node gives up, or is having beside its
+	// apply (runtime/docker's imagejobs.go): watchGivenUpPulls and the
+	// service watch know them.
+	reasonPullGivenUp  = "The node gave up pulling %s: the registry sent too little of it for too long."
+	reasonCheckGivenUp = "The node gave up asking the registry whether the organisation may use %s: it did not answer in time."
+	reasonPullBackoff  = "The node gave up pulling an image of this app a while ago, so it does not pull %s yet: " + pullRetryWhen
+	pullRetryWhen      = "it tries again by itself 15 minutes after giving up, then after 30, doubling up to 4 hours; a deploy of the app meanwhile waits for that too."
+	reasonPulling      = "The node is pulling %s; the deploy goes on once it has it."
+	reasonAppWaits     = "Not changed yet: another service or resource of its app waits for its image, which the node is pulling."
+	reasonNetworkWaits = "Not changed yet: a network it joins is kept as it was while another app on it waits for its image."
 	// containerGone is the reason of a deployment whose container the node
 	// no longer has, though nothing failed to apply: something removed it
 	// after the node made it.
@@ -156,10 +166,18 @@ var dockerReasons = []dockerReason{
 		say: said("It started, but its health check did not pass in time.")},
 	{name: "health check not run", strength: isExact, match: re(`health check in \S+ failed \(the check could not be started`),
 		say: said("It started, but its health check could not be run in it.")},
-	{name: "pull given up", strength: isExact, match: re(`^pull image \S+: the (pull (made no progress for|took too long in)|registry did not answer in) \d`),
-		say: ofImage("The node gave up pulling %s: the registry sent too little of it for too long.")},
-	{name: "pull given up earlier", strength: isExact, match: re(`^pull image \S+: the pull was given up earlier; it is tried again after \S+, or at the app's next deploy`),
-		say: ofImage("The node gave up pulling %s a while ago, and tries again later, or at the app's next deploy.")},
+	{name: "pull given up", strength: isExact, match: re(`^pull image \S+: the pull (made no progress for|took too long in) \d`),
+		say: ofImage(reasonPullGivenUp)},
+	{name: "registry check given up", strength: isExact, match: re(`^pull image \S+: the registry did not answer in \d`),
+		say: ofImage(reasonCheckGivenUp)},
+	{name: "pull given up earlier", strength: isExact, match: re(`^pull image \S+: the pull was given up earlier; it is tried again after \S+`),
+		say: ofImage(reasonPullBackoff)},
+	{name: "image being pulled", strength: isExact, match: re(`^the image .* is being pulled`),
+		say: ofImage(reasonPulling)},
+	{name: "app waits for an image", strength: isExact, match: re(`^another container of its app waits for its image`),
+		say: said(reasonAppWaits)},
+	{name: "network kept for a waiting app", strength: isExact, match: re(`^its network \S+ is kept as it is while an app on it waits for its image`),
+		say: said(reasonNetworkWaits)},
 	{name: "registry not reached", strength: isExact, match: re(`^(pull )?image .*: nothing is sent there: `),
 		say: ofImage("The node did not contact the registry of %s: its address is not one the node may send its logins to now.")},
 	{name: "network kept for a held app", strength: isExact, match: re(`^not applied: its network \S+ is kept as it is, as an app held back runs on it`),

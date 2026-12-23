@@ -494,14 +494,34 @@ func (s *Service) watchNetworkConflicts(ctx context.Context, n store.Node, rep R
 	return errors.Join(errs...)
 }
 
-// pullGivenUpEnd is how the sentence of a pull the node gave up ends
-// (dockerReasons' "pull given up").
-const pullGivenUpEnd = ": the registry sent too little of it for too long."
-
 // pullGivenUpBody is node.pull_given_up's text.
-const pullGivenUpBody = "The node gave up pulling an image of this app, after waiting for it: the deploys, runs and backups of " +
-	"every organisation on the node waited meanwhile. It tries the image again after a while, or at the app's next deploy. " +
-	"If it keeps doing so, ask the app's owner to name an image their registry serves."
+const pullGivenUpBody = "The node gave up having an image of this app: its registry sent too little of it, or did not answer, " +
+	"for too long. The node's other work went on meanwhile; the app's deploy failed, and the app runs as it was. " +
+	"The node " + pullRetryWhen + " If it keeps doing so, ask the app's owner to name an image their registry serves."
+
+// gaveUpImage reports whether reason, a container's in SheerGlass's words,
+// is an image the node gave up just now.
+func gaveUpImage(reason string) bool {
+	for _, r := range []string{reasonPullGivenUp, reasonCheckGivenUp} {
+		if _, end, ok := strings.Cut(r, "%s"); ok && strings.HasSuffix(reason, end) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitsForImage reports whether reason, a container's in SheerGlass's
+// words, says its app waits for an image the node is pulling: its deploy
+// is under way, and its containers being down is no incident (the pull is
+// bounded: runtime/docker's pull.go).
+func waitsForImage(reason string) bool {
+	rest, ok := strings.CutPrefix(reason, notAppliedYet)
+	if !ok {
+		return false
+	}
+	start, end, _ := strings.Cut(reasonPulling, "%s")
+	return (strings.HasPrefix(rest, start) && strings.HasSuffix(rest, end)) || rest == reasonAppWaits || rest == reasonNetworkWaits
+}
 
 // watchGivenUpPulls raises node.pull_given_up to the operators, once a day
 // per node and app, for each app whose containers n reports with a pull
@@ -509,7 +529,7 @@ const pullGivenUpBody = "The node gave up pulling an image of this app, after wa
 func (s *Service) watchGivenUpPulls(ctx context.Context, n store.Node, rep Report, now time.Time) error {
 	var names []string
 	for _, c := range rep.Containers {
-		if strings.HasSuffix(c.Error, pullGivenUpEnd) {
+		if gaveUpImage(c.Error) {
 			names = append(names, c.Name)
 		}
 	}
@@ -674,7 +694,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			}
 			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
 				state: cs, present: present, current: current, countsKnown: len(rep.Disks) > 0,
-				onPurpose: onPurpose, applying: applying, failedDeploy: failed}
+				onPurpose: onPurpose || waitsForImage(cs.Error), applying: applying, failedDeploy: failed}
 			if err := s.watchContainer(ctx, sc, w, now); err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
 			}

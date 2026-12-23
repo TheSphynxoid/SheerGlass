@@ -911,3 +911,21 @@ func TestStatusHasOneDeadline(t *testing.T) {
 		t.Errorf("%d deadlines", made.Load())
 	}
 }
+
+// A deployment that waits says why, once, while the CLI waits for it.
+func TestDeploySaysWhyItWaits(t *testing.T) {
+	h := newHarness(t)
+	var got api.DeployRequest
+	why := "sg-shop-web: Not applied yet. The node is pulling registry.test/me/shop-web@sha256:1; the deploy goes on once it has it."
+	h.serveDeploy(t, &got, nil,
+		api.DeploymentStatus{ID: "d-1", App: "shop", State: "running", Error: why},
+		api.DeploymentStatus{ID: "d-1", App: "shop", State: "running", Error: why},
+		api.DeploymentStatus{ID: "d-1", App: "shop", State: "done"})
+	dir := writeSpec(t, shopSpec)
+	if code := h.run("deploy", "--dir", dir, "--image", "web=registry.test/me/shop-web@sha256:1", "--image", "api=r/a@sha256:2"); code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, h.stderr)
+	}
+	if n := strings.Count(h.stderr.String(), "deployment d-1: "+why+"\n"); n != 1 {
+		t.Errorf("stderr says why %d times:\n%s", n, h.stderr)
+	}
+}

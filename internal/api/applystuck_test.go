@@ -164,3 +164,46 @@ func TestGivenUpPullTellsTheOperators(t *testing.T) {
 		routeAt(t, f.svc, now)
 	}
 }
+
+// An app whose image the node is pulling beside its apply waits: its
+// deploy stays open and says so, its containers that are not there yet
+// raise nothing however long the pull takes, and a pull given up fails
+// the deploy with the reason.
+func TestDeployWaitsForItsImage(t *testing.T) {
+	f := newSvcFixture(t, false)
+	// The deployment began at the test's start, by the watch's clock.
+	sc, ctx := allApps(f.st, org), context.Background()
+	deps, err := sc.Deployments(ctx, "galerie")
+	if err != nil || len(deps) == 0 {
+		t.Fatal(deps, err)
+	}
+	deps[0].StartedAt = f.t0
+	if err := sc.PutDeployment(ctx, deps[0]); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.with(func(c *ContainerState) {
+		c.State, c.Health = "", ""
+		c.Error = "not applied: container " + c.Name + ": the image registry.example.net/galerie-api:9 is being pulled"
+	})
+	for d := time.Duration(0); d <= 55*time.Minute; d += 5 * time.Minute {
+		now := f.t0.Add(d)
+		f.report(t, waiting, now)
+		for _, k := range []notify.Kind{notify.ServiceDown, notify.DeployFailed, notify.NodeApplyStuck, notify.NodePullGivenUp} {
+			if es := f.tick(t, now, k); len(es) != 0 {
+				t.Fatalf("after %s: %s raised for a pull under way: %+v", d, k, es)
+			}
+		}
+		dep := latest(t, f.fixture, "galerie")
+		if dep.State != DeployRunning || !strings.Contains(dep.Error, "The node is pulling") {
+			t.Fatalf("after %s: deployment %s: %q, want running, pulling", d, dep.State, dep.Error)
+		}
+	}
+	now := f.t0.Add(time.Hour)
+	f.report(t, f.with(func(c *ContainerState) {
+		c.State, c.Health = "", ""
+		c.Error = "container " + c.Name + ": pull image registry.example.net/galerie-api:9: the pull took too long in 1h0m0s"
+	}), now)
+	if dep := latest(t, f.fixture, "galerie"); dep.State != DeployFailed || !strings.Contains(dep.Error, "gave up pulling") {
+		t.Errorf("given up: deployment %s: %q", dep.State, dep.Error)
+	}
+}

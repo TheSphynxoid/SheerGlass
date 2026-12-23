@@ -257,6 +257,11 @@ func (c *CLI) follow(ctx context.Context, cl *api.Client, id string, timeout tim
 				return false, err
 			}
 			if d.State == api.DeployRunning {
+				// Why it is not applied yet (the node pulls its image, say),
+				// said once each time it changes.
+				if d.Error != "" && d.Error != waiting {
+					fmt.Fprintf(c.Stderr, "deployment %s: %s\n", id, termLine(d.Error))
+				}
 				waiting = d.Error
 			}
 			switch d.State {
