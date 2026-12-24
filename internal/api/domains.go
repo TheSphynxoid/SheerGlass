@@ -511,13 +511,25 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	}
 	// The tunnel's routes are rewritten even when neither side leaves a
 	// domain behind (a reset to a file with no domain).
-	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, true)
+	var depID string
+	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, true, &depID)
+	if h := s.afterDomainRedeploy.Load(); h != nil {
+		err = (*h)(err)
+	}
 	if err != nil && ch.unread {
 		// Nothing to go back to: what is stored now is better than a value
 		// that can't be read, and the next deploy applies it.
 		return DomainChangeResponse{}, err
 	}
 	if err != nil {
+		// Put back only when the redeploy's deployment was not stored: one
+		// that was carries the new domain, and the override stays with it.
+		if stored, serr := s.deploymentStored(ctx, sc, depID); serr != nil {
+			return DomainChangeResponse{}, errors.Join(err, serr)
+		} else if stored {
+			log.Printf("sheerglassd: api: domain change of %s/%s: its deployment %s was stored, then: %v; the new domain stays", app, service, depID, err)
+			return DomainChangeResponse{}, err
+		}
 		prev := ""
 		if ch.hadPrev {
 			prev = ch.prev
@@ -534,6 +546,22 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 		out.Warnings = append(out.Warnings, warnings...)
 	}
 	return out, nil
+}
+
+// deploymentStored reports whether deployment id ("" for none) of sc's
+// organisation is stored, read on a context that outlives the caller's (as
+// a revert is made).
+func (s *Service) deploymentStored(ctx context.Context, sc *store.Scoped, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
+	defer cancel()
+	_, err := sc.Deployment(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // deleteOldRecord deletes the tagged DNS records of host, the host a domain

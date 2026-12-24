@@ -543,3 +543,46 @@ func TestSetDomainRevertsWhenTheCallerLeaves(t *testing.T) {
 		t.Errorf("overrides = %+v, want one.example.net back", o)
 	}
 }
+
+// A domain change whose redeploy stored its deployment and failed after
+// that keeps the new domain: the override is put back only when the
+// deployment was not stored, so that what is stored and what is deployed
+// stay the same.
+func TestSetDomainKeptWhenItsDeploymentWasStored(t *testing.T) {
+	f, _ := cfFixture(t)
+	ctx := context.Background()
+	if _, err := f.owner.SetDomain(ctx, "galerie", "caddy", "one.example.net", false); err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	hook := func(err error) error {
+		if err == nil {
+			return errors.New("failed once its deployment was stored")
+		}
+		return err
+	}
+	svc.afterDomainRedeploy.Store(&hook)
+	defer svc.afterDomainRedeploy.Store(nil)
+	a := Actor{Org: org, Name: "owner", Account: "acc", Access: testAccess(org, "acc", RoleOwner)}
+	if _, err := svc.SetDomain(ctx, a, "galerie", "caddy", "two.example.net", false); err == nil {
+		t.Fatal("set succeeded")
+	}
+	o, _ := allApps(f.st, org).Overrides(ctx, "galerie")
+	if len(o) != 1 || o[0].Value != "two.example.net" {
+		t.Errorf("overrides = %+v, want two.example.net kept: its deployment was stored", o)
+	}
+	// A redeploy refused before anything was stored still puts it back.
+	refuse := func(error) error { return errors.New("refused") }
+	svc.afterDomainRedeploy.Store(&refuse)
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	before := func() { cancel() }
+	svc.beforeDeployTx.Store(&before)
+	defer svc.beforeDeployTx.Store(nil)
+	if _, err := svc.SetDomain(cancelled, a, "galerie", "caddy", "three.example.net", false); err == nil {
+		t.Fatal("set succeeded")
+	}
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != "two.example.net" {
+		t.Errorf("overrides = %+v, want two.example.net back", o)
+	}
+}

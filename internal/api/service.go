@@ -241,6 +241,7 @@ type Service struct {
 	// before the group is applied.
 	beforeDeployTx      atomic.Pointer[func()]
 	afterDeployCommit   atomic.Pointer[func()]                  // Deploy, after its transaction commits and before it publishes
+	afterDomainRedeploy atomic.Pointer[func(error) error]       // changeDomain, after its redeploy: given its error, the one the change goes on with
 	beforeGrantTx       atomic.Pointer[func()]                  // CreateToken and putInvite, before their transaction
 	beforePasswordTx    atomic.Pointer[func()]                  // ChangePassword, after the proof and before its transaction
 	beforeSignInIssue   atomic.Pointer[func()]                  // signInToken and platformToken, before their transaction
