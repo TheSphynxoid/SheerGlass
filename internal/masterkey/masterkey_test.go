@@ -80,6 +80,9 @@ func setPaths(t *testing.T) {
 }
 
 func TestLoad(t *testing.T) {
+	// A CI runner may itself run under systemd, which sets INVOCATION_ID
+	// for everything it starts: each case below sets it when it means to.
+	t.Setenv("INVOCATION_ID", "")
 	setPaths(t)
 	state := t.TempDir()
 	creds := &fakeCreds{}

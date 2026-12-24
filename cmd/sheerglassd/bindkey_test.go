@@ -378,6 +378,9 @@ func killedBind(t *testing.T) {
 // to use root otherwise; the server refuses to start without its credential,
 // names the cause and the way back, and makes nothing.
 func TestCommandsWithABoundKey(t *testing.T) {
+	// A CI runner may itself run under systemd, which sets INVOCATION_ID
+	// for everything it starts: each case below sets it when it means to.
+	t.Setenv("INVOCATION_ID", "")
 	b := newBindBox(t)
 	b.typed(b.master)
 	if _, err := b.bind(); err != nil {
