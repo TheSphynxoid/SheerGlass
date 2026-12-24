@@ -3680,6 +3680,13 @@ is a minor release with a migration. What to do and expect, in order:
   the next deploy and mount a volume of the spec there. Those of containers
   removed before stay on the node until you remove them.
 
+**Log drivers.** A node passes a container's log driver to Docker only as
+SheerGlass sets it: `local` with a size cap (every app's container),
+`json-file` (runs), and `fluentd` to sg-otel on the node's loopback (the
+telemetry node). From v0.20.2 any other driver, an option besides theirs, or a
+fluentd address off the loopback makes the node refuse its assignment, with
+the reason, changing nothing; a server's own assignments never have one.
+
 **A volume's directory is its own.** A volume is a directory under
 `<data root>/volumes`, and its container writes in it, as root if its image
 runs so. From v0.20.2 a node therefore refuses, with the reason, an

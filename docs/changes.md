@@ -55,6 +55,11 @@ release you know. The whole story of a release is in
   another's, or goes through a link: each step of a volume's path is made and
   opened without following a link. The volumes a server lays out never nest,
   so nothing changes for an operator.
+- A node passes a container's log driver to Docker only as SheerGlass sets
+  it: `json-file` and `local` with their size caps, and `fluentd` to a port on
+  the node's loopback (sg-otel). An assignment with any other driver or option
+  is refused, with the reason, and changes nothing. A server's own
+  assignments never have one.
 - A domain change onto the public entry's hostname is refused in its plan,
   before anything is stored, and a domain change whose redeploy is refused
   puts the previous domain back also when the caller has gone.

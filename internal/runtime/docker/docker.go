@@ -333,6 +333,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		if err := checkMounts(c, d.SocketImages); err != nil {
 			return err
 		}
+		if err := checkLog(c); err != nil {
+			return err
+		}
 		for _, m := range c.Mounts {
 			if m.HostPath != "" {
 				continue

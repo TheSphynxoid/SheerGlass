@@ -482,6 +482,16 @@
       "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-049",
+      "severity": "low",
+      "title": "A node passed any log driver and option from the control plane to Docker",
+      "allows": "A node's agent gave Docker the log driver and options the control plane sent, unchecked. Whoever answers for the control plane could have the root daemon write a container's output to any socket of the host, or read host files named in a driver's options. No way to take the host this way is known.",
+      "do": "Upgrade every node's agent to v0.20.2. Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }
