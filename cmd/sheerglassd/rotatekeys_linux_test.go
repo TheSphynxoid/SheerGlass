@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // Run as root over a state folder of another user: a master.key.next that a
@@ -27,7 +28,11 @@ func TestMasterRotationKeepsTheServersOwner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// What a kill between the write and the chown left.
+	// What a kill between the write and the chown left: root recorded the
+	// rotation, then wrote the key.
+	if err := upgrade.NoteRotationStarted(b.backups, madeUpNextMaster); err != nil {
+		t.Fatal(err)
+	}
 	if err := secrets.WriteNextMasterKey(b.state, madeUpNextMaster, nil); err != nil {
 		t.Fatal(err)
 	}
