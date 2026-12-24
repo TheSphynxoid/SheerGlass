@@ -522,6 +522,16 @@
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
+    },
+    {
+      "id": "SG-2026-053",
+      "severity": "low",
+      "title": "A node could check another host than the one an sftp backup reaches",
+      "allows": "On a node where a network pins a range, the agent told the host behind an sftp: alias by ssh -G without the repository's user and port, which restic gives its ssh. A Match user or Match localuser block of root's ssh config could so send the backup, and its repository's password, to a host inside the pinned range, where an app can stand in for it, while the check passed for another.",
+      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, on a node where a network pins a range, keep Match blocks out of root's ssh config for the hosts of backup targets, or name their host under backup_hosts in agent.yaml.",
+      "affected": [{"from": "v0.20.2", "to": "v0.20.2"}],
+      "fixed": ["v0.20.3"],
+      "fixed_from": "v0.20.3"
     }
   ]
 }

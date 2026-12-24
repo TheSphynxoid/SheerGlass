@@ -12,11 +12,12 @@ import (
 func tools(ssh map[string]string, rclone string) func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		switch {
-		case name == "ssh" && len(args) == 2 && args[0] == "-G":
-			if out, ok := ssh[args[1]]; ok {
+		case name == "ssh" && len(args) >= 3 && args[0] == "-G" && args[len(args)-2] == "--":
+			alias := args[len(args)-1]
+			if out, ok := ssh[alias]; ok {
 				return []byte(out), nil
 			}
-			return []byte("hostname " + args[1] + "\nport 22\n"), nil
+			return []byte("hostname " + alias + "\nport 22\n"), nil
 		case name == "rclone" && slices.Equal(args, []string{"config", "dump"}):
 			return []byte(rclone), nil
 		}
@@ -108,6 +109,55 @@ func TestAliasIsNotTheHostWhenSSHCantSay(t *testing.T) {
 		}
 		if !strings.Contains(reason, "ssh") || !strings.Contains(reason, "backup_hosts") {
 			t.Errorf("ssh -G %s: reason %q", why, reason)
+		}
+	}
+}
+
+// ssh -G is asked with the repository's user and port (-l, -p), as restic's
+// ssh is run with them: a Match user block of root's ssh config sends the
+// alias where it sends restic. A user or a port that isn't plain is never
+// passed, and the host is then not known.
+func TestSSHIsAskedWithTheRepositorysUserAndPort(t *testing.T) {
+	var asked [][]string
+	h := RepoHosts{
+		Getenv: func(string) string { return "" },
+		Output: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			asked = append(asked, slices.Clone(args))
+			host := "public.example.net"
+			if slices.Contains(args, "-l") && args[slices.Index(args, "-l")+1] == "backup" {
+				host = "10.50.0.9" // Match user backup
+			}
+			return []byte("hostname " + host + "\nport 22\n"), nil
+		},
+	}
+	ctx := context.Background()
+	for repo, want := range map[string]struct {
+		host string
+		args []string
+	}{
+		"sftp:backup@offsite:/srv/restic":      {"10.50.0.9", []string{"-G", "-l", "backup", "--", "offsite"}},
+		"sftp://backup@offsite:2222//srv":      {"10.50.0.9", []string{"-G", "-l", "backup", "-p", "2222", "--", "offsite"}},
+		"sftp://backup:pw@offsite:2222//srv":   {"10.50.0.9", []string{"-G", "-l", "backup", "-p", "2222", "--", "offsite"}},
+		"sftp://offsite:2222//srv":             {"public.example.net", []string{"-G", "-p", "2222", "--", "offsite"}},
+		"sftp:offsite:/srv/restic":             {"public.example.net", []string{"-G", "--", "offsite"}},
+		"sftp:other@backup@offsite:/srv":       {"", nil},
+		"sftp://-oProxyCommand=x@offsite//srv": {"", nil},
+	} {
+		asked = nil
+		got, known, why := h.Host(ctx, repo)
+		if want.args == nil {
+			if known || len(asked) > 0 {
+				t.Errorf("%s: told %q after asking ssh %q, want it unknown and ssh not asked", repo, got, asked)
+			} else if !strings.Contains(why, "backup_hosts") {
+				t.Errorf("%s: why %q", repo, why)
+			}
+			continue
+		}
+		if !known || got != want.host || len(asked) != 1 || !slices.Equal(asked[0], want.args) {
+			t.Errorf("%s: %q (known %v, %s) after asking ssh %q, want %q after %q", repo, got, known, why, asked, want.host, want.args)
+		}
+		if strings.Contains(strings.Join(asked[0], " "), "pw") {
+			t.Errorf("%s: the password reached ssh's arguments: %q", repo, asked[0])
 		}
 	}
 }

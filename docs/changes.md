@@ -24,6 +24,11 @@ release you know. The whole story of a release is in
   full check asked for, an import and a restore are now stopped after 24
   hours, failed with that reason; a node whose imports need longer sets
   `backup_long_timeout` in its `agent.yaml`.
+- A node asks `ssh -G` with an sftp repository's user and port, as restic
+  runs ssh, so a `Match user` block of root's ssh config sends the check
+  where it sends the backup. A repository whose user or port isn't plain
+  (letters, digits, `.`, `_`, `-`; a number) is refused where a network pins
+  a range, with the reason.
 
 ## v0.20.2
 

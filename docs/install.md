@@ -3387,7 +3387,10 @@ app is held back, or that backup fails, with the reason, until the pin or
 the address changes. The ingress node's `sg-edge` always pins
 `ingress.edge_subnet`, so this holds on that node whatever the apps pin.
 From v0.20.2 the node tells the host behind an `sftp:` host alias by ssh's
-own config (`ssh -G <alias>`, as root, as restic runs ssh), and behind an
+own config (`ssh -G <alias>`, as root, as restic runs ssh; from v0.20.3
+with the repository's user and port, `-l <user> -p <port>`, as restic gives
+them, so that a `Match user` or `Match localuser` block sends both to the
+same host; a user or a port that isn't plain is refused), and behind an
 `rclone:` remote by rclone's (`rclone config dump`, for `sftp`, `ftp`,
 `smb`, `webdav`, `http`, `s3` with an `endpoint`, `swift` and `b2` remotes,
 and through `crypt`, `alias`, `chunker`, `compress`, `hasher` and `cache`

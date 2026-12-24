@@ -149,13 +149,14 @@ func TestAliasesAndRemotesAreToldNotRefused(t *testing.T) {
 	d.ToolOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch name {
 		case "ssh":
-			switch args[1] {
+			alias := args[len(args)-1] // ssh -G [-l user] [-p port] -- alias
+			switch alias {
 			case "backupbox":
 				return []byte("hostname far.lan\n"), nil
 			case "sneaky":
 				return []byte("hostname inside.lan\n"), nil
 			}
-			return []byte("hostname " + args[1] + "\n"), nil
+			return []byte("hostname " + alias + "\n"), nil
 		case "rclone":
 			return []byte(`{"offsite": {"type": "sftp", "host": "files.example.net", "pass": "hunter2"},
 				"inner": {"type": "sftp", "host": "inside.lan"},

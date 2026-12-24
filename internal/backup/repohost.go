@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -147,7 +148,11 @@ func (h RepoHosts) Host(ctx context.Context, repo string) (host string, known bo
 	case !isURL(repo):
 		return host, known, ""
 	case scheme == "sftp" && known:
-		return h.sshHost(ctx, host)
+		user, port, ok := sshUserPort(rest)
+		if !ok {
+			return "", false, "an sftp repository's user and port must be plain (letters, digits, . _ -; a number)" + declareHint
+		}
+		return h.sshHost(ctx, host, user, port)
 	case scheme == "rclone":
 		name, _, _ := strings.Cut(rest, ":")
 		if d := h.Declared[name]; d != "" && name != "" {
@@ -163,9 +168,48 @@ func (h RepoHosts) Host(ctx context.Context, repo string) (host string, known bo
 	return host, known, ""
 }
 
+// sshUser is a user name a node passes to ssh.
+var sshUser = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
+
+// sshUserPort are the user and the port of an sftp repository, rest being
+// what follows "sftp:": what restic gives its ssh (-l, -p), never a
+// password. ok is false when either is there but isn't plain (sshUser, a
+// port number).
+func sshUserPort(rest string) (user, port string, ok bool) {
+	if strings.HasPrefix(rest, "//") {
+		u, err := url.Parse("sftp:" + rest)
+		if err != nil {
+			return "", "", false
+		}
+		if u.User != nil {
+			user = u.User.Username()
+		}
+		port = u.Port()
+	} else {
+		hp, _, found := strings.Cut(rest, ":/")
+		if !found {
+			hp, _, _ = strings.Cut(rest, ":")
+		}
+		if i := strings.LastIndex(hp, "@"); i >= 0 {
+			user = hp[:i]
+		}
+	}
+	if user != "" && !sshUser.MatchString(user) {
+		return "", "", false
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", "", false
+		}
+	}
+	return user, port, true
+}
+
 // sshHost is the host ssh connects to for the sftp host alias, by its
-// config (ssh -G). A URL's host (sftp://) goes through ssh's config too.
-func (h RepoHosts) sshHost(ctx context.Context, alias string) (string, bool, string) {
+// config (ssh -G), asked with the repository's user and port as restic's
+// ssh is run with them, so that a Match block of the config resolves alike.
+// A URL's host (sftp://) goes through ssh's config too.
+func (h RepoHosts) sshHost(ctx context.Context, alias, user, port string) (string, bool, string) {
 	if strings.HasPrefix(alias, "-") {
 		return "", false, "an sftp host may not begin with -" + declareHint
 	}
@@ -175,7 +219,14 @@ func (h RepoHosts) sshHost(ctx context.Context, alias string) (string, bool, str
 	if h.Output == nil {
 		return "", false, "ssh can't be asked here where the sftp host " + alias + " goes" + declareHint
 	}
-	out, err := h.Output(ctx, "ssh", "-G", alias)
+	args := []string{"-G"}
+	if user != "" {
+		args = append(args, "-l", user)
+	}
+	if port != "" {
+		args = append(args, "-p", port)
+	}
+	out, err := h.Output(ctx, "ssh", append(args, "--", alias)...)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 		// The alias's own name is never taken for the host: ssh's config
