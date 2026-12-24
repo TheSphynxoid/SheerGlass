@@ -44,9 +44,15 @@ restic_path: restic
 # check or one prune may run. One that runs longer is stopped and reported
 # as failed (an alert), and the node's next backup goes on: a database
 # table kept locked or a huge file in one app's volume never holds the
-# others' backups back. Raise it if a large volume's first backup to a slow
-# target needs longer. A Go duration, at least 1m. (default: 6h)
+# others' backups back. The organisations on the node take turns, one job
+# each, so one organisation's work holds another's back by one job at most.
+# Raise it if a large volume's first backup to a slow target needs longer.
+# A Go duration, at least 1m. (default: 6h)
 backup_timeout: 6h
+
+# The same for one import, restore or full check asked for, which can take
+# longer. (default: 24h)
+backup_long_timeout: 24h
 
 # A backup reads a volume, and an import or a restore writes it, as root
 # while the app's containers can change it. From v0.20.3 they run where no

@@ -86,8 +86,10 @@ type due struct {
 
 // Scheduler runs a node's backup jobs on their schedules, their weekly
 // checks and on-demand requests, one at a time, and reports every result.
-// SetJobs and Request may be called from any goroutine; the work runs in
-// Run's (or the caller of Tick's) goroutine.
+// The organisations on the node take turns, one piece of work each (turns),
+// so one organisation's work holds another's back by one job at most, each
+// bounded in time. SetJobs and Request may be called from any goroutine; the
+// work runs in Run's (or the caller of Tick's) goroutine.
 type Scheduler struct {
 	// Secrets returns the held assignment's secret values (its containers'
 	// env), which a tool's text may quote. It is asked only when an error's
@@ -134,6 +136,10 @@ type Scheduler struct {
 	// as failed, and the work after it goes on. Clock times it; the real
 	// clock when nil.
 	JobTimeout time.Duration
+	// LongJobTimeout bounds each import, restore and full check asked for
+	// (agent.yaml backup_long_timeout); DefaultLongJobTimeout when 0. One
+	// that runs longer is stopped and reported as failed.
+	LongJobTimeout time.Duration
 	// BoundDirs lists the directories below the volumes folder that a
 	// container on the node binds (the runtime's). An import or a restore
 	// writes into a volume's directory only when it neither holds nor lies
@@ -162,7 +168,35 @@ type Scheduler struct {
 	repoChecked map[string]error
 	// namesMigrated: migrateNames has run (once there were jobs).
 	namesMigrated bool
+	// queues is each organisation's work waiting for its turn, in the
+	// order it runs (by its class, then as it came); queued names the
+	// scheduled work among it (key|backup, key|check), which is never
+	// queued twice; turn is the organisation whose turn was the last.
+	queues map[string][]work
+	queued map[string]bool
+	turn   string
 }
+
+// work is one piece of an organisation's backup work: a request (req), or
+// a scheduled backup or check of the job keyed job.
+type work struct {
+	class int
+	job   string
+	check bool
+	req   *Request
+}
+
+// The classes of work, in the order an organisation's turns take them:
+// backups and quick checks asked for, due dumps, due volume backups, due
+// weekly checks, then imports, restores and full checks asked for, which can
+// take hours.
+const (
+	classAsked = iota
+	classDump
+	classVolume
+	classCheck
+	classLong
+)
 
 // NewScheduler returns a Scheduler that reports results through report.
 func NewScheduler(r *Restic, exec Execer, dataRoot, stateDir string, report func(context.Context, Result) error) *Scheduler {
@@ -297,65 +331,151 @@ func jobOf(jobs []model.BackupJob, r Request) int {
 	return i
 }
 
-// Tick delivers undelivered results and runs, one at a time: queued
-// backups and quick checks, every backup that is due (database dumps
-// before volumes), every weekly check that is due, queued imports and full
-// checks, then the weekly prunes. At the first tick, what jobs missed
-// while the agent was down runs at once (see missed).
+// Tick delivers undelivered results, then runs the work there is, one piece
+// at a time, until none is left: each organisation's queued backups and
+// quick checks, its due backups (database dumps before volumes), its due
+// weekly checks, then its queued imports, restores and full checks. The
+// organisations take turns, one piece each (round): what one of them has
+// waits for one piece of each other's at most, never for all of it. Work
+// that comes due or is asked for meanwhile joins its organisation's queue
+// before the next round. The weekly prunes run once no work is left, after
+// the checks. At the first tick, what jobs missed while the agent was down runs at once (see
+// missed).
 func (s *Scheduler) Tick(ctx context.Context) {
 	s.load()
 	s.repoChecked = nil
 	s.flush(ctx)
+	startup := !s.started
+	s.started = true
+	jobs := s.gather(startup)
+	for ctx.Err() == nil && s.round(ctx) {
+		jobs = s.gather(false)
+	}
+	s.prune(ctx, jobs, startup)
+}
+
+// gather takes the jobs and the requests there are now and queues, each in
+// its organisation's queue, the requests and the scheduled work that is
+// due (or, at startup, was missed). It returns the jobs.
+func (s *Scheduler) gather(startup bool) []model.BackupJob {
 	s.mu.Lock()
 	jobs, reqs := s.jobs, s.reqs
 	s.reqs = nil
 	s.mu.Unlock()
 	s.migrateNames(jobs)
-
-	startup := !s.started
-	s.started = true
 	missed := s.missed(jobs, startup)
-
-	// Requested backups and quick checks run first; imports and full
-	// checks, which can take hours, run after the scheduled work due now.
-	var long []Request
 	for _, r := range reqs {
+		class := classAsked
 		if r.Kind == KindImport || r.Kind == KindCheckFull {
-			long = append(long, r)
-			continue
+			class = classLong
 		}
-		s.request(ctx, jobs, r)
+		org := r.Org
+		if i := jobOf(jobs, r); i >= 0 {
+			org = jobs[i].Org // a request of a server older than A2b names none
+		}
+		s.enqueue(org, work{class: class, req: &r})
 	}
-
-	// Small first: every due database dump before any volume, so a large
-	// media volume never holds the night's dumps back, then the checks.
-	order := slices.Clone(jobs)
-	slices.SortStableFunc(order, func(a, b model.BackupJob) int {
-		return cmpBool(a.Kind != model.BackupPostgres, b.Kind != model.BackupPostgres)
-	})
-	for _, j := range order {
-		if j.Off || ctx.Err() != nil {
+	for _, j := range jobs {
+		if j.Off {
 			continue
 		}
 		k := key(j)
 		if due := s.isDue(k+"|backup", j.Schedule, s.now()); due || missed[k].backup {
-			s.backup(ctx, j, "")
+			class := classVolume
+			if j.Kind == model.BackupPostgres {
+				class = classDump // small: a large volume never holds the night's dumps back
+			}
+			s.enqueue(j.Org, work{class: class, job: k})
+		}
+		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); due || missed[k].check {
+			s.enqueue(j.Org, work{class: classCheck, job: k, check: true})
 		}
 	}
-	for _, j := range order {
-		if j.Off || ctx.Err() != nil {
-			continue
-		}
-		k := key(j)
-		if due := s.isDue(k+"|check", WeeklyCheck, s.now()); (due || missed[k].check) && !s.stateOf(k).LastOK.IsZero() {
-			s.check(ctx, j, false, "")
-		}
-	}
+	return jobs
+}
 
-	for _, r := range long {
-		s.request(ctx, jobs, r)
+// queuedKey names scheduled work w in queued.
+func (w work) queuedKey() string {
+	if w.check {
+		return w.job + "|check"
 	}
-	s.prune(ctx, jobs, startup)
+	return w.job + "|backup"
+}
+
+// enqueue puts w in org's queue, after the work of its class and of every
+// class before it. Scheduled work already queued is not queued again.
+func (s *Scheduler) enqueue(org string, w work) {
+	if s.queues == nil {
+		s.queues, s.queued = map[string][]work{}, map[string]bool{}
+	}
+	if w.req == nil {
+		if s.queued[w.queuedKey()] {
+			return
+		}
+		s.queued[w.queuedKey()] = true
+	}
+	q := s.queues[org]
+	at := len(q)
+	for at > 0 && q[at-1].class > w.class {
+		at--
+	}
+	s.queues[org] = slices.Insert(q, at, w)
+}
+
+// round gives each organisation with work queued its turn, in the order of
+// their ids from the one after the last turn's: one piece of its work each.
+// It reports whether there was any.
+func (s *Scheduler) round(ctx context.Context) bool {
+	var orgs []string
+	for org, q := range s.queues {
+		if len(q) > 0 {
+			orgs = append(orgs, org)
+		}
+	}
+	if len(orgs) == 0 {
+		return false
+	}
+	slices.Sort(orgs)
+	first, _ := slices.BinarySearch(orgs, s.turn)
+	if first < len(orgs) && orgs[first] == s.turn {
+		first++
+	}
+	for i := range orgs {
+		if ctx.Err() != nil {
+			break
+		}
+		org := orgs[(first+i)%len(orgs)]
+		w := s.queues[org][0]
+		s.queues[org] = s.queues[org][1:]
+		if len(s.queues[org]) == 0 {
+			delete(s.queues, org)
+		}
+		s.turn = org
+		s.do(ctx, w)
+	}
+	return true
+}
+
+// do runs w with the jobs there are now: a job that was dropped or turned
+// off meanwhile has no scheduled work, and a weekly check none before the
+// job's first successful backup.
+func (s *Scheduler) do(ctx context.Context, w work) {
+	s.mu.Lock()
+	jobs := s.jobs
+	s.mu.Unlock()
+	if w.req != nil {
+		s.request(ctx, jobs, *w.req)
+		return
+	}
+	delete(s.queued, w.queuedKey())
+	i := slices.IndexFunc(jobs, func(j model.BackupJob) bool { return key(j) == w.job })
+	switch {
+	case i < 0 || jobs[i].Off:
+	case !w.check:
+		s.backup(ctx, jobs[i], "")
+	case !s.stateOf(w.job).LastOK.IsZero():
+		s.check(ctx, jobs[i], false, "")
+	}
 }
 
 // request runs one queued request.
@@ -378,17 +498,6 @@ func (s *Scheduler) request(ctx context.Context, jobs []model.BackupJob, r Reque
 	default:
 		s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
 	}
-}
-
-// cmpBool orders false before true.
-func cmpBool(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case !a:
-		return -1
-	}
-	return 1
 }
 
 // prune prunes each repository the node's jobs have backed up to, once a
@@ -429,7 +538,7 @@ func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup b
 func (s *Scheduler) pruneHeld(ctx context.Context, t model.BackupTarget) error {
 	release := s.hold()
 	defer release()
-	pctx, timedOut, end := s.bounded(ctx)
+	pctx, timedOut, end := s.bounded(ctx, false)
 	defer end()
 	return timedOut(s.Restic.Prune(pctx, t))
 }
@@ -439,16 +548,27 @@ func (s *Scheduler) pruneHeld(ctx context.Context, t model.BackupTarget) error {
 // backup_timeout.
 const DefaultJobTimeout = 6 * time.Hour
 
+// DefaultLongJobTimeout is how long one import, restore or full check asked
+// for may run on a node when agent.yaml sets no backup_long_timeout.
+const DefaultLongJobTimeout = 24 * time.Hour
+
 // errJobTimeout is the cause of a job's context ended by its time limit.
 var errJobTimeout = errors.New("backup job time limit")
 
-// bounded is ctx ended after JobTimeout, by the scheduler's clock. timedOut
+// bounded is ctx ended after JobTimeout (LongJobTimeout for long work: an
+// import, a restore or a full check), by the scheduler's clock. timedOut
 // turns the error of work that ran out of that time into one that says so
 // (and leaves any other as it is); end releases the timer.
-func (s *Scheduler) bounded(ctx context.Context) (jctx context.Context, timedOut func(error) error, end func()) {
-	d := s.JobTimeout
+func (s *Scheduler) bounded(ctx context.Context, long bool) (jctx context.Context, timedOut func(error) error, end func()) {
+	d, what, setting := s.JobTimeout, "a backup, check or prune", "backup_timeout"
 	if d <= 0 {
 		d = DefaultJobTimeout
+	}
+	if long {
+		d, what, setting = s.LongJobTimeout, "an import, a restore or a full check", "backup_long_timeout"
+		if d <= 0 {
+			d = DefaultLongJobTimeout
+		}
 	}
 	c := s.Clock
 	if c == nil {
@@ -467,7 +587,7 @@ func (s *Scheduler) bounded(ctx context.Context) (jctx context.Context, timedOut
 	}()
 	timedOut = func(err error) error {
 		if err != nil && ctx.Err() == nil && errors.Is(context.Cause(jctx), errJobTimeout) {
-			return fmt.Errorf("stopped after %s, the longest a backup, check or prune may run on this node (agent.yaml backup_timeout)", d)
+			return fmt.Errorf("stopped after %s, the longest %s may run on this node (agent.yaml %s)", d, what, setting)
 		}
 		return err
 	}
@@ -587,7 +707,7 @@ func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string)
 	var out []Result
 	release := s.hold()
 	defer release()
-	jctx, timedOut, end := s.bounded(ctx)
+	jctx, timedOut, end := s.bounded(ctx, false)
 	defer end()
 	for _, t := range j.Targets {
 		size, err := s.backupTo(jctx, j, t)
@@ -613,12 +733,8 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 	var out []Result
 	release := s.hold()
 	defer release()
-	// A full check, asked for, may take as long as it takes; the weekly
-	// checks and those of a backup are bounded.
-	cctx, timedOut, end := ctx, func(err error) error { return err }, func() {}
-	if !full {
-		cctx, timedOut, end = s.bounded(ctx)
-	}
+	// A full check, asked for, may take longer than a quick one.
+	cctx, timedOut, end := s.bounded(ctx, full)
 	defer end()
 	for _, t := range j.Targets {
 		r := s.result(j, t, kind, reqID, timedOut(s.checkOn(cctx, j, t, full, reqID != "")))

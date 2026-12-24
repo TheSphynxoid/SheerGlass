@@ -218,7 +218,9 @@ func (s *Scheduler) runImport(ctx context.Context, jobs []model.BackupJob, r Req
 func (s *Scheduler) importHeld(ctx context.Context, j model.BackupJob, im ImportSpec, res *ImportResult) error {
 	release := s.hold()
 	defer release()
-	return s.importInto(ctx, j, im, res)
+	ictx, timedOut, end := s.bounded(ctx, true)
+	defer end()
+	return timedOut(s.importInto(ictx, j, im, res))
 }
 
 func (s *Scheduler) importInto(ctx context.Context, j model.BackupJob, im ImportSpec, res *ImportResult) error {

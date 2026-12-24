@@ -209,6 +209,23 @@ func TestLoadAgentBackupTimeout(t *testing.T) {
 	}
 }
 
+// backup_long_timeout is a duration of at least a minute; 0 leaves the
+// default.
+func TestLoadAgentBackupLongTimeout(t *testing.T) {
+	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))
+	if err != nil || a.BackupLongTimeout != 0 {
+		t.Fatalf("default backup_long_timeout = %v, %v", a, err)
+	}
+	a, err = LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_long_timeout: 72h\n"))
+	if err != nil || a.BackupLongTimeout != 72*time.Hour {
+		t.Errorf("backup_long_timeout = %v, %v", a, err)
+	}
+	if _, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_long_timeout: 5s\n")); err == nil ||
+		!strings.Contains(err.Error(), "backup_long_timeout") {
+		t.Errorf("5s: err = %v", err)
+	}
+}
+
 // backup_allow_symlink_follow is off unless set.
 func TestLoadAgentSymlinkFollowIsOff(t *testing.T) {
 	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))

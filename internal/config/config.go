@@ -209,6 +209,10 @@ type Agent struct {
 	// failed (a Go duration such as 6h; at least a minute). 0: the default,
 	// backup.DefaultJobTimeout.
 	BackupTimeout time.Duration `yaml:"backup_timeout"`
+	// BackupLongTimeout is how long one import, restore or full check asked
+	// for may run before the agent stops it and reports it failed (at least
+	// a minute). 0: the default, backup.DefaultLongJobTimeout.
+	BackupLongTimeout time.Duration `yaml:"backup_long_timeout"`
 	// BackupAllowSymlinkFollow lets backups, imports and restores read and
 	// write a volume as before v0.20.3 where the node can't keep them from
 	// following links inside it (a kernel older than 5.10, which has no
@@ -395,6 +399,9 @@ func LoadAgent(path string) (*Agent, error) {
 	}
 	if a.BackupTimeout != 0 && a.BackupTimeout < time.Minute {
 		return nil, fmt.Errorf("agent config: backup_timeout %s must be at least a minute", a.BackupTimeout)
+	}
+	if a.BackupLongTimeout != 0 && a.BackupLongTimeout < time.Minute {
+		return nil, fmt.Errorf("agent config: backup_long_timeout %s must be at least a minute", a.BackupLongTimeout)
 	}
 	if a.StateDir == "" {
 		a.StateDir = DefaultAgentStateDir

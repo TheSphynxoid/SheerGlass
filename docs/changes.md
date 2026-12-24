@@ -18,6 +18,12 @@ release you know. The whole story of a release is in
   failure raises `backup.failed`), until the kernel is upgraded or the
   node's `agent.yaml` sets `backup_allow_symlink_follow: true`, which runs
   them as before at the risk "Links in a volume" in install.md describes.
+- The organisations on a node take turns at its backups, one job each (a
+  backup or check of one resource, an import, a restore): one organisation's
+  many volumes no longer hold another's backups back behind all of them. A
+  full check asked for, an import and a restore are now stopped after 24
+  hours, failed with that reason; a node whose imports need longer sets
+  `backup_long_timeout` in its `agent.yaml`.
 
 ## v0.20.2
 

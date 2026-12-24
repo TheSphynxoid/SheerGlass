@@ -727,8 +727,15 @@ resources. A command that finds the repository locked by another waits up
 to an hour for it. A resource's size is measured once a week; between
 measurements it grows by what each backup added.
 
-A node runs its backups, checks and prunes one at a time, so each is
-bounded: a database's dump waits at most 10 minutes for a table another
+A node runs its backups, checks and prunes one at a time, and the
+organisations on it take turns, one piece of work each (a backup or a check
+of one resource, an import, a restore): one organisation's work holds
+another's back by one such piece at most, never by all of it, whatever the
+number of its apps and volumes. Work asked for or come due meanwhile joins
+its organisation's turns; within an organisation's turns, backups and quick
+checks asked for come first, then dumps, volumes, weekly checks, and imports,
+restores and full checks asked for last. The weekly prunes run once the rest
+is done. Each piece is bounded: a database's dump waits at most 10 minutes for a table another
 session keeps locked (`pg_dump --lock-wait-timeout`), and one backup of a
 resource (to all its targets), one scheduled check or one prune is stopped
 after 6 hours. It then fails with that reason, raising `backup.failed`, and
@@ -738,11 +745,12 @@ time, so it ends there and leaves no session open; restic is asked to stop
 (SIGINT, as Ctrl-C), which removes its lock and ends the ssh or rclone it
 started, and is killed 30 seconds later if it has not. The next restic command
 on that repository removes stale locks first (`restic unlock`, never
-`--remove-all`). A full check asked for (`sheerglass backup
-check --full`) and an import are not bounded. Should a large volume's first
-backup to a slow target need longer, raise the limit in that node's
-`/etc/sheerglass/agent.yaml` (`backup_timeout: 12h`, at least `1m`) and
-restart the agent.
+`--remove-all`). A full check asked for (`sheerglass backup check --full`),
+an import and a restore are stopped after 24 hours, as above. Should a
+large volume's first backup to a slow target need longer, raise the limit
+in that node's `/etc/sheerglass/agent.yaml` (`backup_timeout: 12h`, or
+`backup_long_timeout: 72h` for imports, restores and full checks, each at
+least `1m`) and restart the agent.
 
 ## 10. Open the UI
 

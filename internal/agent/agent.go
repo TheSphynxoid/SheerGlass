@@ -64,6 +64,9 @@ type Agent struct {
 	// BackupTimeout bounds each backup, scheduled check and prune
 	// (agent.yaml backup_timeout); backup.DefaultJobTimeout when 0.
 	BackupTimeout time.Duration
+	// BackupLongTimeout bounds each import, restore and full check
+	// (agent.yaml backup_long_timeout); backup.DefaultLongJobTimeout when 0.
+	BackupLongTimeout time.Duration
 	// BackupAllowSymlinkFollow (agent.yaml backup_allow_symlink_follow)
 	// runs the rsync of imports and restores without the guard against
 	// links in a volume where the node can't set it up.
