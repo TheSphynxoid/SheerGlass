@@ -767,8 +767,12 @@ var hostBinds = map[string]bool{"/var/run/docker.sock": true}
 // checkMounts validates c's mounts before anything changes: each binds
 // exactly one of a volume and a host path at an absolute container path;
 // a host path only for a platform container (sheerglass.app=_platform),
-// only from hostBinds and only read-only.
-func checkMounts(c model.Container) error {
+// only from hostBinds, only read-only, and only into an image the node's
+// own agent.yaml names (images, docker_socket_images). The label and the
+// image come from the control plane: the node's own list is what keeps a
+// control plane, or whoever answers for it, from giving the Docker socket,
+// which is root on the host, to an image of its choosing.
+func checkMounts(c model.Container, images []string) error {
 	for _, m := range c.Mounts {
 		fail := func(format string, args ...any) error {
 			return &containerErr{c.Name, fmt.Errorf("mount at %q: "+format, append([]any{m.ContainerPath}, args...)...)}
@@ -786,6 +790,8 @@ func checkMounts(c model.Container) error {
 			return fail("host path %s is not one SheerGlass binds", m.HostPath)
 		case !m.ReadOnly:
 			return fail("host path %s must be bound read-only", m.HostPath)
+		case !slices.Contains(images, c.Image):
+			return fail("host path %s: this node binds it only into an image its agent.yaml names under docker_socket_images, and %s is not one", m.HostPath, c.Image)
 		}
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -195,6 +196,13 @@ type Agent struct {
 	// must resolve (symlinks followed) inside one of them, and never lies in
 	// system or SheerGlass state directories, whatever the roots say.
 	ImportRoots []string `yaml:"import_roots"`
+	// DockerSocketImages are the images (each an exact reference, best by
+	// digest) a platform container may have the Docker socket bound into,
+	// read-only: sg-otel's, for an operator who set
+	// telemetry.collector_docker_socket. Empty, the default: the agent binds
+	// it into none, whatever the control plane sends. The socket is root on
+	// the host, so this is the node's own choice, not the control plane's.
+	DockerSocketImages []string `yaml:"docker_socket_images"`
 }
 
 // LegacyPath returns the yaml path in sheerglassd.yaml of a setting key
@@ -354,6 +362,11 @@ func LoadAgent(path string) (*Agent, error) {
 		}
 		if isRootPath(r) {
 			return nil, errors.New("agent config: import_roots must not contain /; name the directories imports read from")
+		}
+	}
+	for _, img := range a.DockerSocketImages {
+		if img == "" || strings.ContainsFunc(img, unicode.IsSpace) {
+			return nil, fmt.Errorf("agent config: docker_socket_images entry %q must be an image reference", img)
 		}
 	}
 	if a.StateDir == "" {

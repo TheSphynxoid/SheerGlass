@@ -87,7 +87,7 @@ func TestLogDriverSendsToFluentListener(t *testing.T) {
 	}
 }
 
-func TestHostBindOnlyForPlatformContainers(t *testing.T) {
+func TestHostBindOnlyForPlatformContainersOfNamedImages(t *testing.T) {
 	e := newEnv(t)
 	c := model.Container{
 		Name: e.name("collector"), Image: plainImage,
@@ -104,7 +104,18 @@ func TestHostBindOnlyForPlatformContainers(t *testing.T) {
 		t.Fatal("container created despite the refusal")
 	}
 
+	// A platform container's image the node does not name in agent.yaml:
+	// refused too.
 	c.Labels[resolve.LabelApp] = resolve.PlatformApp
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err == nil ||
+		!strings.Contains(err.Error(), "docker_socket_images") {
+		t.Fatalf("platform container of an image not named: err = %v", err)
+	}
+	if e.exists(c.Name) {
+		t.Fatal("container created despite the refusal")
+	}
+
+	e.d.SocketImages = []string{plainImage}
 	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err != nil {
 		t.Fatal(err)
 	}

@@ -127,7 +127,8 @@ func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string
 	if err := checkEnv(c.Env); err != nil {
 		return fail("%w", err)
 	}
-	if err := checkMounts(c); err != nil {
+	// A run never binds a host path: no image is named for one.
+	if err := checkMounts(c, nil); err != nil {
 		return fail("%w", err)
 	}
 	dirs, err := runVolumeDirs(spec, dataRoot)

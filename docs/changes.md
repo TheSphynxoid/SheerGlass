@@ -8,6 +8,17 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.2
+
+- An agent binds the Docker socket into no container unless its own
+  `agent.yaml` names the container's image under `docker_socket_images`
+  (empty by default), whatever the control plane sends. Only an operator who
+  set `telemetry.collector_docker_socket=true` is concerned: before upgrading
+  the telemetry node's agent, name sg-otel's image there, exactly as
+  `telemetry.images.otel` gives it, and restart that agent. Otherwise the
+  node refuses its assignment, with the reason, until it is named or the
+  setting is off.
+
 ## v0.20.1
 
 - v0.20.0 was tagged and not released: v0.20.1 is the first release of

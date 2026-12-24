@@ -75,6 +75,10 @@ type Driver struct {
 	// before a network with a pinned subnet is made (pinned.go). New sets
 	// ReadHostNets; nil (tests) checks none.
 	HostNets func(ctx context.Context) ([]HostNet, error)
+	// SocketImages are the images a platform container may have the Docker
+	// socket bound into (agent.yaml docker_socket_images), each an exact
+	// reference. Empty: none, whatever the assignment asks (checkMounts).
+	SocketImages []string
 	// ControlPlane is the control plane's addresses, which no pinned subnet
 	// may hold. Nil: none is known.
 	ControlPlane func(ctx context.Context) ([]netip.Addr, error)
@@ -314,7 +318,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		if err := checkEnv(c.Env); err != nil {
 			return &containerErr{c.Name, err}
 		}
-		if err := checkMounts(c); err != nil {
+		if err := checkMounts(c, d.SocketImages); err != nil {
 			return err
 		}
 		for _, m := range c.Mounts {

@@ -546,7 +546,9 @@ var registry = []Entry{
 		Type: "bool", Default: false, Example: "true",
 		Explain: "Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, " +
 			"and sg-otel has no Docker socket, which would let it read every container's environment. " +
-			"On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel.",
+			"On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel. " +
+			"From v0.20.2 the telemetry node's agent binds the socket only into an image its own agent.yaml names under docker_socket_images: " +
+			"name sg-otel's image there first, or the node refuses its assignment.",
 	}, "", func(bool) error { return nil }, func(s *Snapshot, v bool) { s.Telemetry.CollectorSocket = v }),
 	def(Entry{
 		Key: "telemetry.vl_port", Title: "Logs store port", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,

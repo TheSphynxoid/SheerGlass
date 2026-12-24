@@ -844,27 +844,31 @@ func TestCheckMounts(t *testing.T) {
 	platform := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: resolve.PlatformApp}
 	app := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop"}
 	sock := model.Mount{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock", ReadOnly: true}
+	const otel = "otel/opentelemetry-collector-contrib:0.120.0"
+	allowed := []string{otel}
 	ok := []model.Container{
-		{Name: "sg-otel", Labels: platform, Mounts: []model.Mount{sock}},
+		{Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{sock}},
 		{Name: "sg-shop-web", Labels: app, Mounts: []model.Mount{{Volume: "sg-shop-media", ContainerPath: "/data"}}},
 	}
 	for _, c := range ok {
-		if err := checkMounts(c); err != nil {
+		if err := checkMounts(c, allowed); err != nil {
 			t.Errorf("%s: %v", c.Name, err)
 		}
 	}
 	bad := map[string]model.Container{
-		"app container":   {Name: "sg-shop-web", Labels: app, Mounts: []model.Mount{sock}},
-		"unlabelled":      {Name: "sg-x", Mounts: []model.Mount{sock}},
-		"not allowlisted": {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/etc", ContainerPath: "/etc", ReadOnly: true}}},
-		"unclean path":    {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/../run/docker.sock", ContainerPath: "/s", ReadOnly: true}}},
-		"writable":        {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "/s"}}},
-		"both":            {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{Volume: "v", HostPath: "/var/run/docker.sock", ContainerPath: "/s", ReadOnly: true}}},
-		"neither":         {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{ContainerPath: "/s"}}},
-		"relative target": {Name: "sg-otel", Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "s", ReadOnly: true}}},
+		"app container":   {Name: "sg-shop-web", Image: otel, Labels: app, Mounts: []model.Mount{sock}},
+		"unlabelled":      {Name: "sg-x", Image: otel, Mounts: []model.Mount{sock}},
+		"not allowlisted": {Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{{HostPath: "/etc", ContainerPath: "/etc", ReadOnly: true}}},
+		"unclean path":    {Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/../run/docker.sock", ContainerPath: "/s", ReadOnly: true}}},
+		"writable":        {Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "/s"}}},
+		"both":            {Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{{Volume: "v", HostPath: "/var/run/docker.sock", ContainerPath: "/s", ReadOnly: true}}},
+		"neither":         {Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{{ContainerPath: "/s"}}},
+		"relative target": {Name: "sg-otel", Image: otel, Labels: platform, Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "s", ReadOnly: true}}},
+		"another image":   {Name: "sg-otel", Image: "alpine:3", Labels: platform, Mounts: []model.Mount{sock}},
+		"another tag":     {Name: "sg-otel", Image: "otel/opentelemetry-collector-contrib:latest", Labels: platform, Mounts: []model.Mount{sock}},
 	}
 	for why, c := range bad {
-		err := checkMounts(c)
+		err := checkMounts(c, allowed)
 		if err == nil {
 			t.Errorf("%s: accepted", why)
 			continue
@@ -872,6 +876,22 @@ func TestCheckMounts(t *testing.T) {
 		if !strings.Contains(err.Error(), c.Name) {
 			t.Errorf("%s: err %q does not name the container", why, err)
 		}
+	}
+}
+
+// The Docker socket is bound only into an image the node's own agent.yaml
+// names (docker_socket_images): with none named, a platform container that
+// asks for it is refused, whatever the control plane says it is.
+func TestSocketOnlyForImagesTheNodeNames(t *testing.T) {
+	platform := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: resolve.PlatformApp}
+	sock := model.Mount{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock", ReadOnly: true}
+	c := model.Container{Name: "sg-otel", Image: "otel/opentelemetry-collector-contrib:0.120.0", Labels: platform, Mounts: []model.Mount{sock}}
+	err := checkMounts(c, nil)
+	if err == nil {
+		t.Fatal("the socket was bound with no image named in agent.yaml")
+	}
+	if !strings.Contains(err.Error(), "docker_socket_images") {
+		t.Errorf("err %q does not say how to allow it", err)
 	}
 }
 

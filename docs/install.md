@@ -439,6 +439,10 @@ A node that stops polling for 3 minutes raises a critical `node.down` alert
 stopped); a node set to `availability: best-effort` (one that may sleep, such as a
 laptop) raises it as a warning instead.
 
+Leave `docker_socket_images: []` (the default): the agent then binds the
+Docker socket into no container ("sg-otel and the Docker socket" under Notes
+says when to name an image there).
+
 Leave `import_roots: []` for now. With it empty the agent refuses every
 `sheerglass resource import volume`. Before an import (for the Galerie
 takeover, before its step 4), set it to the narrowest directory holding the
@@ -4931,7 +4935,7 @@ Example: `18428`
 
 Collector reads Docker. Type: bool. Default: `false`. Scope: server. Applies: recompose.
 
-Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, and sg-otel has no Docker socket, which would let it read every container's environment. On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel.
+Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, and sg-otel has no Docker socket, which would let it read every container's environment. On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel. From v0.20.2 the telemetry node's agent binds the socket only into an image its own agent.yaml names under docker_socket_images: name sg-otel's image there first, or the node refuses its assignment.
 
 System setting: an operator saves it.
 
@@ -5127,9 +5131,25 @@ its own first value, so the switch shows no restarts. Run containers
 (`sheerglass run`) are not measured any more: sg-otel measured them, but
 nothing showed their figures (a run has no series in an app's summary), and
 they come and go faster than one measurement every 30 seconds sees. To give sg-otel the socket again on purpose (a collector
-receiver of your own that needs it), set
-`telemetry.collector_docker_socket=true`: sg-otel is recreated with the
-socket and measures the containers as before, and the agent sends nothing.
+receiver of your own that needs it), first name sg-otel's image in the
+telemetry node's `/etc/sheerglass/agent.yaml`, exactly as
+`telemetry.images.otel` gives it (best pinned by digest), and restart that
+agent:
+
+```yaml
+docker_socket_images: ["otel/opentelemetry-collector-contrib@sha256:<64 hex digits>"]
+```
+
+Then set `telemetry.collector_docker_socket=true`: sg-otel is recreated with
+the socket and measures the containers as before, and the agent sends
+nothing. From v0.20.2 the agent binds the socket into no image its own
+`agent.yaml` does not name, whatever the control plane sends: the socket is
+root on the node, so a control plane taken over, or whoever answers for it
+on a node that still polls over plain http, could otherwise run an image of
+its choosing with it. A node asked for the socket for any other image
+refuses its whole assignment, with the reason, and changes nothing. Keep
+the list empty (the default) unless you need it, and change the entry when
+you change `telemetry.images.otel`.
 
 **Docker daemon settings.** SheerGlass never edits `/etc/docker/daemon.json`,
 never restarts Docker and only touches Docker objects labelled

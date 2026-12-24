@@ -169,6 +169,29 @@ func TestLoadAgentRejects(t *testing.T) {
 	}
 }
 
+// The Docker socket goes only into the images agent.yaml names, none by
+// default.
+func TestLoadAgentDockerSocketImages(t *testing.T) {
+	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.DockerSocketImages) != 0 {
+		t.Errorf("default docker_socket_images = %q, want none", a.DockerSocketImages)
+	}
+	const img = "otel/opentelemetry-collector-contrib@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	a, err = LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\ndocker_socket_images: [\""+img+"\"]\n"))
+	if err != nil || !slices.Equal(a.DockerSocketImages, []string{img}) {
+		t.Errorf("docker_socket_images = %v, %v", a, err)
+	}
+	for _, bad := range []string{`[""]`, `["a b"]`} {
+		if _, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\ndocker_socket_images: "+bad+"\n")); err == nil ||
+			!strings.Contains(err.Error(), "docker_socket_images") {
+			t.Errorf("%s: err = %v", bad, err)
+		}
+	}
+}
+
 func TestLoadAgentRegistryAuthFile(t *testing.T) {
 	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))
 	if err != nil {

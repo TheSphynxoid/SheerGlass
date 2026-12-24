@@ -272,6 +272,16 @@
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-028",
+      "severity": "high",
+      "title": "Control of the server gave root on every node",
+      "allows": "A node's agent bound the Docker socket into any container the control plane called its own, whatever its image. Whoever controlled the server, as its own user, or answered for it to a node polling over plain HTTP, could so run an image of their choosing with the socket, which is root on the node: on every node, other organisations' shared nodes included.",
+      "do": "Upgrade every node's agent to v0.20.2, also on v0.19 and v0.18. An agent then binds the socket only into an image its own agent.yaml names (docker_socket_images, empty by default); with telemetry.collector_docker_socket on, name sg-otel's image there first. Until then, have every node speak HTTPS to the control plane, and keep the server's user to the server.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }

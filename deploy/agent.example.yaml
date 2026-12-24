@@ -54,3 +54,13 @@ rsync_path: rsync
 #   import_roots: ["/data/galerie"]
 # then restart the agent. Empty it again once the imports are done.
 import_roots: []
+
+# The images a platform container may have the Docker socket bound into,
+# read-only. Empty (the default): none, whatever the control plane asks. The
+# socket is root on this machine, so only this file may allow it. Needed only
+# on the telemetry node, and only with telemetry.collector_docker_socket=true:
+# name sg-otel's image exactly as telemetry.images.otel gives it, best pinned
+# by digest, for example
+#   docker_socket_images: ["otel/opentelemetry-collector-contrib@sha256:<64 hex digits>"]
+# then restart the agent.
+docker_socket_images: []
