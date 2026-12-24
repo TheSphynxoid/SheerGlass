@@ -68,8 +68,9 @@ type Agent struct {
 	// (agent.yaml backup_long_timeout); backup.DefaultLongJobTimeout when 0.
 	BackupLongTimeout time.Duration
 	// BackupAllowSymlinkFollow (agent.yaml backup_allow_symlink_follow)
-	// runs the rsync of imports and restores without the guard against
-	// links in a volume where the node can't set it up.
+	// runs restic's volume backups and the rsync of imports and restores
+	// without the guard against links in a volume where the node can't set
+	// it up.
 	BackupAllowSymlinkFollow bool
 	// RegistryAuthFile is the Docker config.json whose auths hostnames each
 	// report carries (agent.yaml registry_auth_file); unset reports none.
