@@ -296,3 +296,22 @@ func TestDecideRepeatedRaiseSendsOnce(t *testing.T) {
 		t.Fatalf("held flap: %d messages, open %v, sent at %v; want 1 at 16m", n, st.Open, st.LastSentAt.Sub(t0))
 	}
 }
+
+// A key last sent "after now", by a clock that was ahead and was put right,
+// holds nothing back: no window counts from a time that hasn't come.
+func TestDecideAfterTheClockWentBack(t *testing.T) {
+	ahead := t0.Add(365 * 24 * time.Hour)
+	for _, c := range []struct {
+		e    Event
+		open bool
+	}{
+		{Event{Kind: DeployFailed, AppID: "id-a1", Subject: "web"}, false},
+		{Event{Kind: ServiceDown, AppID: "id-a1", Node: "n1", Subject: "web"}, false},
+		{Event{Kind: NodeDown, Node: "n1"}, false},
+		{Event{Kind: BackupFailed, AppID: "id-a1", Subject: "db@local"}, true},
+	} {
+		if send, _ := Decide(State{Open: c.open, Severity: Critical, LastSentAt: ahead}, true, c.e, t0); !send {
+			t.Errorf("%s last sent a year ahead: not sent", c.e.Kind)
+		}
+	}
+}

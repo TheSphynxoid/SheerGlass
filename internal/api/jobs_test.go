@@ -502,6 +502,20 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	}
 }
 
+// A job whose last fire is "after now", written by a clock that was ahead
+// and was put right, starts afresh: it fires at its next time, not after the
+// time that clock gave.
+func TestJobLastFireAheadStartsAfresh(t *testing.T) {
+	f := jobsGalerie(t, hourlyJob)
+	b := baseTime()
+	f.tick(t, b.Add(365*24*time.Hour-30*time.Minute)) // the clock a year ahead
+	f.tick(t, b.Add(-30*time.Minute))                 // put right
+	f.tick(t, b.Add(20*time.Second))
+	if rs := f.jobRuns(t, "nightly"); len(rs) != 1 {
+		t.Fatalf("runs %+v, want one at its next time", rs)
+	}
+}
+
 func TestJobScheduleChangeStartsAfresh(t *testing.T) {
 	f := jobsGalerie(t, hourlyJob)
 	b := baseTime()

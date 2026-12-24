@@ -35,6 +35,12 @@ type State struct {
 //     to the highest severity among the open ones.
 func Decide(st State, found bool, e Event, now time.Time) (send bool, next State) {
 	k := e.Kind
+	sent := st.LastSentAt
+	if sent.After(now) {
+		// Sent "later than now": by a clock that was ahead and was put
+		// right. Long ago, as far as now can tell: no window holds it.
+		sent = time.Time{}
+	}
 	switch {
 	case k.IsRecovery():
 		if !found || !st.Open {
@@ -43,17 +49,17 @@ func Decide(st State, found bool, e Event, now time.Time) (send bool, next State
 		st.Open = false
 		return true, st
 	case !k.Incident():
-		if found && !st.LastSentAt.IsZero() && now.Sub(st.LastSentAt) < k.Window() {
+		if found && !sent.IsZero() && now.Sub(sent) < k.Window() {
 			return false, st
 		}
 		return true, State{Severity: e.severity(), LastSentAt: now}
 	case found && st.Open:
 		// Sent already: only the daily kinds repeat while they hold.
-		if w := k.Window(); w > 0 && now.Sub(st.LastSentAt) >= w {
+		if w := k.Window(); w > 0 && (sent.IsZero() || now.Sub(sent) >= w) {
 			return true, State{Open: true, Severity: e.severity(), LastSentAt: now}
 		}
 		return false, st
-	case found && !st.LastSentAt.IsZero() && now.Sub(st.LastSentAt) < window15:
+	case found && !sent.IsZero() && now.Sub(sent) < window15:
 		// A flap: re-opened within 15 minutes of the last message. Held,
 		// and closed, so a later raise sends it once the window has passed.
 		return false, st
