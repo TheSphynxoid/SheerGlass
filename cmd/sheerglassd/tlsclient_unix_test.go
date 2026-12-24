@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // The pin of the server's certificate is read from a regular file alone:
@@ -26,8 +29,15 @@ func TestLocalPinReadsOnlyARegularFile(t *testing.T) {
 			if err := plant(filepath.Join(dir, "server.crt")); err != nil {
 				t.Fatal(err)
 			}
-			if pin := localPin(state); pin != "" {
-				t.Errorf("pin %q from a %s", pin, name)
+			done := make(chan string, 1)
+			go func() { done <- localPin(state) }()
+			select {
+			case pin := <-done:
+				if pin != "" {
+					t.Errorf("pin %q from a %s", pin, name)
+				}
+			case <-time.After(testwait.Ceiling):
+				t.Fatalf("held by a %s", name)
 			}
 		})
 	}

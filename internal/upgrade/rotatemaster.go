@@ -99,9 +99,10 @@ func openKeyFile(b []byte, what string, masters [][]byte) ([]byte, error) {
 	return nil, fmt.Errorf("%w: it is encrypted with another master key", atrest.ErrCannotOpen)
 }
 
-// readKeyFile reads a key file as root, bounded: only a regular file.
+// readKeyFile reads a key file as root, bounded: only a regular file, never
+// through a link at its name, never waiting on a FIFO there.
 func readKeyFile(path string) ([]byte, error) {
-	f, err := openNoBlock(path)
+	f, err := openNoFollow(path)
 	if err != nil {
 		return nil, err
 	}

@@ -72,13 +72,8 @@ var rootPathCallsAllowed = map[string]string{
 	// The helpers themselves, reached with state-folder paths.
 	"nofollow_unix.go: openNoFollow: os.OpenFile":       "the no-follow helper: O_NOFOLLOW|O_NONBLOCK; its callers refuse all but a regular file",
 	"nofollow_other.go: openNoFollow: os.Open":          "off Unix only, where root runs nothing (tests): Lstat before, SameFile after",
-	"nofollow_other.go: openNoBlock: os.Open":           "off Unix only, where root runs nothing (tests)",
-	"nofollow_unix.go: openNoBlock: os.OpenFile":        "O_NONBLOCK: a FIFO does not hold root. It follows a link: readKeyFile, its one caller, reads only a regular file of 4 KB at most, and only to open it as a sealed key file, which a file of anything else fails, in an error that carries none of its bytes",
 	"files.go: syncDir: os.Open":                        "opens a folder only to flush its names: the state folder that root's config names, whose own name is in a folder root owns",
 	"rotatekeys.go: syncFolder: os.Open":                "opens a folder only to flush its names: the state folder that root's config names, whose own name is in a folder root owns",
-	"clearsetting.go: writeCleared: os.OpenFile":        "opened with O_NOFOLLOW: a link at the temporary name fails; a FIFO there holds only clear-setting, run by hand",
-	"clearsetting.go: writeCleared: os.Rename":          "a rename in the folder moves a name, following no link at either name",
-	"clearsetting.go: readCleared: os.Open":             "a plain open, listed until it goes through openNoFollow and a regular-file check, a change outside the tests",
 	"clearsetting.go: recordClearedSettings: os.Rename": "runs at the server's start (serve), as the server's user, never as root",
 	"clearsetting.go: recordClearedSettings: os.Remove": "runs at the server's start (serve), as the server's user, never as root",
 	// sheerglassd restore runs under sudo, on a box with no state.

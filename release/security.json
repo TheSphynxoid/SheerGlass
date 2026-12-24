@@ -342,6 +342,16 @@
       "affected": [{"from": "v0.16.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-035",
+      "severity": "low",
+      "title": "clear-setting as root followed links in the state folder",
+      "allows": "With the master key bound to the TPM, sheerglassd clear-setting runs as root and read and wrote its note of cleared settings in the state folder, which the server's user owns, with plain calls. That user could put a link there, which root followed: a root-only file of the note's shape was copied into the folder. A FIFO there held the command.",
+      "do": "Upgrade to v0.20.2. Until then, before running clear-setting as root, check that /var/lib/sheerglassd/settings-cleared.json and settings-cleared.json.tmp, if there, are regular files.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }

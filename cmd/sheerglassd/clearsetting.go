@@ -18,6 +18,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -147,15 +148,25 @@ func dropCleared(stateDir string, c clearedSetting) error {
 }
 
 // writeCleared writes list as clearedNote, through a flushed temporary file
-// and a flushed folder.
+// and a flushed folder. Root runs it (with a bound key) in the server's
+// folder: every name is reached through the folder (package safefile), the
+// temporary file is made anew (whatever was at its name is removed, never
+// written through), and it is the folder owner's before it gets its name.
 func writeCleared(stateDir string, list []clearedSetting) error {
-	p := filepath.Join(stateDir, clearedNote)
 	b, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscallNoFollow, 0o600)
+	d, err := safefile.OpenDir(stateDir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	tmp := clearedNote + ".tmp"
+	if err := d.Remove(tmp); err != nil {
+		return err
+	}
+	f, err := d.Create(tmp, 0o600)
 	if err != nil {
 		return err
 	}
@@ -177,19 +188,20 @@ func writeCleared(stateDir string, list []clearedSetting) error {
 			return err
 		}
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := d.Rename(tmp, clearedNote); err != nil {
 		return err
 	}
-	return syncFolder(stateDir)
+	return d.Sync()
 }
 
 // beforeNoteRename, when set (tests), runs before the note's rename; an error
 // stops there, as a kill would.
 var beforeNoteRename func() error
 
-// readCleared reads clearedNote at p, bounded.
+// readCleared reads clearedNote at p, bounded: a regular file of its folder
+// only (openStateFile), never through a link, never waiting on a FIFO.
 func readCleared(p string) ([]clearedSetting, error) {
-	f, err := os.Open(p)
+	f, err := openStateFile(p)
 	if err != nil {
 		return nil, err
 	}
