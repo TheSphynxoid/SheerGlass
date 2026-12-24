@@ -561,6 +561,7 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 		fmt.Fprintf(logw, "sheerglassd: warning: %v\n", err)
 	}
 	warnUnfinishedRotation(f.cfg.StateDir, logw)
+	warnNotRecoveryKeys(recoveryKeyNote, f.master, f.next, logw)
 	rctx, stopRotations := context.WithCancel(ctx)
 	rotations := make(chan struct{})
 	go func() {
@@ -1078,7 +1079,7 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 		fmt.Fprintf(logw, "sheerglassd: ERROR: the audit log can't be signed, so the check of the log will report it: %v; "+
 			"see \"The audit log's signatures\" in docs/install.md\n", err)
 	}
-	s, err := newServer(ctx, cfg, st, log, f.master, f.from, f.legacy, logw)
+	s, err := newServer(ctx, cfg, st, log, f.master, f.next, f.from, f.legacy, logw)
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -1102,13 +1103,28 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 	return s, nil
 }
 
+// keyIDs are the ids of the master keys given (nil ones left out), which
+// Status compares with root's note of the recovery key's key.
+func keyIDs(keys ...[]byte) []string {
+	var out []string
+	for _, k := range keys {
+		if k == nil {
+			continue
+		}
+		if id, err := upgrade.KeyID(k); err == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // plainHTTP reports whether the private listener answers plain HTTP too.
 func (s *server) plainHTTP() bool {
 	snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
 	return err != nil || snap.ListenPlainHTTP
 }
 
-func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *audit.Log, master []byte, keyFrom string, legacy *config.Legacy, logw io.Writer) (*server, error) {
+func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *audit.Log, master, next []byte, keyFrom string, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	vault := secrets.New(log)
 	system := systemVault(st, vault)
 	ss := settings.NewStore(vault, log)
@@ -1153,7 +1169,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *au
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
 		// The encryption page: where this start's key came from, and
 		// whether the machine could bind it to a TPM.
-		AtRest: api.AtRestHost{StateDir: cfg.StateDir, KeyFrom: keyFrom, TPM: masterkey.TPMSystemd},
+		AtRest: api.AtRestHost{StateDir: cfg.StateDir, KeyFrom: keyFrom, TPM: masterkey.TPMSystemd, KeyIDs: keyIDs(master, next)},
 		// The public listener tells Status whether the proxies reach it.
 		PublicActivity: &api.PublicActivity{},
 		// Join tokens carry the private listener's pin as it is on disk now,

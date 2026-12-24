@@ -699,3 +699,42 @@ func TestScrubPendingToldOnceADay(t *testing.T) {
 		t.Errorf("after the scrub ran: %d messages, want 2", n)
 	}
 }
+
+// When the master key this start opened with is not the one whose recovery
+// key root last saw shown (its note, which the server can't write), Status
+// tells operators, on the private listener only: the recovery key they hold
+// may not open the database.
+func TestStatusSaysWhenTheKeyIsNotTheRecoveryKeys(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	note := filepath.Join(dir, upgrade.RecoveryKeyNoteName)
+	b := newAtRestBox(t, "", func(o *fixtureConf) {
+		o.AtRest.KeyIDs = []string{"key-in-use"}
+		o.UpdatePaths.RecoveryKey = note
+	})
+	owner := adminOf(org)
+	owner.Access = testAccess(org, "alice", RoleOwner)
+	if w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnMasterKeyChanged); len(w) != 0 {
+		t.Errorf("no note: %v", w)
+	}
+	write := func(id string) {
+		if err := os.WriteFile(note, []byte(`{"key_id":"`+id+`"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("key-in-use")
+	if w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnMasterKeyChanged); len(w) != 0 {
+		t.Errorf("the key the recovery key opens: %v", w)
+	}
+	write("another-key")
+	w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnMasterKeyChanged)
+	if len(w) != 1 || !strings.Contains(w[0].Message, "check-recovery-key") {
+		t.Errorf("another key: %+v", w)
+	}
+	if w := atRestWarnings(t, ctx, b.fixture, owner, WarnMasterKeyChanged); len(w) != 0 {
+		t.Errorf("an owner who isn't an operator is warned: %v", w)
+	}
+	if w := atRestWarnings(t, WithPublic(ctx), b.fixture, grantOp(), WarnMasterKeyChanged); len(w) != 0 {
+		t.Errorf("warned on the public listener: %v", w)
+	}
+}

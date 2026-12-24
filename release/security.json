@@ -332,6 +332,16 @@
       "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-034",
+      "severity": "medium",
+      "title": "The server's user could put another master key in place unseen",
+      "allows": "Code running as the server's user, which owns the state folder, could move the database to a master key of its own, or leave a key that rotate-keys --master then took for an unfinished rotation and moved everything to. Nothing said so: the owner's recovery key no longer opened the database or the state backups taken since, which showed only when a lost box was to be restored.",
+      "do": "Upgrade to v0.20.2; on v0.19 and v0.18, upgrade to v0.20.2. Then run sudo sheerglassd check-recovery-key with the recovery key you hold: from then on the start, status and upgrades say when the key in place is another. Until then, run it after any doubt about the box, and never finish a rotation of the master key you did not start.",
+      "affected": [{"from": "v0.16.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }

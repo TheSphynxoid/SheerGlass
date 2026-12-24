@@ -34,6 +34,7 @@ func (u *Upgrader) encryptOldBackups(ctx context.Context, master []byte) []error
 	if err != nil {
 		return []error{err}
 	}
+	u.syncRecoveryKeyNote(master)
 	var errs []error
 	waiting, done := 0, 0
 	for _, e := range ents {

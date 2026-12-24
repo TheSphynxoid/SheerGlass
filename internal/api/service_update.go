@@ -43,6 +43,9 @@ type UpdatePaths struct {
 	OldBackups string
 	// WentBack is root's copy of audit.went-back.json (audit.ReadWentBackOf).
 	WentBack string
+	// RecoveryKey is root's note of the master key whose recovery key a
+	// person last showed on the box (upgrade.RecoveryKeyNote).
+	RecoveryKey string
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box

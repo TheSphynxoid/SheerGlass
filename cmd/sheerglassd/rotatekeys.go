@@ -65,11 +65,16 @@ func runRotateKeys(args []string, out io.Writer) error {
 	master := fs.Bool("master", false, "rotate the master key itself (as root); a new recovery key replaces the old one")
 	backups := fs.String("backups", defaultBackups, "where upgrades copy the current release aside (--master)")
 	keepOld := fs.Bool("keep-old-recovery", false, "with --master: leave the old recovery key's restic key on the state repository, so that it alone still opens it")
+	adopt := fs.Bool("adopt-next", false, "with --master: go on with a master.key.next that this box's root has no record of starting (a rotation begun by hand, or by a release before v0.20.2), "+
+		"after showing its recovery key and having it typed back")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *keepOld && !*master {
 		return fmt.Errorf("rotate-keys: --keep-old-recovery goes with --master\n%s", usage)
+	}
+	if *adopt && !*master {
+		return fmt.Errorf("rotate-keys: --adopt-next goes with --master\n%s", usage)
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("rotate-keys: unexpected argument %q\n%s", fs.Arg(0), usage)
@@ -79,7 +84,7 @@ func runRotateKeys(args []string, out io.Writer) error {
 		return fmt.Errorf("rotate-keys: %w", err)
 	}
 	if *master {
-		return rotateMaster(context.Background(), cfg, *cfgPath, *backups, *keepOld, out)
+		return rotateMaster(context.Background(), cfg, *cfgPath, *backups, *keepOld, *adopt, out)
 	}
 	return rotateDataKeys(context.Background(), cfg, *cfgPath, out)
 }
@@ -188,7 +193,14 @@ func ownDatabaseFiles(stateDir string) {
 //
 // A run that was stopped is finished by the next one, which says so. It holds
 // the upgrade's lock throughout: two rewraps of one file would damage it.
-func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups string, keepOld bool, out io.Writer) error {
+//
+// Root records the rotation it starts, by its new key's id, in its own
+// folder backups (upgrade.NoteRotationStarted) before it writes
+// master.key.next, which the server's user could write as well: a run goes
+// on only with the key root started with. One it has no record of is
+// refused, unless adopt (--adopt-next), which shows that key's recovery key
+// and has it typed back, whatever was done with it already.
+func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups string, keepOld, adopt bool, out io.Writer) error {
 	if !rotateAsRoot() {
 		return errors.New("rotate-keys --master: run it as root (sudo): it changes the master key's files and the upgrade backups")
 	}
@@ -277,14 +289,39 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			if _, err := os.Lstat(nextPath); err == nil {
 				return fmt.Errorf("rotate-keys --master: %s is there already; nothing was changed", nextPath)
 			}
+			if err := upgrade.NoteRotationStarted(backups, next); err != nil {
+				return fmt.Errorf("rotate-keys --master: record the rotation in %s: %w; nothing was changed", backups, err)
+			}
 			if err := writeKeyLikeFolder(dir, secrets.NextMasterKeyFile, next); err != nil {
 				return fmt.Errorf("rotate-keys --master: write %s: %w; nothing was changed", nextPath, err)
 			}
 			rotateStep("next written")
 		} else {
+			started, err := upgrade.RotationStartedWith(backups, next)
+			if err != nil {
+				return fmt.Errorf("rotate-keys --master: read root's record of the rotation in %s: %w. Nothing was changed", backups, err)
+			}
+			if !started && !adopt {
+				clear(next)
+				return fmt.Errorf("rotate-keys --master: %s is there, but this box's root started no rotation with that key (%s has no record of it). "+
+					"Unless you began one yourself, by hand or with a release before v0.20.2, someone with the server's user may have put it there, "+
+					"and a rotation would move everything to a key they know. Nothing was changed. "+
+					"See \"A rotation root did not start\" in docs/install.md: once you know where it came from, remove the file, or go on with it with --adopt-next",
+					nextPath, backups)
+			}
 			fmt.Fprintln(out, "A rotation of the master key is unfinished: it goes on from where it stopped.")
 			if err := confirm(in, out, "Type yes to finish it: "); err != nil {
 				return err
+			}
+			if !started {
+				// Adopted: its recovery key is shown and typed back before
+				// anything more is done with it, and root records it.
+				if err := showAndTypeBack(in, out, next); err != nil {
+					return fmt.Errorf("rotate-keys --master: %w. Nothing more was done", err)
+				}
+				if err := upgrade.NoteRotationStarted(backups, next); err != nil {
+					return fmt.Errorf("rotate-keys --master: record the rotation in %s: %w. Nothing more was done", backups, err)
+				}
 			}
 		}
 		current = keys.current
@@ -307,7 +344,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			}
 			rotateStep("new key in place")
 		} else {
-			if err := rotateDatabase(ctx, cfgPath, cfg, current, next, keepOld, in, out, oldPath, nextPath, keyPath); err != nil {
+			if err := rotateDatabase(ctx, cfgPath, cfg, current, next, keepOld, in, out, oldPath, nextPath, keyPath, backups); err != nil {
 				return err
 			}
 			current, old = next, current
@@ -338,7 +375,10 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
 	rotateStep("old key removed")
-	if err := upgrade.MarkRecoveryKeyChecked(backups, current); err != nil {
+	if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, current); err != nil {
+		fmt.Fprintf(out, "warning: %v\n", err)
+	}
+	if err := upgrade.ForgetRotationStarted(backups); err != nil {
 		fmt.Fprintf(out, "warning: %v\n", err)
 	}
 	if err := finishRenewedKeys(ctx, cfgPath, dir, out); err != nil {
@@ -376,7 +416,7 @@ func finishRenewedKeys(ctx context.Context, cfgPath, stateDir string, out io.Wri
 
 // rotateDatabase is steps 1 to 5 of rotateMaster, with current and next.
 func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, current, next []byte, keepOld bool, in *bufio.Reader, out io.Writer,
-	oldPath, nextPath, keyPath string) (err error) {
+	oldPath, nextPath, keyPath, backups string) (err error) {
 	_, st, log, err := openState(cfgPath)
 	if err != nil {
 		return fmt.Errorf("rotate-keys --master: %w", err)
@@ -405,25 +445,13 @@ func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, cur
 		}
 		// Nothing is under the new key yet: its recovery key is shown, and
 		// typed back, before anything is.
-		fmt.Fprintf(out, `
-New recovery key (store it OUTSIDE this box, e.g. in a password manager, in place of
-the old one; it is the only way to the state database and its backups if this machine
-is lost):
-
-    %s
-
-`, secrets.RecoveryKey(next))
-		line, err := readRecoveryLine(in)
-		var typed []byte
-		if err == nil {
-			typed, err = secrets.MasterKeyFromRecovery(line)
-		}
-		if err == nil && subtle.ConstantTimeCompare(typed, next) != 1 {
-			err = errors.New("that is not the new recovery key")
-		}
-		clear(typed)
-		if err != nil {
+		if err := showAndTypeBack(in, out, next); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w. Nothing is under the new key yet; run this again, which shows it again", err)
+		}
+		// From here the owner holds the new key's recovery key: the server
+		// compares its key with this note (it knows both keys meanwhile).
+		if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, next); err != nil {
+			fmt.Fprintf(out, "warning: %v\n", err)
 		}
 		// The server opens with either key once it has read both.
 		if err := rotateSystemd.Systemctl(ctx, "try-restart", units.Server); err != nil {
@@ -525,6 +553,28 @@ is lost):
 	}
 	rotateStep("server restarted")
 	return nil
+}
+
+// showAndTypeBack shows the recovery key of next and has it typed back.
+func showAndTypeBack(in *bufio.Reader, out io.Writer, next []byte) error {
+	fmt.Fprintf(out, `
+New recovery key (store it OUTSIDE this box, e.g. in a password manager, in place of
+the old one; it is the only way to the state database and its backups if this machine
+is lost):
+
+    %s
+
+`, secrets.RecoveryKey(next))
+	line, err := readRecoveryLine(in)
+	var typed []byte
+	if err == nil {
+		typed, err = secrets.MasterKeyFromRecovery(line)
+	}
+	if err == nil && subtle.ConstantTimeCompare(typed, next) != 1 {
+		err = errors.New("that is not the new recovery key")
+	}
+	clear(typed)
+	return err
 }
 
 // serverHoldsState reports whether a server runs on stateDir (serverHoldsLock;
@@ -684,6 +734,26 @@ func finishRotationNow(ctx context.Context, st *store.Store, log *audit.Log, log
 		}
 	}
 	return false
+}
+
+// warnNotRecoveryKeys says, at the start, when the master key (or, during a
+// rotation, its next key) is not the one whose recovery key root last saw
+// shown (upgrade.RecoveryKeyNote at note): the server's user, who owns the
+// state folder, may have put another in place. No note says nothing.
+func warnNotRecoveryKeys(note string, master, next []byte, logw io.Writer) {
+	n, err := upgrade.ReadRecoveryKeyNote(note)
+	if err != nil || n.KeyID == "" {
+		return
+	}
+	for _, k := range [][]byte{master, next} {
+		if k == nil {
+			continue
+		}
+		if id, err := upgrade.KeyID(k); err == nil && id == n.KeyID {
+			return
+		}
+	}
+	fmt.Fprintf(logw, "sheerglassd: WARNING: %s\n", upgrade.NotRecoveryKeys)
 }
 
 // warnUnfinishedRotation says that a rotation of the master key is unfinished.

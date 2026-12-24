@@ -133,7 +133,9 @@ func runRestore(args []string, out io.Writer) error {
 	// Before a migration, which would fail on the wrong key later and less
 	// clearly.
 	if err := store.CheckKey(ctx, dbPath, dbOptions(master)); errors.Is(err, store.ErrWrongMasterKey) {
-		return errors.New("restore: the recovery key does not decrypt the restored database: is it this box's recovery key?")
+		return errors.New("restore: the recovery key does not decrypt the restored database: is it this box's recovery key? " +
+			"If it is, the box's master key was replaced before this snapshot was taken, and the snapshot opens only with that other key: " +
+			"try an older one (--snapshot); see \"The master key is not the recovery key's\" in docs/install.md")
 	} else if err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}

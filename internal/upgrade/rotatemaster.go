@@ -326,7 +326,9 @@ func ChownLike(ref string, paths ...string) error { return chownLike(ref, paths.
 // of master (RecoveryKeyChecked's record), without encrypting older backups:
 // rotate-keys --master asks for the new recovery key before it wraps anything
 // with it.
-func MarkRecoveryKeyChecked(backups string, master []byte) error {
+// note, when not "", is where the key's id is noted for the server
+// (WriteRecoveryKeyNote).
+func MarkRecoveryKeyChecked(backups, note string, master []byte) error {
 	id, err := keyID(master)
 	if err != nil {
 		return err
@@ -334,7 +336,10 @@ func MarkRecoveryKeyChecked(backups string, master []byte) error {
 	if err := os.MkdirAll(backups, 0o700); err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(backups, recoveryCheckedFile), []byte(id+"\n"), 0o600)
+	if err := writeAtomic(filepath.Join(backups, recoveryCheckedFile), []byte(id+"\n"), 0o600); err != nil {
+		return err
+	}
+	return WriteRecoveryKeyNote(note, id)
 }
 
 // boundKeyFrom is the first release that knows a master key bound to the TPM.

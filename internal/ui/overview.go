@@ -313,6 +313,8 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Word: "Backups", Message: noBackticks(w.Message)}
 	case api.WarnScrubPending, api.WarnRotationUnfinished:
 		return pages.WarnLine{Word: "Encryption", Message: noBackticks(w.Message)}
+	case api.WarnMasterKeyChanged:
+		return pages.WarnLine{Error: true, Word: "Recovery key", Message: noBackticks(w.Message)}
 	case api.WarnNodeKeyHeld:
 		return pages.WarnLine{Error: true, Word: "Node key", Message: noBackticks(w.Message)}
 	case api.WarnNodePlainHTTP:

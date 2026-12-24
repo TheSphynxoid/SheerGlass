@@ -22,6 +22,11 @@ var recoveryLockFile = upgrade.LockFile
 // backups; tests replace it.
 var recoveryNote = filepath.Join(updateStateDir, upgrade.OldBackupsNoteName)
 
+// recoveryKeyNote is where root notes, for the server, the id of the master
+// key whose recovery key a person last showed (upgrade.RecoveryKeyNoteName);
+// tests replace it.
+var recoveryKeyNote = filepath.Join(updateStateDir, upgrade.RecoveryKeyNoteName)
+
 // runCheckRecoveryKey compares the recovery key that a person types with the
 // box's master key. Only when they match are the copies of the master key in
 // older upgrade backups removed (upgrade.RecoveryKeyChecked): after that, the
@@ -74,7 +79,7 @@ func runCheckRecoveryKey(args []string, out io.Writer) error {
 	defer release()
 	u := &upgrade.Upgrader{
 		Paths: upgrade.Paths{Backups: *backups, MasterKey: keyPath, StateDB: filepath.Join(cfg.StateDir, stateDB),
-			OldBackupsNote: recoveryNote},
+			OldBackupsNote: recoveryNote, RecoveryKeyNote: recoveryKeyNote},
 		Log:       out,
 		DBOptions: dbOptions,
 	}

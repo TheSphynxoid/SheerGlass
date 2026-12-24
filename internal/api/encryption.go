@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,10 @@ type AtRestHost struct {
 	// one (masterkey.TPMSystemd); nil is none. It is asked once, with a
 	// context of the server's, not a request's, which may be gone.
 	TPM func(context.Context) int
+	// KeyIDs are the ids of the master keys this start opened with (the key,
+	// and a rotation's next key), which Status compares with root's note of
+	// the key whose recovery key was last shown (UpdatePaths.RecoveryKey).
+	KeyIDs []string
 }
 
 // EncryptionView answers GET /v1/platform/encryption.
@@ -297,11 +302,32 @@ func (s *Service) atRestWarnings(ctx context.Context, a Actor) ([]Warning, error
 		out = append(out, Warning{Kind: WarnRotationUnfinished, Message: "A rotation of the data keys began " + rot.Since.Local().Format("2 Jan 15:04") +
 			" and isn't finished. On the box, run `" + rotateCommand(from) + "`: it finishes it, or names the values that keep it"})
 	}
+	if m := s.notRecoveryKeys(); m != "" {
+		out = append(out, Warning{Kind: WarnMasterKeyChanged, Message: m})
+	}
 	if since, ok := s.masterRotation(); ok && !since.IsZero() && now.Sub(since) > staleAfter {
 		out = append(out, Warning{Kind: WarnRotationUnfinished, Message: "A rotation of the master key isn't finished, and upgrades are refused until it is. " +
 			"On the box, run `" + rotateMasterCommand + "`"})
 	}
 	return out, nil
+}
+
+// notRecoveryKeys is what Status says when root's note names a master key
+// whose recovery key was last shown that is none of the keys this start
+// opened with; "" when it does, or nothing is known.
+func (s *Service) notRecoveryKeys() string {
+	if s.updatePaths.RecoveryKey == "" || len(s.atRest.KeyIDs) == 0 {
+		return ""
+	}
+	n, err := upgrade.ReadRecoveryKeyNote(s.updatePaths.RecoveryKey)
+	if err != nil {
+		logOnce("sheerglassd: " + s.updatePaths.RecoveryKey + " is unreadable and ignored")
+		return ""
+	}
+	if n.KeyID == "" || slices.Contains(s.atRest.KeyIDs, n.KeyID) {
+		return ""
+	}
+	return "T" + upgrade.NotRecoveryKeys[1:]
 }
 
 // The box commands the page and the warnings name. With the key bound to

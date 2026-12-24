@@ -2669,6 +2669,41 @@ What the old recovery key still opens:
 
 Nothing on this box opens with the old key alone after the rotation.
 
+**A rotation root did not start.** Root records each rotation it starts, by
+its new key's id (no secret), in `/root/sheerglass-backups/master-rotation`,
+before it writes `master.key.next`, and a later run goes on only with that
+key. The state folder is the server's user's: code running as that user could
+put a key of its own there, and a rotation that went on with it would move the
+database, and every backup after it, to a key they know. So `rotate-keys
+--master` refuses, changing nothing, when `master.key.next` is there and root
+has no record of it. Unless you began that rotation yourself (by hand, or with
+a release before v0.20.2, which kept no record; upgrades are refused during a
+rotation, so that is rare), treat the box as entered by someone with the
+server's user: check what else changed, and remove `master.key.next`
+(`sudo rm /var/lib/sheerglassd/master.key.next`), then rotate again. If you did
+begin it, `sudo sheerglassd rotate-keys --master --adopt-next` goes on with it:
+it shows that key's recovery key and asks you to type it back first, whatever
+was done with the key already, and records it.
+
+**The master key is not the recovery key's.** Your recovery key opens only the
+master key it was made from. Each time you show it on the box
+(`check-recovery-key`, `rotate-keys --master`), root records which key that is,
+in its own `/root/sheerglass-backups/recovery-key-checked`, and notes the key's
+id for the server in `/var/lib/sheerglass-update/recovery-key.json`, which the
+server reads and can't write; every upgrade writes the note again from root's
+record. Should the master key in place be another (put there by someone with
+the server's user, who owns the state folder, and who could have moved the
+database to it), the server's start logs a warning, `sheerglass status` and the
+Overview tell operators (`master-key-changed`), and every upgrade says so, all
+before a restore would find out: the state backups taken since open only with
+that other key. Unless you replaced the key yourself without showing its
+recovery key, run `sudo sheerglassd check-recovery-key` with the recovery key
+you hold. If it is refused, the key was replaced: treat the box as entered,
+keep the state backups from before (they open with your recovery key: `sudo
+sheerglassd restore --snapshot <id>` takes an older one), and rotate the master
+key once the box is clean. A box where no recovery key was ever shown has no
+record, and says nothing.
+
 **Binding the master key to the TPM.** By choice, and off by default:
 `sudo sheerglassd bind-key` moves the master key from `master.key` into a
 systemd credential that only this machine's TPM opens

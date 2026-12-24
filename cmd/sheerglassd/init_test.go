@@ -169,7 +169,7 @@ func TestServerReadsTheRootChecksList(t *testing.T) {
 	}
 	b := newBox(t)
 	s, err := newServer(context.Background(), &config.Server{StateDir: "/var/lib/sheerglassd", OrgDefault: "default"}, b.st, audit.New(b.st),
-		make([]byte, secrets.KeySize), "file", nil, &bytes.Buffer{})
+		make([]byte, secrets.KeySize), nil, "file", nil, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}

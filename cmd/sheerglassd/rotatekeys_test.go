@@ -813,3 +813,88 @@ func TestMasterRotationWaitsForAHalfDoneBinding(t *testing.T) {
 		t.Errorf("the server wouldn't start: %v", err)
 	}
 }
+
+// A master.key.next that root did not put there (the server's user owns the
+// folder) is not taken for an unfinished rotation: the rotation refuses and
+// changes nothing, also when the data keys are wrapped with that key
+// already. --adopt-next goes on with it only once its recovery key was shown
+// and typed back.
+func TestRotationGoesOnOnlyWithTheKeyRootStarted(t *testing.T) {
+	planted := bytes.Repeat([]byte{0x5a}, atrest.KeySize)
+	for _, wrapped := range []bool{false, true} {
+		t.Run(fmt.Sprint("wrapped=", wrapped), func(t *testing.T) {
+			b := newRotBox(t)
+			if err := os.WriteFile(filepath.Join(b.state, secrets.NextMasterKeyFile), planted, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if wrapped {
+				if err := b.st.RenewKeys(context.Background(), planted); err != nil {
+					t.Fatal(err)
+				}
+			}
+			said, err := b.rotate("yes\n")
+			if err == nil || !strings.Contains(err.Error(), "no record") || !strings.Contains(err.Error(), "--adopt-next") {
+				t.Fatalf("a rotation root did not start: %v\n%s", err, said)
+			}
+			if got, _ := os.ReadFile(filepath.Join(b.state, masterKeyFile)); !bytes.Equal(got, b.old) {
+				t.Error("master.key changed")
+			}
+			if _, err := os.Stat(filepath.Join(b.state, secrets.OldMasterKeyFile)); err == nil {
+				t.Error("master.key.old.enc was written")
+			}
+
+			// Adopted: its recovery key is asked for first, whatever was done.
+			b.flags = []string{"--adopt-next"}
+			if said, err := b.rotate("yes\n" + secrets.RecoveryKey(madeUpNextMaster) + "\n"); err == nil {
+				t.Fatalf("adopted with another recovery key typed back:\n%s", said)
+			}
+			said, err = b.rotate("yes\n" + secrets.RecoveryKey(planted) + "\n" + secrets.RecoveryKey(planted) + "\n")
+			if err != nil {
+				t.Fatalf("adopted: %v\n%s", err, said)
+			}
+			if !strings.Contains(said, secrets.RecoveryKey(planted)) {
+				t.Errorf("the adopted key's recovery key was not shown:\n%s", said)
+			}
+			if got, _ := os.ReadFile(filepath.Join(b.state, masterKeyFile)); !bytes.Equal(got, planted) {
+				t.Error("master.key is not the adopted key")
+			}
+		})
+	}
+}
+
+// The server's start says when its master key is not the one whose recovery
+// key root last saw shown, except while a rotation is under way with it.
+func TestStartSaysWhenTheKeyIsNotTheRecoveryKeys(t *testing.T) {
+	note := filepath.Join(t.TempDir(), upgrade.RecoveryKeyNoteName)
+	master := bytes.Repeat([]byte{1}, atrest.KeySize)
+	other := bytes.Repeat([]byte{2}, atrest.KeySize)
+	id := func(k []byte) string {
+		s, err := upgrade.KeyID(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, c := range []struct {
+		noted      string
+		next       []byte
+		wantWarned bool
+	}{
+		{"", nil, false},
+		{id(master), nil, false},
+		{id(other), nil, true},
+		{id(other), other, false}, // a rotation to other: its recovery key was typed back
+	} {
+		os.Remove(note)
+		if c.noted != "" {
+			if err := os.WriteFile(note, []byte(`{"key_id":"`+c.noted+`"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var log bytes.Buffer
+		warnNotRecoveryKeys(note, master, c.next, &log)
+		if got := strings.Contains(log.String(), "WARNING") && strings.Contains(log.String(), "check-recovery-key"); got != c.wantWarned {
+			t.Errorf("noted %q, next %v: warned %v, want %v:\n%s", c.noted, c.next != nil, got, c.wantWarned, log.String())
+		}
+	}
+}

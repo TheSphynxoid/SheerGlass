@@ -487,6 +487,10 @@ const (
 	// key began over a day ago and isn't finished. Operators only; Message
 	// names the command that finishes it.
 	WarnRotationUnfinished = "rotation-unfinished"
+	// WarnMasterKeyChanged: the master key the server started with is not
+	// the one whose recovery key root last saw shown on the box: the
+	// recovery key the owner holds may not open the database.
+	WarnMasterKeyChanged = "master-key-changed"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"
