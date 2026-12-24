@@ -214,6 +214,17 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 			return fmt.Errorf("run %s: volume %s has no directory at %s", spec.ID, name, dir)
 		}
 	}
+	checkDirs := func() error {
+		for name, dir := range dirs {
+			if _, err := d.volumeSource(name, dir); err != nil {
+				return fmt.Errorf("run %s: %w", spec.ID, err)
+			}
+		}
+		return nil
+	}
+	if err := checkDirs(); err != nil {
+		return err
+	}
 	// The image is pulled outside the lock: a slow pull must not hold up
 	// an Apply. Everything from the network check on is inside it.
 	f, err := d.ensureImage(ctx, spec.Container.Image, spec.Container.Labels[resolve.LabelOrg])
@@ -237,6 +248,10 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 				return fmt.Errorf("run %s: network %s does not exist", spec.ID, n)
 			}
 		}
+	}
+	// Checked again right before the bind: the engine follows a link.
+	if err := checkDirs(); err != nil {
+		return err
 	}
 	r, err := d.cli.ContainerCreate(ctx, opts)
 	if err != nil {

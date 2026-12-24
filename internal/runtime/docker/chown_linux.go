@@ -5,9 +5,9 @@ import (
 	"syscall"
 )
 
-// chown gives a volume directory to its owner; only Linux has owners that
-// containers see.
-func chown(path string, uid, gid int) error { return os.Chown(path, uid, gid) }
+// chown gives a volume directory, opened, to its owner; only Linux has
+// owners that containers see.
+func chown(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 
 // fileGroup is the group id owning path on the host (for the Docker
 // socket: the group whose members may use it).

@@ -1324,33 +1324,53 @@ func (d *Driver) planVolumes(vs []model.VolumeSpec) (map[string]string, error) {
 		}
 		dirs[v.Name] = dir
 	}
+	if err := volume.Nested(dirs); err != nil {
+		return nil, err
+	}
 	return dirs, nil
 }
 
 // ensureVolume creates dir (0750) and gives it to v.Owner. It never deletes
-// or empties a directory.
+// or empties a directory. Every step from the volumes folder is opened
+// without following a link (volume.OpenDir), and the mode and the owner are
+// set through the directory's descriptor: a link a container put on the way
+// makes root neither create, nor chown, anything outside.
 func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err error) {
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		created = true
-	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	f, created, err := volume.OpenDir(d.DataRoot, dir, true)
+	if err != nil {
 		return false, fmt.Errorf("volume %s: %w", v.Name, err)
 	}
-	// MkdirAll's mode is masked by the umask (the agent runs with
+	defer f.Close()
+	// Mkdirat's mode is masked by the umask (the agent runs with
 	// UMask=0077), so a new directory is set to 0750 explicitly. An
 	// existing directory keeps the mode its owner gave it.
 	if created {
-		if err := os.Chmod(dir, 0o750); err != nil {
+		if err := f.Chmod(0o750); err != nil {
 			return created, fmt.Errorf("volume %s: %w", v.Name, err)
 		}
 	}
 	if v.Owner != "" {
 		uid, gid, _ := parseOwner(v.Owner)
-		if err := chown(dir, uid, gid); err != nil {
+		if err := chown(f, uid, gid); err != nil {
 			return created, fmt.Errorf("volume %s: chown %s: %w", v.Name, v.Owner, err)
 		}
 	}
 	return created, nil
+}
+
+// volumeSource is the directory bound for volume name, checked again right
+// before the bind: no step from the volumes folder is a link (the engine would
+// follow one).
+func (d *Driver) volumeSource(name, dir string) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("volume %s: no directory on this node", name)
+	}
+	f, _, err := volume.OpenDir(d.DataRoot, dir, false)
+	if err != nil {
+		return "", fmt.Errorf("volume %s: %w", name, err)
+	}
+	f.Close()
+	return dir, nil
 }
 
 // each calls fn(0..n-1), at most limit at a time, and returns when all
@@ -1542,7 +1562,11 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 			}
 			continue
 		}
-		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: dirs[m.Volume], Target: m.ContainerPath, ReadOnly: m.ReadOnly})
+		src, err := d.volumeSource(m.Volume, dirs[m.Volume])
+		if err != nil {
+			return "", err
+		}
+		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: src, Target: m.ContainerPath, ReadOnly: m.ReadOnly})
 	}
 	if c.Log != nil {
 		hc.LogConfig = container.LogConfig{Type: c.Log.Driver, Config: maps.Clone(c.Log.Opts)}

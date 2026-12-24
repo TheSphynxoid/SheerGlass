@@ -49,6 +49,10 @@ release you know. The whole story of a release is in
   warning, `sheerglass status` tells operators (`master-key-changed`), and an
   upgrade says so: run `sudo sheerglassd check-recovery-key` with the recovery
   key you hold.
+- A node refuses an assignment where a volume's directory lies inside
+  another's, or goes through a link: each step of a volume's path is made and
+  opened without following a link. The volumes a server lays out never nest,
+  so nothing changes for an operator.
 - A domain change onto the public entry's hostname is refused in its plan,
   before anything is stored, and a domain change whose redeploy is refused
   puts the previous domain back also when the caller has gone.

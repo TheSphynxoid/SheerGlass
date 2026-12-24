@@ -29,3 +29,13 @@ func TestDir(t *testing.T) {
 		}
 	}
 }
+
+// No volume's directory lies inside another's.
+func TestNoVolumeInsideAnother(t *testing.T) {
+	if err := Nested(map[string]string{"a": "/v/volumes/x", "b": "/v/volumes/xy", "c": "/v/volumes/y"}); err != nil {
+		t.Errorf("apart: %v", err)
+	}
+	if err := Nested(map[string]string{"a": "/v/volumes/x", "b": "/v/volumes/x/esc"}); err == nil {
+		t.Error("b inside a was not refused")
+	}
+}

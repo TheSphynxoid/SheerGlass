@@ -2,6 +2,8 @@
 
 package docker
 
-func chown(string, int, int) error { return nil }
+import "os"
+
+func chown(*os.File, int, int) error { return nil }
 
 func fileGroup(string) (int, bool) { return 0, false }

@@ -3673,6 +3673,16 @@ is a minor release with a migration. What to do and expect, in order:
   the next deploy and mount a volume of the spec there. Those of containers
   removed before stay on the node until you remove them.
 
+**A volume's directory is its own.** A volume is a directory under
+`<data root>/volumes`, and its container writes in it, as root if its image
+runs so. From v0.20.2 a node therefore refuses, with the reason, an
+assignment where one volume's directory lies inside another's, and a volume
+whose path goes through a link or a file; it makes each step of the path
+itself, never following a link, and checks it again right before the
+container is made. Backups, copies and runs refuse such a volume too. The
+volumes a server lays out (`<organisation>/<data name>/<resource>`) never
+nest, so only an assignment that was not the server's own meets this.
+
 **Volumes without a name.** An image may declare a `VOLUME` that the app's
 spec doesn't mount. Docker then gives each container of it a volume of its
 own, without a name or a label, outside the data root; the container's
