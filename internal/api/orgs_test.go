@@ -681,6 +681,34 @@ func TestGrantsReadTheRoleInTheirTransaction(t *testing.T) {
 	}
 }
 
+// An invite whose session ended (an account's recovery, every session
+// ended) after its checks began, but before its insert, is not stored: the
+// recovery revoked the account's invites once, and this one would outlive it.
+func TestInviteNotStoredAfterItsSessionEnded(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	ann := memberActor(t, f.st, org, "ann", RoleAdmin)
+	now := time.Now()
+	ann.SessionHash = "session-of-ann"
+	if err := f.st.PutSession(ctx, org, ann.Account, ann.SessionHash, now, now.Add(-time.Hour), now.Add(-time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	end := func() {
+		if err := f.st.DeleteAccountSessions(ctx, ann.Account); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeGrantTx.Store(&end)
+	t.Cleanup(func() { svc.beforeGrantTx.Store(nil) })
+	if _, err := svc.CreateInvite(ctx, ann, InviteRequest{Role: RoleViewer}); kindOf(err) != KindForbidden {
+		t.Errorf("invite from a session ended meanwhile: %v", err)
+	}
+	if is, err := allApps(f.st, org).Invites(ctx, time.Time{}); err != nil || len(is) != 0 {
+		t.Errorf("invites = %+v, %v", is, err)
+	}
+}
+
 // A token request with no apps carries no apps key, so a box that does not
 // know the field yet still accepts it; one limited to no app at all
 // carries "apps":[] (refused), never an absent key (every app).
