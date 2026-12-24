@@ -115,8 +115,9 @@ func (u *UI) sessionActor(ctx context.Context, sess session.Session) (api.Actor,
 	return a, err
 }
 
-// csrf is the request's CSRF token, for forms and htmx headers.
-func (q *request) csrf() string { return session.CSRFToken(q.cookie) }
+// csrf is the request's CSRF token, for forms and htmx headers: of its
+// session in the organisation the session is in now.
+func (q *request) csrf() string { return session.CSRFToken(q.cookie, q.sess.Org) }
 
 // isHTMX reports whether htmx sent r.
 func isHTMX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
@@ -311,7 +312,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 				return
 			}
 			if (g == action || g == platform && r.Method != http.MethodGet) && !u.csrfOK(w, r, q) {
-				http.Error(w, "forbidden: missing or invalid CSRF token or Origin", http.StatusForbidden)
+				http.Error(w, "forbidden: missing or invalid CSRF token or Origin (a page shown before the session moved to another organisation: reload it)", http.StatusForbidden)
 				return
 			}
 			if sess.Org == api.PlatformSessionOrg && g != platform && !sessionOnly[rt.Method+" "+rt.Pattern] {
@@ -384,8 +385,9 @@ func oldNameAnswer(w http.ResponseWriter, err error) bool {
 }
 
 // csrfOK checks a state-changing request: its Origin is this server and it
-// carries the session's CSRF token, in X-CSRF-Token (htmx) or the csrf
-// form field.
+// carries the session's CSRF token of the organisation the session is in, in
+// X-CSRF-Token (htmx) or the csrf form field: a page shown for another
+// organisation is refused.
 func (u *UI) csrfOK(w http.ResponseWriter, r *http.Request, q *request) bool {
 	if !u.sameOriginRequest(r) {
 		return false

@@ -25,7 +25,7 @@ func TestPublicUIOperatorCannotSetBoxSecret(t *testing.T) {
 		t.Fatalf("no public session (status %d)", res.StatusCode)
 	}
 	p.do(t, http.MethodPost, "/secrets/_platform", p.origin(), "", url.Values{
-		"csrf": {session.CSRFToken(cookie)}, "name": {"TUNNEL_TOKEN"}, "value": {"another-tunnel-token"}})
+		"csrf": {session.CSRFToken(cookie, fixtureOrg)}, "name": {"TUNNEL_TOKEN"}, "value": {"another-tunnel-token"}})
 	req, _ := http.NewRequest(http.MethodGet, p.hs.URL+"/v1/apps/_platform/secrets", nil)
 	req.Header.Set("Authorization", "Bearer "+p.owner)
 	r2, err := http.DefaultClient.Do(req)

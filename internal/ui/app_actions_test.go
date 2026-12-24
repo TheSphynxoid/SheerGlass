@@ -12,14 +12,13 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
-	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
 // hxPost posts form to path the way htmx does (the token in a header).
 func (f *uiFixture) hxPost(t *testing.T, path string, form url.Values) (*http.Response, string) {
 	t.Helper()
 	res := f.postForm(t, f.client, path, f.origin(), form, map[string]string{
-		"HX-Request": "true", "X-CSRF-Token": session.CSRFToken(f.cookie)})
+		"HX-Request": "true", "X-CSRF-Token": f.csrf()})
 	b, err := io.ReadAll(res.Body)
 	if err != nil {
 		t.Fatal(err)

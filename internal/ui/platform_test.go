@@ -140,11 +140,11 @@ func TestOperatorWithNoOrganisationLandsOnPlatform(t *testing.T) {
 			cookie = ck.Value
 		}
 	}
-	res = f.postForm(t, c, "/tokens", f.origin(), url.Values{"csrf": {session.CSRFToken(cookie)}, "name": {"x"}, "scope": {"read"}}, nil)
+	res = f.postForm(t, c, "/tokens", f.origin(), url.Values{"csrf": {f.tokenOf(cookie)}, "name": {"x"}, "scope": {"read"}}, nil)
 	if res.StatusCode != http.StatusForbidden {
 		t.Errorf("POST /tokens in a platform session: status %d, want 403", res.StatusCode)
 	}
-	res = f.postForm(t, c, "/sign-out", f.origin(), url.Values{"csrf": {session.CSRFToken(cookie)}}, nil)
+	res = f.postForm(t, c, "/sign-out", f.origin(), url.Values{"csrf": {f.tokenOf(cookie)}}, nil)
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("sign-out: status %d", res.StatusCode)
 	}
@@ -441,7 +441,7 @@ func TestPlatformOnlySessionCanSwitchIntoANewMembership(t *testing.T) {
 		t.Fatal("no switcher after opie became a member")
 	}
 	cookie := cookieOf(t, f, c)
-	res := f.postForm(t, c, "/org/switch", f.origin(), url.Values{"csrf": {session.CSRFToken(cookie)}, "org": {fixtureOrg}}, nil)
+	res := f.postForm(t, c, "/org/switch", f.origin(), url.Values{"csrf": {f.tokenOf(cookie)}, "org": {fixtureOrg}}, nil)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
 		t.Fatalf("switch: status %d, Location %q", res.StatusCode, res.Header.Get("Location"))
 	}
@@ -476,7 +476,7 @@ func TestPlatformSelfActionsRedirect(t *testing.T) {
 	if res := f.postForm(t, c, "/sign-in", f.origin(), f.formFor(opie), nil); res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("sign-in: %d", res.StatusCode)
 	}
-	tok := session.CSRFToken(cookieOf(t, f, c))
+	tok := f.tokenOf(cookieOf(t, f, c))
 	res := f.postForm(t, c, "/platform/accounts/opie/operator", f.origin(),
 		url.Values{"csrf": {tok}, "reason": {"stepping down"}, "confirm": {"yes"}, "on": {"false"}}, nil)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {

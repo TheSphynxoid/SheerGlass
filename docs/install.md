@@ -846,7 +846,9 @@ and the browser moves to it.
 
 With more than one organisation the top bar has a switcher. It lists only
 the organisations you are a member of, an operator's too: operators see
-other organisations through the Platform pages, not by switching. The
+other organisations through the Platform pages, not by switching. A switch
+moves every tab of the browser: a page still open on the organisation you
+left changes nothing any more (403), in either organisation; reload it. The
 sidebar's **Members** page lists the organisation's members, one row per
 role: on the whole organisation or on one app. Owners change an
 organisation role, give a role on the organisation or on apps, remove one

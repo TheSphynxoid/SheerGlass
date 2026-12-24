@@ -366,11 +366,13 @@ func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {
 	return nil
 }
 
-// CSRFToken is the CSRF token of the session cookie names: HMAC-SHA256
-// keyed by the cookie value over "sheerglass-csrf", base64url. It changes
-// with the session and needs no storage.
-func CSRFToken(cookie string) string {
+// CSRFToken is the CSRF token of the session cookie names, in org, the
+// organisation a page is shown for: HMAC-SHA256 keyed by the cookie value
+// over "sheerglass-csrf" and org, base64url. It changes with the session and
+// with its organisation, so a page shown before the session moved to another
+// organisation writes to neither, and needs no storage.
+func CSRFToken(cookie, org string) string {
 	m := hmac.New(sha256.New, []byte(cookie))
-	m.Write([]byte("sheerglass-csrf"))
+	m.Write([]byte("sheerglass-csrf\x00" + org))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }

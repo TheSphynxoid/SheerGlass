@@ -222,7 +222,7 @@ func TestThemePublic(t *testing.T) {
 	}
 	for back, want := range map[string]string{"/apps": "/apps", "/settings/updates": "/", "/platform": "/", "/nodes": "/"} {
 		res := p.do(t, http.MethodPost, "/theme", p.origin(), "",
-			url.Values{"csrf": {session.CSRFToken(cookie)}, "theme": {"light"}, "back": {back}})
+			url.Values{"csrf": {session.CSRFToken(cookie, fixtureOrg)}, "theme": {"light"}, "back": {back}})
 		if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != want {
 			t.Errorf("back %s: status %d, Location %q; want 303 to %s", back, res.StatusCode, got, want)
 		}

@@ -712,7 +712,11 @@ func (b *sweepBox) uiPages(t *testing.T, m *Marker, who string, p *person, app, 
 func (b *sweepBox) uiPost(t *testing.T, path string, form url.Values, cookie string) int {
 	t.Helper()
 	form = maps2(form)
-	form.Set("csrf", session.CSRFToken(cookie))
+	sess, err := b.sessions.Lookup(context.Background(), cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form.Set("csrf", session.CSRFToken(cookie, sess.Org))
 	req, err := http.NewRequest(http.MethodPost, b.uiSrv.URL+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)

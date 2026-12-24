@@ -316,12 +316,22 @@ func (f *uiFixture) post(t *testing.T, path string, form url.Values) *http.Respo
 	if form == nil {
 		form = url.Values{}
 	}
-	form.Set("csrf", session.CSRFToken(f.cookie))
+	form.Set("csrf", f.csrf())
 	return f.postForm(t, f.client, path, f.origin(), form, nil)
 }
 
-// csrf is the signed-in session's CSRF token.
-func (f *uiFixture) csrf() string { return session.CSRFToken(f.cookie) }
+// csrf is the signed-in session's CSRF token, as a page shown now has it.
+func (f *uiFixture) csrf() string { return f.tokenOf(f.cookie) }
+
+// tokenOf is the CSRF token of the session cookie names, as a page shown
+// now has it: of the organisation the session is in now.
+func (f *uiFixture) tokenOf(cookie string) string {
+	sess, err := f.sessions.Lookup(context.Background(), cookie)
+	if err != nil {
+		return session.CSRFToken(cookie, "")
+	}
+	return session.CSRFToken(cookie, sess.Org)
+}
 
 // uiNotifyResolver answers the notification hosts of the UI's tests:
 // hooks.example.net is public, every other name fails. No test does real

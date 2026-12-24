@@ -225,7 +225,7 @@ func TestSessionStoredHashed(t *testing.T) {
 		names = append(names, n)
 	}
 	tables.Close()
-	needles := map[string]string{"session cookie": f.cookie, "owner token": f.owner, "CSRF token": session.CSRFToken(f.cookie)}
+	needles := map[string]string{"session cookie": f.cookie, "owner token": f.owner, "CSRF token": f.csrf()}
 	for _, tbl := range names {
 		rows, err := db.QueryContext(context.Background(), `SELECT * FROM "`+tbl+`"`)
 		if err != nil {
@@ -302,7 +302,7 @@ func TestSignOutEverywhere(t *testing.T) {
 func TestCSRFRequired(t *testing.T) {
 	f := newUIFixture(t)
 	f.signIn(t)
-	tok := session.CSRFToken(f.cookie)
+	tok := f.csrf()
 	withToken := url.Values{"csrf": {tok}}
 	for _, tc := range []struct {
 		name   string
@@ -311,7 +311,7 @@ func TestCSRFRequired(t *testing.T) {
 		hdr    map[string]string
 	}{
 		{"no token", f.origin(), url.Values{}, nil},
-		{"wrong token", f.origin(), url.Values{"csrf": {session.CSRFToken("another-cookie")}}, nil},
+		{"wrong token", f.origin(), url.Values{"csrf": {session.CSRFToken("another-cookie", fixtureOrg)}}, nil},
 		{"wrong header token", f.origin(), url.Values{}, map[string]string{"X-CSRF-Token": "nope"}},
 		{"foreign Origin", "http://evil.example", withToken, nil},
 		{"https Origin", strings.Replace(f.origin(), "http://", "https://", 1), withToken, nil},
@@ -448,7 +448,7 @@ func TestDNSRebindingRefused(t *testing.T) {
 		t.Errorf("sign-in via a rebound host: %d", rec.Code)
 	}
 	f.signIn(t)
-	if rec := post(evil, "/sign-out", url.Values{"csrf": {session.CSRFToken(f.cookie)}}, f.cookie); rec.Code != http.StatusForbidden {
+	if rec := post(evil, "/sign-out", url.Values{"csrf": {f.csrf()}}, f.cookie); rec.Code != http.StatusForbidden {
 		t.Errorf("sign-out via a rebound host: %d", rec.Code)
 	}
 	if _, err := f.sessions.Lookup(context.Background(), f.cookie); err != nil {
@@ -520,7 +520,7 @@ func TestHomeIsTheShell(t *testing.T) {
 	for _, s := range []string{
 		`href="/" title="Overview" aria-current="page"`,
 		`<span class="crumb">` + fixtureOrg,
-		`name="csrf-token" content="` + session.CSRFToken(f.cookie) + `"`,
+		`name="csrf-token" content="` + f.csrf() + `"`,
 		`action="/sign-out"`, `action="/sign-out-everywhere"`,
 	} {
 		if !strings.Contains(b, s) {

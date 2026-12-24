@@ -42,7 +42,7 @@ func (u *UI) signedInVisitor(r *http.Request, p *pages.InviteProps) {
 	if err != nil || a.Account == "" {
 		return
 	}
-	p.Account, p.CSRF = a.Name, session.CSRFToken(cookie)
+	p.Account, p.CSRF = a.Name, session.CSRFToken(cookie, sess.Org)
 }
 
 // joinOrg takes an organisation invite for the session's account
