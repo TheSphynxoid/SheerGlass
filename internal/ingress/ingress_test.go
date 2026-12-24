@@ -244,9 +244,10 @@ func TestCloudflaredMarksItsTokenSecret(t *testing.T) {
 
 // A node that cannot roll gets exactly today's platform: the sha256 of its
 // JSON was taken before the connector had a second slot, and again when
-// the public route moved first in caddy.json, and when its quiet log began
-// to delete the Location header (each a Reload file: no container's
-// ConfigHash changed).
+// the public route moved first in caddy.json, when its quiet log began to
+// delete the Location header, and when Cloudflare's headers began to be
+// deleted from other peers (each a Reload file: no container's ConfigHash
+// changed).
 func TestPlatformLegacyUnchanged(t *testing.T) {
 	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
 	cs, nets, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, pub, false)
@@ -260,7 +261,7 @@ func TestPlatformLegacyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "2aee1adb19963b0fbe42a223bbaff762a5a45a04b57742671824592e165834bb"
+	const want = "6b89f9bcfbebfc82686eaa2199fc546da7a37c2baac13dc4ffaadf5fd04bd892"
 	if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
 		t.Errorf("legacy platform sha256 = %s, want %s", got, want)
 	}

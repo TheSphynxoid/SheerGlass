@@ -118,8 +118,8 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 //   - the client address: no proxy is trusted (trusted_proxies empty), so
 //     the TCP peer is the client. X-Forwarded-For and X-Real-IP are set to
 //     exactly that address (reverse_proxy replaces what an untrusted peer
-//     sent); CF-Connecting-IP and the other client-address headers are
-//     deleted. Nothing a client sends can name its address;
+//     sent); CF-Connecting-IP, the other client-address headers and those
+//     Cloudflare sets (no Cloudflare stands in front here) are deleted. Nothing a client sends can name its address;
 //   - the same proxy behaviour as CaddyConfig: flush_interval -1, no
 //     timeout that cuts a body, request URIs and Referer out of the logs;
 //   - the admin API on the container's loopback (it is the channel of the
@@ -156,7 +156,7 @@ func CaddyPublicConfig(hostname, upstream string, dns01 bool) ([]byte, error) {
 					"X-Forwarded-For": []string{"{http.vars.client_ip}"},
 					"X-Real-IP":       []string{"{http.vars.client_ip}"},
 				},
-				"delete": append([]string{"CF-Connecting-IP"}, untrustedClientIPHeaders...),
+				"delete": append(append([]string{"CF-Connecting-IP"}, untrustedClientIPHeaders...), cloudflareHeaders...),
 			}},
 		}},
 		"terminal": true,

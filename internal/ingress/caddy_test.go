@@ -166,6 +166,26 @@ func TestNoRedirectTargetInQuietLogs(t *testing.T) {
 	}
 }
 
+// Cloudflare Access's identity of a person, and the other headers
+// Cloudflare sets, reach an upstream from cloudflared only: from any other
+// peer (another app's container on the app's network) they are deleted.
+func TestCloudflareIdentityOnlyFromCloudflared(t *testing.T) {
+	b, err := CaddyConfig([]Route{{Domain: "a.example.test", Upstream: "sg-a-web:80"}}, edge, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := decode(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)["routes"].([]any)
+	first, _ := json.Marshal(routes[0])
+	if !strings.Contains(string(first), `"not"`) || !strings.Contains(string(first), `"remote_ip"`) {
+		t.Fatalf("the first route is not for peers other than cloudflared: %s", first)
+	}
+	for _, h := range []string{"CF-Connecting-IP", "Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion", "Cf-Ipcountry"} {
+		if !strings.Contains(string(first), `"`+h+`"`) {
+			t.Errorf("%s is kept from other peers: %s", h, first)
+		}
+	}
+}
+
 func TestNoURIInLogsByDefault(t *testing.T) {
 	routes := []Route{
 		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},
@@ -239,11 +259,12 @@ func TestCaddyPins(t *testing.T) {
 	if !jsonEq(srv["client_ip_headers"], []any{"CF-Connecting-IP"}) {
 		t.Errorf("client_ip_headers = %v", srv["client_ip_headers"])
 	}
-	// First, CF-Connecting-IP is deleted unless the peer is cloudflared.
+	// First, CF-Connecting-IP and Cloudflare's other headers are deleted
+	// unless the peer is cloudflared.
 	strip := srv["routes"].([]any)[0].(map[string]any)
 	wantStrip := map[string]any{
 		"match":  []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": cfd}}}}},
-		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{"delete": []any{"CF-Connecting-IP"}}}},
+		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{"delete": cfStripped()}}},
 	}
 	if !jsonEq(strip, wantStrip) {
 		t.Errorf("first route = %v, want %v", strip, wantStrip)
@@ -310,10 +331,11 @@ func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 	srv := decode(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
 	cfd := []any{"10.254.254.2/32"}
 	rs := srv["routes"].([]any)
-	// CF-Connecting-IP survives only from cloudflared.
+	// CF-Connecting-IP and Cloudflare's other headers survive only from
+	// cloudflared.
 	wantStrip := map[string]any{
 		"match":  []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": cfd}}}}},
-		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{"delete": []any{"CF-Connecting-IP"}}}},
+		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{"delete": cfStripped()}}},
 	}
 	if !jsonEq(rs[0], wantStrip) {
 		t.Errorf("first route = %v", rs[0])
@@ -530,4 +552,14 @@ func TestCaddyFallbackUpstream(t *testing.T) {
 	if _, err := CaddyConfig([]Route{{Domain: "x.example.net", Upstream: "a:80", Fallback: "b"}}, edge, false); err == nil {
 		t.Error("a fallback that is not container:port was taken")
 	}
+}
+
+// cfStripped is what the first route deletes from a peer other than
+// cloudflared.
+func cfStripped() []any {
+	out := []any{"CF-Connecting-IP"}
+	for _, h := range cloudflareHeaders {
+		out = append(out, h)
+	}
+	return out
 }

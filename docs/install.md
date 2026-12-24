@@ -1006,6 +1006,16 @@ apps' routes stay up. This needs the ingress node's agent to run v0.14.0 or
 later: with an older agent, Caddy is still recreated when an app's network
 comes or goes.
 
+So an app's containers reach Caddy on their own network, and through it any
+app it routes, by that app's domain (a `Host` header), without passing
+Cloudflare: what you set up in front of a domain there (Access, WAF rules,
+rate limits) doesn't stand between two apps on the ingress node. Caddy
+deletes the headers Cloudflare sets (Access's `Cf-Access-Authenticated-User-Email`
+and `Cf-Access-Jwt-Assertion`, `Cf-Ipcountry` and the like) from every
+request that doesn't come from `sg-cloudflared`, so such a request can't
+pass as a person Access signed in; an app behind Access should still check
+the `Cf-Access-Jwt-Assertion` it gets, not the email header alone.
+
 The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
 ingress node's agent can roll containers: a new cloudflared image or tunnel
 token starts a second connector beside the running one, and the old one
