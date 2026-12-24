@@ -307,8 +307,8 @@ func TestFailedRepoCheckFailsEveryJobsCheckOnIt(t *testing.T) {
 	h.s.SetJobs([]model.BackupJob{pgJob(), volJob()})
 	h.s.load()
 	h.s.repoChecked = nil
-	a := h.s.check(ctx, pgJob(), false, "")
-	b := h.s.check(ctx, volJob(), false, "")
+	a := h.s.check(ctx, pgJob(), false)
+	b := h.s.check(ctx, volJob(), false)
 	if a[0].OK || b[0].OK || !strings.Contains(b[0].Error, "contains errors") {
 		t.Fatalf("checks = %+v %+v, want both failed", a, b)
 	}

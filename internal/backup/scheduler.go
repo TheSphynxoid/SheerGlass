@@ -169,27 +169,36 @@ type Scheduler struct {
 	// namesMigrated: migrateNames has run (once there were jobs).
 	namesMigrated bool
 	// queues is each organisation's work waiting for its turn, in the
-	// order it runs (by its class, then as it came); queued names the
-	// scheduled work among it (key|backup, key|check), which is never
-	// queued twice; turn is the organisation whose turn was the last.
+	// order it runs (as enqueue places it); queued names the scheduled
+	// work among it (key|backup, key|check), which is never queued twice;
+	// turn is the organisation whose turn was the last; seq numbers the
+	// work as it is queued.
 	queues map[string][]work
 	queued map[string]bool
 	turn   string
+	seq    uint64
+	// gathered is seq when the last gather began.
+	gathered uint64
 }
 
-// work is one piece of an organisation's backup work: a request (req), or
-// a scheduled backup or check of the job keyed job.
+// work is one piece of an organisation's backup work: a request (req),
+// with the ids of the same requests that joined it while it waited (also),
+// or a scheduled backup or check of the job keyed job. seq is its place
+// in the order work was queued.
 type work struct {
 	class int
 	job   string
 	check bool
 	req   *Request
+	also  []string
+	seq   uint64
 }
 
-// The classes of work, in the order an organisation's turns take them:
-// backups and quick checks asked for, due dumps, due volume backups, due
-// weekly checks, then imports, restores and full checks asked for, which can
-// take hours.
+// The classes of work. Scheduled work runs in their order: due dumps, due
+// volume backups, then due weekly checks; work asked for runs in the order
+// it came, behind the work queued before it, except that imports,
+// restores and full checks asked for (classLong), which can take hours,
+// let scheduled work queued after them go first.
 const (
 	classAsked = iota
 	classDump
@@ -348,10 +357,33 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	startup := !s.started
 	s.started = true
 	jobs := s.gather(startup)
-	for ctx.Err() == nil && s.round(ctx) {
+	begun, missedPrune := s.seq, startup
+	for ctx.Err() == nil {
+		// Due prunes run between rounds, once the work this tick began
+		// with and every scheduled check are done: whatever is asked for
+		// meanwhile, they never wait for it.
+		if s.mayPrune(begun) {
+			s.prune(ctx, jobs, missedPrune)
+			missedPrune = false
+		}
+		if !s.round(ctx) {
+			break
+		}
 		jobs = s.gather(false)
 	}
-	s.prune(ctx, jobs, startup)
+}
+
+// mayPrune reports whether no work queued by the tick's first gather
+// (its seq at most begun) and no scheduled check is still queued.
+func (s *Scheduler) mayPrune(begun uint64) bool {
+	for _, q := range s.queues {
+		for _, w := range q {
+			if w.seq <= begun || (w.req == nil && w.check) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // gather takes the jobs and the requests there are now and queues, each in
@@ -362,6 +394,7 @@ func (s *Scheduler) gather(startup bool) []model.BackupJob {
 	jobs, reqs := s.jobs, s.reqs
 	s.reqs = nil
 	s.mu.Unlock()
+	s.gathered = s.seq
 	s.migrateNames(jobs)
 	missed := s.missed(jobs, startup)
 	for _, r := range reqs {
@@ -402,24 +435,52 @@ func (w work) queuedKey() string {
 	return w.job + "|backup"
 }
 
-// enqueue puts w in org's queue, after the work of its class and of every
-// class before it. Scheduled work already queued is not queued again.
+// enqueue puts w in org's queue, behind the work queued before it but as
+// ahead says. Scheduled
+// work already queued is not queued again, and a request of an app,
+// resource and kind already asked for and still waiting (an import
+// aside) joins that one: it runs once and answers both.
 func (s *Scheduler) enqueue(org string, w work) {
 	if s.queues == nil {
 		s.queues, s.queued = map[string][]work{}, map[string]bool{}
 	}
+	q := s.queues[org]
 	if w.req == nil {
 		if s.queued[w.queuedKey()] {
 			return
 		}
 		s.queued[w.queuedKey()] = true
+	} else if w.req.Kind != KindImport {
+		for i := range q {
+			if o := q[i].req; o != nil && o.App == w.req.App && o.Resource == w.req.Resource && o.Kind == w.req.Kind {
+				q[i].also = append(q[i].also, w.req.ID)
+				return
+			}
+		}
 	}
-	q := s.queues[org]
+	s.seq++
+	w.seq = s.seq
 	at := len(q)
-	for at > 0 && q[at-1].class > w.class {
+	for at > 0 && s.ahead(w, q[at-1]) {
 		at--
 	}
 	s.queues[org] = slices.Insert(q, at, w)
+}
+
+// ahead reports whether w, being queued, goes ahead of o, queued before
+// it. Scheduled work goes ahead of scheduled work of a later class and of
+// long work asked for (classLong); a quick request goes ahead of long work
+// asked for in the same gather only. Nothing goes ahead of a quick
+// request, so work asked for again and again holds back none queued
+// before it.
+func (s *Scheduler) ahead(w, o work) bool {
+	switch {
+	case o.req != nil && o.class == classLong:
+		return w.req == nil || (w.class == classAsked && o.seq > s.gathered)
+	case o.req == nil:
+		return w.req == nil && o.class > w.class
+	}
+	return false
 }
 
 // round gives each organisation with work queued its turn, in the order of
@@ -464,7 +525,7 @@ func (s *Scheduler) do(ctx context.Context, w work) {
 	jobs := s.jobs
 	s.mu.Unlock()
 	if w.req != nil {
-		s.request(ctx, jobs, *w.req)
+		s.request(ctx, jobs, *w.req, w.also)
 		return
 	}
 	delete(s.queued, w.queuedKey())
@@ -472,14 +533,14 @@ func (s *Scheduler) do(ctx context.Context, w work) {
 	switch {
 	case i < 0 || jobs[i].Off:
 	case !w.check:
-		s.backup(ctx, jobs[i], "")
+		s.backup(ctx, jobs[i])
 	case !s.stateOf(w.job).LastOK.IsZero():
-		s.check(ctx, jobs[i], false, "")
+		s.check(ctx, jobs[i], false)
 	}
 }
 
 // request runs one queued request.
-func (s *Scheduler) request(ctx context.Context, jobs []model.BackupJob, r Request) {
+func (s *Scheduler) request(ctx context.Context, jobs []model.BackupJob, r Request, also []string) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -492,9 +553,9 @@ func (s *Scheduler) request(ctx context.Context, jobs []model.BackupJob, r Reque
 	case jobs[i].Off:
 		s.logf("sheerglass-agent: backup request %s: backups of %s/%s are off", r.ID, r.App, r.Resource)
 	case r.Kind == KindBackup:
-		s.backup(ctx, jobs[i], r.ID)
+		s.backup(ctx, jobs[i], append([]string{r.ID}, also...)...)
 	case r.Kind == KindCheck || r.Kind == KindCheckFull:
-		s.check(ctx, jobs[i], r.Kind == KindCheckFull, r.ID)
+		s.check(ctx, jobs[i], r.Kind == KindCheckFull, append([]string{r.ID}, also...)...)
 	default:
 		s.logf("sheerglass-agent: backup request %s: unknown kind %q", r.ID, r.Kind)
 	}
@@ -688,7 +749,7 @@ func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
 	}
 	s.load()
 	s.migrateJobs()
-	return s.backup(ctx, j, "")
+	return s.backup(ctx, j)
 }
 
 // Check checks j's backups on each of its targets (fully when full),
@@ -697,10 +758,12 @@ func (s *Scheduler) Check(ctx context.Context, j model.BackupJob, full bool) []R
 	s.load()
 	s.migrateJobs()
 	s.repoChecked = nil
-	return s.check(ctx, j, full, "")
+	return s.check(ctx, j, full)
 }
 
-func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string) []Result {
+// backup backs j up to each of its targets and reports one result for
+// each, or, asked for, one for each of the requests ids it answers.
+func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, ids ...string) []Result {
 	st := s.stateOf(key(j))
 	st.LastAttempt = s.now()
 	all := true
@@ -711,10 +774,10 @@ func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string)
 	defer end()
 	for _, t := range j.Targets {
 		size, err := s.backupTo(jctx, j, t)
-		r := s.result(j, t, KindBackup, reqID, timedOut(err))
+		r := s.result(j, t, KindBackup, "", timedOut(err))
 		r.SizeBytes = size
 		all = all && r.OK
-		out = append(out, r)
+		out = append(out, answers(r, ids)...)
 	}
 	release() // the report is not work: cleanup need not wait for it
 	if all && len(j.Targets) > 0 {
@@ -724,7 +787,8 @@ func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string)
 	return out
 }
 
-func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, reqID string) []Result {
+// check checks j's backups on each of its targets, as backup reports.
+func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, ids ...string) []Result {
 	kind := KindCheck
 	if full {
 		kind = KindCheckFull
@@ -737,15 +801,29 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 	cctx, timedOut, end := s.bounded(ctx, full)
 	defer end()
 	for _, t := range j.Targets {
-		r := s.result(j, t, kind, reqID, timedOut(s.checkOn(cctx, j, t, full, reqID != "")))
+		r := s.result(j, t, kind, "", timedOut(s.checkOn(cctx, j, t, full, len(ids) > 0)))
 		all = all && r.OK
-		out = append(out, r)
+		out = append(out, answers(r, ids)...)
 	}
 	release() // the report is not work
 	if all && len(j.Targets) > 0 {
 		s.stateOf(key(j)).LastCheck = s.now()
 	}
 	s.finish(ctx, out)
+	return out
+}
+
+// answers is r as the answer to each request of ids, or r alone for
+// scheduled work (no ids).
+func answers(r Result, ids []string) []Result {
+	if len(ids) == 0 {
+		return []Result{r}
+	}
+	out := make([]Result, 0, len(ids))
+	for _, id := range ids {
+		r.RequestID = id
+		out = append(out, r)
+	}
 	return out
 }
 

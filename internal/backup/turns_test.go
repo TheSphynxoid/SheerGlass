@@ -2,7 +2,10 @@ package backup
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +166,97 @@ func TestLongWorkThatNeverEndsIsStoppedAndTheNextRuns(t *testing.T) {
 				t.Errorf("the backup after it did not run: %+v", h.reported())
 			}
 		})
+	}
+}
+
+// Work asked for of one app, again and again while it runs, never holds
+// back its organisation's scheduled work: another app's due backup runs
+// after at most the requests queued before it, and the due weekly prune
+// runs while the requests still come. A request asked again while one of
+// the same app, resource and kind waits is run once for both, and each
+// is answered.
+func TestRequestsOfOneAppDelayNoScheduledWork(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a, b := orgVolume("o", "a"), orgVolume("o", "b")
+	b.Schedule = "0 4 * * *"
+	for _, j := range []model.BackupJob{a, b} {
+		if err := os.MkdirAll(filepath.Join(h.root, "volumes", filepath.FromSlash(j.Path)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &clock{t: time.Date(2026, 12, 5, 2, 59, 0, 0, time.Local)} // Saturday
+	h.s.Now = c.now
+	h.s.SetJobs([]model.BackupJob{a, b})
+	h.s.Tick(ctx) // first sight
+	c.set(time.Date(2026, 12, 5, 4, 0, 30, 0, time.Local))
+	h.s.Tick(ctx) // both backed up once: their checks and the prune may run
+	if len(h.reported()) != 2 {
+		t.Fatalf("ran %+v, want both nightly backups", h.reported())
+	}
+	h.mu.Lock()
+	h.results = nil
+	h.mu.Unlock()
+
+	// Sunday 04:00: b's backup, both checks and the prune are due. Each
+	// result of a's asks for a's backup twice more, forty times.
+	c.set(time.Date(2026, 12, 6, 4, 0, 10, 0, time.Local))
+	asked := map[string]bool{"r0": true}
+	h.s.Request(Request{ID: "r0", Org: "o", App: "shop", Resource: "a", Kind: KindBackup})
+	n := 0
+	h.s.report = func(_ context.Context, r Result) error {
+		h.mu.Lock()
+		h.results = append(h.results, r)
+		h.mu.Unlock()
+		if r.Resource == "a" && n < 40 {
+			for range 2 {
+				n++
+				id := "r" + strconv.Itoa(n)
+				asked[id] = true
+				h.s.Request(Request{ID: id, Org: "o", App: "shop", Resource: "a", Kind: KindBackup})
+			}
+		}
+		return nil
+	}
+	h.s.Tick(ctx)
+
+	got := h.reported()
+	var order []string
+	answered := map[string]bool{}
+	for _, r := range got {
+		order = append(order, r.Resource+"/"+r.Kind+cmpIf(r.RequestID != "", "!"))
+		if r.RequestID != "" {
+			answered[r.RequestID] = true
+		}
+	}
+	if i := slices.Index(order, "b/"+KindBackup); i < 0 || i > 2 {
+		t.Errorf("ran %q: b's due backup waited for %d of a's requests", order, i)
+	}
+	for id := range asked {
+		if !answered[id] {
+			t.Errorf("request %s was never answered (ran %q)", id, order)
+		}
+	}
+	all := h.r.all()
+	prune := slices.IndexFunc(all, func(c call) bool { return c.args[0] == "prune" })
+	if prune < 0 {
+		t.Fatalf("no prune: ran %q", order)
+	}
+	after := 0
+	for _, c := range all[prune:] {
+		if c.args[0] == "backup" {
+			after++
+		}
+	}
+	if after == 0 {
+		t.Errorf("the prune waited for every request (ran %q)", order)
+	}
+	for _, c := range all[prune:] {
+		if c.args[0] == "check" {
+			t.Errorf("a check ran after the prune (ran %q)", order)
+		}
+	}
+	if backups := len(h.r.sub("backup")); backups > 30 {
+		t.Errorf("%d backups for %d requests: one asked again while it waited is run again", backups, len(asked))
 	}
 }

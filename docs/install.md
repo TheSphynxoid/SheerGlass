@@ -732,10 +732,14 @@ organisations on it take turns, one piece of work each (a backup or a check
 of one resource, an import, a restore): one organisation's work holds
 another's back by one such piece at most, never by all of it, whatever the
 number of its apps and volumes. Work asked for or come due meanwhile joins
-its organisation's turns; within an organisation's turns, backups and quick
-checks asked for come first, then dumps, volumes, weekly checks, and imports,
-restores and full checks asked for last. The weekly prunes run once the rest
-is done. Each piece is bounded: a database's dump waits at most 10 minutes for a table another
+its organisation's turns. Within them, work asked for runs in the order it
+came, behind what was queued before it, so asking again and again holds
+nothing back; a run or check asked for again while the same one still waits
+is run once and answers both. Scheduled work runs dumps first, then volumes,
+then weekly checks; imports, restores and full checks asked for let the
+scheduled work queued after them go first. The weekly prunes run once the
+work that was due with them and every weekly check are done, whatever is
+asked for meanwhile. Each piece is bounded: a database's dump waits at most 10 minutes for a table another
 session keeps locked (`pg_dump --lock-wait-timeout`), and one backup of a
 resource (to all its targets), one scheduled check or one prune is stopped
 after 6 hours. It then fails with that reason, raising `backup.failed`, and

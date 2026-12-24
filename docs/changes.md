@@ -20,7 +20,10 @@ release you know. The whole story of a release is in
   them as before at the risk "Links in a volume" in install.md describes.
 - The organisations on a node take turns at its backups, one job each (a
   backup or check of one resource, an import, a restore): one organisation's
-  many volumes no longer hold another's backups back behind all of them. A
+  many volumes no longer hold another's backups back behind all of them, nor
+  does work asked for again and again hold back the scheduled work or the
+  weekly prune: it runs in the order it came, and a run asked for again while
+  the same one waits runs once and answers both. A
   full check asked for, an import and a restore are now stopped after 24
   hours, failed with that reason; a node whose imports need longer sets
   `backup_long_timeout` in its `agent.yaml`.
