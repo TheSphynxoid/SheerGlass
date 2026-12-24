@@ -742,3 +742,211 @@ type plantedIn struct {
 func (p *typedAPI) declOf(obj types.Object) ast.Node {
 	return &ast.Ident{NamePos: obj.Pos(), Name: obj.Name()}
 }
+
+// No text of a node's report is worded inside the report's transaction, nor
+// read there at all: no function handleReport's transaction reaches, through
+// any number of calls in this package, words a report or reads an
+// outsideText. A call through an interface is not followed.
+func TestNoWordingInTheReportTransaction(t *testing.T) {
+	const planted = `package api
+import (
+	"context"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+func (s *Server) plantedHandle(ctx context.Context, rep reportIn) {
+	_ = s.st.Tx(ctx, func(tx *store.Store) error { plantedHelper(ctx, s, tx, rep); return nil })
+}
+func plantedHelper(ctx context.Context, s *Server, tx *store.Store, rep reportIn) { _ = s.takeReport(ctx, tx, "n", rep) }
+func (s *Server) plantedRead(ctx context.Context, t outsideText) {
+	f := plantedRaw
+	_ = s.st.Tx(ctx, func(*store.Store) error { _ = f(t); return nil })
+}
+func plantedRaw(t outsideText) string { return t.raw() }
+func (s *Server) plantedClean(ctx context.Context, rep reportIn) {
+	_ = s.takeReport(ctx, s.st, "n", rep)
+	_ = s.st.Tx(ctx, func(*store.Store) error { return nil })
+}
+`
+	p := mustCheckAPI(t, planted)
+	for _, name := range []string{"plantedHandle", "plantedRead"} {
+		if len(p.wordingInTx(t, name)) == 0 {
+			t.Errorf("the planted %s words a report in its transaction and the guard does not see it", name)
+		}
+	}
+	if got := p.wordingInTx(t, "plantedClean"); len(got) != 0 {
+		t.Errorf("the planted plantedClean words its report outside the transaction, and the guard finds %q", got)
+	}
+	for _, f := range p.wordingInTx(t, "handleReport") {
+		t.Errorf("the report's transaction %s", f)
+	}
+}
+
+// wordingInTx lists the ways the transactions (Tx literals) of the function
+// called name reach a function that words a node's text or reads an
+// outsideText. It fails the test when there is no such function, or it has
+// no transaction.
+func (p *typedAPI) wordingInTx(t *testing.T, name string) []string {
+	t.Helper()
+	byName := map[string][]*ast.FuncDecl{}
+	for _, fd := range p.funcs {
+		byName[fd.Name.Name] = append(byName[fd.Name.Name], fd)
+	}
+	words := map[*ast.FuncDecl]bool{}
+	for _, w := range []string{"takeReport", "takeReportOf", "takeEvent", "readContainerError", "takeContainerError", "classify", "plainReport"} {
+		if len(byName[w]) == 0 {
+			t.Fatalf("%s is gone: the guard names the wrong functions that word a report", w)
+		}
+		for _, fd := range byName[w] {
+			words[fd] = true
+		}
+	}
+	secret := map[types.Object]bool{}
+	for _, field := range []string{"raw", "text"} {
+		obj, _, _ := types.LookupFieldOrMethod(p.outside(), true, p.pkg, field)
+		secret[obj] = true
+	}
+	// values is what each variable of the package is given: a
+	// function kept in a variable is followed where the variable is used.
+	values := map[types.Object][]ast.Expr{}
+	for _, f := range p.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if len(n.Lhs) == len(n.Rhs) {
+					for i, l := range n.Lhs {
+						if id, ok := l.(*ast.Ident); ok {
+							obj := p.info.Defs[id]
+							if obj == nil {
+								obj = p.info.Uses[id]
+							}
+							if obj != nil {
+								values[obj] = append(values[obj], n.Rhs[i])
+							}
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for i, id := range n.Names {
+					if i < len(n.Values) {
+						values[p.info.Defs[id]] = append(values[p.info.Defs[id]], n.Values[i])
+					}
+				}
+			}
+			return true
+		})
+	}
+	// reaches is the first chain of calls from n to a wording function or a
+	// read of an outsideText, or "".
+	seen := map[*ast.FuncDecl]bool{}
+	seenVar := map[types.Object]bool{}
+	var reaches func(n ast.Node) string
+	// reachesValue follows a function kept in a variable: the function
+	// named, or, for a value made by a call (failed := failedAt(rep)), the
+	// functions that call returns, not the call itself, which ran before.
+	reachesValue := func(e ast.Expr) string {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok {
+			return reaches(e)
+		}
+		var callee *ast.Ident
+		switch f := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			callee = f
+		case *ast.SelectorExpr:
+			callee = f.Sel
+		}
+		fd, ok := p.funcs[p.info.Uses[callee]]
+		if callee == nil || !ok {
+			return reaches(e) // a call this package does not hold: be strict
+		}
+		chain := ""
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if r, ok := n.(*ast.ReturnStmt); ok && chain == "" {
+				for _, res := range r.Results {
+					if chain = reaches(res); chain != "" {
+						chain = fd.Name.Name + " returns a function that " + chain
+						break
+					}
+				}
+			}
+			return chain == ""
+		})
+		return chain
+	}
+	reaches = func(n ast.Node) string {
+		chain := ""
+		ast.Inspect(n, func(n ast.Node) bool {
+			if chain != "" {
+				return false
+			}
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			obj := p.info.Uses[id]
+			if secret[obj] {
+				chain = p.at(id) + " reads an outsideText"
+				return false
+			}
+			if v, ok := obj.(*types.Var); ok && isFunc(v.Type()) && !seenVar[v] {
+				seenVar[v] = true
+				for _, e := range values[v] {
+					if rest := reachesValue(e); rest != "" {
+						chain = p.at(id) + " uses " + v.Name() + "; " + rest
+						return false
+					}
+				}
+			}
+			fd, ok := p.funcs[obj]
+			if !ok || seen[fd] {
+				return true
+			}
+			seen[fd] = true
+			if words[fd] {
+				chain = p.at(id) + " calls " + fd.Name.Name + ", which words the node's text"
+				return false
+			}
+			if rest := reaches(fd.Body); rest != "" {
+				chain = p.at(id) + " calls " + fd.Name.Name + "; " + rest
+			}
+			return chain == ""
+		})
+		return chain
+	}
+	fns := byName[name]
+	if len(fns) != 1 {
+		t.Fatalf("%d functions called %s, want one", len(fns), name)
+	}
+	var found []string
+	txs := 0
+	ast.Inspect(fns[0].Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "Tx" {
+			return true
+		}
+		for _, arg := range call.Args {
+			if lit, ok := arg.(*ast.FuncLit); ok {
+				txs++
+				clear(seen)
+				clear(seenVar)
+				if chain := reaches(lit.Body); chain != "" {
+					found = append(found, chain)
+				}
+			}
+		}
+		return true
+	})
+	if txs == 0 {
+		t.Fatalf("%s has no transaction", name)
+	}
+	return found
+}
+
+// isFunc reports whether t is a function's type.
+func isFunc(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}

@@ -3,9 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"math"
 	"runtime"
 	"strings"
@@ -224,63 +221,6 @@ func TestReportTextBudget(t *testing.T) {
 	}
 	if got := readContainerError(fromOutside(NotAppliedPrefix+shared), subject{name: "sg-a"}, about{budget: b}); got != notAppliedYet+reasonUnread {
 		t.Errorf("past the budget, not applied: %q, want %q", got, notAppliedYet+reasonUnread)
-	}
-}
-
-// No text of a node's report is worded inside the report's transaction, nor
-// read there at all: handleReport's transaction calls no function that reads
-// an outsideText.
-func TestNoWordingInTheReportTransaction(t *testing.T) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "nodes.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readers := map[string]bool{"takeReport": true, "takeReportOf": true, "takeEvent": true, "readContainerError": true,
-		"takeContainerError": true, "classify": true, "applyFailed": true, "plainReport": true, "raw": true}
-	found := false
-	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "handleReport" {
-			continue
-		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "Tx" {
-				return true
-			}
-			for _, arg := range call.Args {
-				lit, ok := arg.(*ast.FuncLit)
-				if !ok {
-					continue
-				}
-				found = true
-				ast.Inspect(lit.Body, func(n ast.Node) bool {
-					c, ok := n.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					name := ""
-					switch fun := c.Fun.(type) {
-					case *ast.Ident:
-						name = fun.Name
-					case *ast.SelectorExpr:
-						name = fun.Sel.Name
-					}
-					if readers[name] {
-						t.Errorf("%s: the report's transaction calls %s, which reads the node's text", fset.Position(c.Pos()), name)
-					}
-					return true
-				})
-			}
-			return true
-		})
-	}
-	if !found {
-		t.Fatal("handleReport has no transaction")
 	}
 }
 
