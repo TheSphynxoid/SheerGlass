@@ -262,7 +262,7 @@ func TestPlatformLegacyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "5e57c48788e73a8233490458cec20e25427c8b0883fab441071beeb331c4404a"
+	const want = "23b40d16c8d8d05d59b1c281057300f35d0a9e2733c6994af09e29be68021eec"
 	if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
 		t.Errorf("legacy platform sha256 = %s, want %s", got, want)
 	}

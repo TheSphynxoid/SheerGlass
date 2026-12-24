@@ -2357,7 +2357,9 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 ## Ingress logs and headers (v0.20.3)
 
 - **Response headers stay in the access logs.** The logs keep no request
-  header but the `User-Agent` (v0.20.3); of the answer's, `Location` is
+  header (v0.20.3), not even the `User-Agent`: writing it needs Caddy's
+  `log_append` (2.8 and later), and an operator may name an older image.
+  Of the answer's headers, `Location` is
   deleted and Caddy masks `Set-Cookie`, but an app's other headers (a token
   it hands back in one) are written. Fix: keep a short list of response
   headers as well.

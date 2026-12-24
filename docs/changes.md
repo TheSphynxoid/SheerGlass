@@ -17,12 +17,10 @@ release you know. The whole story of a release is in
   `X_Client_IP`). An app that read such a name from another app on the
   ingress node no longer gets it.
 - Caddy's access logs, the paths log of `expose.log_paths` too, keep no
-  request header but the `User-Agent`, now a field of its own
-  (`user_agent`): `Authorization`, `Cookie`, `Cf-Access-Jwt-Assertion` and an
-  app's key headers are never written. A query or a script that read
-  `request.headers` of those logs finds nothing there. An
-  `ingress.caddy_image` of your own must be Caddy 2.8 or later. Caddy reloads
-  once for these two changes; no container is recreated.
+  request header (`Authorization`, `Cookie`, `Cf-Access-Jwt-Assertion`, an
+  app's key headers, the `User-Agent`): a query or a script that read
+  `request.headers` of those logs finds nothing there. Caddy reloads once for
+  these two changes; no container is recreated.
 - A backup repository is shown, audited and held for approval with every
   credential it carries masked: an `rclone:` connection string's options but
   `host`, `user`, `port`, `provider`, `region`, `endpoint` and `type`, a URL's

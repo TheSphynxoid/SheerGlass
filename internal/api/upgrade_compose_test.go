@@ -212,7 +212,7 @@ func caddyFixed(t *testing.T, what string, before, a *model.Assignment) {
 // withoutV0202, which takes its Cf-* out of the first route): the names
 // written with _ that every proxy route deletes, the logs' deleting every
 // request header (where the quiet ones deleted Referer, and the paths log
-// was plain JSON), and the route that logs the User-Agent.
+// was plain JSON).
 func withoutV0203(conf any) {
 	m, _ := conf.(map[string]any)
 	logging, _ := m["logging"].(map[string]any)
@@ -238,17 +238,7 @@ func withoutV0203(conf any) {
 	http, _ := apps["http"].(map[string]any)
 	servers, _ := http["servers"].(map[string]any)
 	for _, srv := range servers {
-		srv, _ := srv.(map[string]any)
-		routes, _ := srv["routes"].([]any)
-		routes = slices.DeleteFunc(slices.Clone(routes), func(r any) bool {
-			hs, _ := r.(map[string]any)["handle"].([]any)
-			if len(hs) != 1 || r.(map[string]any)["match"] != nil {
-				return false
-			}
-			h, _ := hs[0].(map[string]any)
-			return h["handler"] == "log_append" && h["key"] == "user_agent"
-		})
-		srv["routes"] = routes
+		routes, _ := srv.(map[string]any)["routes"].([]any)
 		for _, r := range routes {
 			hs, _ := r.(map[string]any)["handle"].([]any)
 			for _, h := range hs {

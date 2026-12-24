@@ -279,8 +279,8 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 func conf0() config.IngressConf { return conf }
 
 const (
-	goldenDirectHTTP01 = "0ddb3e3f4c31742e1bcc901b56b5b0a5a8b58c2446f477f572ea6971c75f864f"
-	goldenDirectDNS01  = "ffe2789b17e7e844205d29f48439e80b65da7adccdd59b0a9e78085da71ffce3"
+	goldenDirectHTTP01 = "090da14f8ae65568bf55ed976628c6212c5041e7076cfe186a7be8b0ebfb18c7"
+	goldenDirectDNS01  = "84b3ce81094c1144a74393de15d8df26d17cce869a0812bf3c9f7c960b606b7f"
 )
 
 func hashOf(b []byte) string {

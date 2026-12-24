@@ -77,7 +77,7 @@ var underscoreHeaders = []string{"Cf_*", "X_forwarded_*", "X_real_ip", "True_cli
 //     whatever the peer;
 //   - logs: request URIs (paths and query strings) are deleted from every
 //     log, except access logs of LogPaths routes; request headers from
-//     every log, the User-Agent alone kept (logUserAgent);
+//     every log;
 //   - a route with a Fallback (a container being renamed live) proxies to
 //     Upstream, else Fallback: the first that answers, a failed dial
 //     leaving that upstream out for fallbackFailDuration. A route without
@@ -101,7 +101,7 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{
 			"delete": append([]string{"CF-Connecting-IP"}, cloudflareHeaders...),
 		}}},
-	}, logUserAgent()}
+	}}
 	for _, r := range routes {
 		if r.Domain == "" {
 			return nil, fmt.Errorf("ingress: route to %s has no domain", r.Upstream)
@@ -244,19 +244,10 @@ func quietFields() map[string]any {
 // headersField is a request's headers in an access log entry. No log
 // keeps them: Authorization, Cookie, Cf-Access-Jwt-Assertion and an app's
 // own key headers carry credentials, Referer a page's address. What a log
-// keeps of a request is its own fields (the host, the method, the client's
-// address as SheerGlass took it: remote_ip and client_ip) and the
-// User-Agent (logUserAgent).
+// keeps of a request is its own fields: the host, the method, the client's
+// address as SheerGlass took it (remote_ip and client_ip). A filter that
+// deletes a field works on every Caddy 2 an operator may name.
 const headersField = "request>headers"
-
-// logUserAgent is a route for every request, before any other that ends
-// one, that adds its User-Agent to its access log entry as user_agent: the
-// one header a log keeps.
-func logUserAgent() map[string]any {
-	return map[string]any{"handle": []any{map[string]any{
-		"handler": "log_append", "key": "user_agent", "value": "{http.request.header.User-Agent}",
-	}}}
-}
 
 // pathsEncoder is the paths log's encoder: request URIs kept, request
 // headers not.

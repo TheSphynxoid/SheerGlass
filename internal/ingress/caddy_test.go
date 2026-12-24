@@ -269,11 +269,7 @@ func TestCaddyPins(t *testing.T) {
 	if !jsonEq(strip, wantStrip) {
 		t.Errorf("first route = %v, want %v", strip, wantStrip)
 	}
-	// Then the User-Agent goes to every request's log entry; then the routes.
-	if !jsonEq(srv["routes"].([]any)[1], logUserAgent()) {
-		t.Errorf("second route = %v, want the User-Agent logged", srv["routes"].([]any)[1])
-	}
-	route := srv["routes"].([]any)[2].(map[string]any)
+	route := srv["routes"].([]any)[1].(map[string]any)
 	if !jsonEq(route["match"], []any{map[string]any{"host": []any{"galerie.example.net"}}}) {
 		t.Errorf("match = %v", route["match"])
 	}

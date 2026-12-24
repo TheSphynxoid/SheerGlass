@@ -124,8 +124,7 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 //     and all of them written with _ (underscoreHeaders) are deleted.
 //     Nothing a client sends can name its address;
 //   - the same proxy behaviour as CaddyConfig: flush_interval -1, no
-//     timeout that cuts a body, request URIs and headers out of the logs
-//     (the User-Agent alone kept);
+//     timeout that cuts a body, request URIs and headers out of the logs;
 //   - the admin API on the container's loopback (it is the channel of the
 //     watched config); no Docker network reaches it;
 //   - with dns01, the ACME issuer solves DNS challenges with the cloudflare
@@ -174,8 +173,8 @@ func CaddyPublicConfig(hostname, upstream string, dns01 bool) ([]byte, error) {
 			"routes":              routes,
 		}
 	}
-	httpSrv := common(":80", []any{logUserAgent(), redirect, notFound})
-	httpsSrv := common(":443", []any{logUserAgent(), proxy, notFound})
+	httpSrv := common(":80", []any{redirect, notFound})
+	httpsSrv := common(":443", []any{proxy, notFound})
 	httpsSrv["automatic_https"] = map[string]any{"disable_redirects": true}
 	httpsSrv["strict_sni_host"] = true
 	httpsSrv["protocols"] = []string{"h1", "h2"}
