@@ -275,6 +275,9 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			if err := upgrade.NoteRotationStarted(backups, current); err != nil {
 				return fmt.Errorf("rotate-keys --master: record the rotation in %s: %w. Nothing was changed", backups, err)
 			}
+			if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, current); err != nil {
+				fmt.Fprintf(out, "warning: %v\n", err)
+			}
 		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("rotate-keys --master: %w", err)
@@ -344,6 +347,9 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 				if err := upgrade.NoteRotationStarted(backups, next); err != nil {
 					return fmt.Errorf("rotate-keys --master: record the rotation in %s: %w. Nothing more was done", backups, err)
 				}
+				if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, next); err != nil {
+					fmt.Fprintf(out, "warning: %v\n", err)
+				}
 			}
 		}
 		current = keys.current
@@ -400,10 +406,10 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	// The key is the recovery key's only when root started the rotation with
 	// it (its recovery key was typed back before anything was wrapped with
 	// it) or it was adopted (typed back above; recorded the same way).
-	if started, err := upgrade.RotationStartedWith(backups, current); err != nil {
-		fmt.Fprintf(out, "warning: root's record of the rotation can't be read (%v); the key in place is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`\n", err)
+	if started, err := upgrade.RecoveryKeyCheckedFor(backups, current); err != nil {
+		fmt.Fprintf(out, "warning: root's record of the recovery key can't be read (%v); the key in place is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`\n", err)
 	} else if !started {
-		fmt.Fprintln(out, "warning: root has no record of starting this rotation with the key in place; it is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`")
+		fmt.Fprintln(out, "warning: root has no record of the recovery key of the key in place being typed back; it is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`")
 	} else if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, current); err != nil {
 		fmt.Fprintf(out, "warning: %v\n", err)
 	}
@@ -491,6 +497,23 @@ func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, cur
 		// under it, in one transaction.
 		if err := st.RenewKeys(ctx, next); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
+		}
+	}
+	if wrapped {
+		// Taken up again with the data keys under the new key already: its
+		// recovery key is shown and typed back unless root recorded that it
+		// was, as somebody else may have wrapped them before it ever was.
+		checked, err := upgrade.RecoveryKeyCheckedFor(backups, next)
+		if err != nil {
+			return fmt.Errorf("rotate-keys --master: read root's record of the recovery key in %s: %w", backups, err)
+		}
+		if !checked {
+			if err := showAndTypeBack(in, out, next); err != nil {
+				return fmt.Errorf("rotate-keys --master: %w. Run this again, which shows it again", err)
+			}
+			if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, next); err != nil {
+				fmt.Fprintf(out, "warning: %v\n", err)
+			}
 		}
 	}
 	rotateStep("data keys rewrapped")

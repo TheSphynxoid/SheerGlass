@@ -78,6 +78,20 @@ func checkedKeyID(backups string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+// RecoveryKeyCheckedFor reports whether root's record (backups) names
+// master as the key whose recovery key a person last showed and typed back.
+func RecoveryKeyCheckedFor(backups string, master []byte) (bool, error) {
+	id, err := checkedKeyID(backups)
+	if err != nil || id == "" {
+		return false, err
+	}
+	want, err := keyID(master)
+	if err != nil {
+		return false, err
+	}
+	return id == want, nil
+}
+
 // NotRecoveryKeys is what is said when the master key in place is not the one
 // whose recovery key a person last showed.
 const NotRecoveryKeys = "the master key in place is not the one whose recovery key was last shown on this box: " +

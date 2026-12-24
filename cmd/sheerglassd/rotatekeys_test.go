@@ -973,3 +973,39 @@ func snapshotFiles(t *testing.T, dir string) map[string]string {
 	}
 	return m
 }
+
+// A rotation taken up again whose data keys are under the new key already
+// (wrapped by somebody else after root wrote the key and stopped) shows the
+// new key's recovery key and has it typed back, unless root recorded that it
+// was: root notes no key as the recovery key's that nobody typed back.
+func TestResumedRotationTypesTheRecoveryKeyBackFirst(t *testing.T) {
+	b := newRotBox(t)
+	// What root left before the recovery key was typed back.
+	if err := upgrade.NoteRotationStarted(b.backups, madeUpNextMaster); err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.WriteNextMasterKey(b.state, madeUpNextMaster, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The server's user wraps the data keys with it.
+	if err := b.st.RenewKeys(context.Background(), madeUpNextMaster); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := b.rotate("yes\n" + secrets.RecoveryKey(bytes.Repeat([]byte{9}, atrest.KeySize)) + "\n"); err == nil {
+		t.Fatalf("went on with another recovery key typed back:\n%s", said)
+	}
+	if note, _ := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); note.KeyID != "" {
+		t.Errorf("a key nobody typed back was noted: %+v", note)
+	}
+	said, err := b.rotate(answers(madeUpNextMaster))
+	if err != nil {
+		t.Fatalf("with the recovery key typed back: %v\n%s", err, said)
+	}
+	if !strings.Contains(said, secrets.RecoveryKey(madeUpNextMaster)) {
+		t.Errorf("the recovery key was not shown:\n%s", said)
+	}
+	want, _ := upgrade.KeyID(madeUpNextMaster)
+	if note, _ := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); note.KeyID != want {
+		t.Errorf("noted %+v, want %s", note, want)
+	}
+}
