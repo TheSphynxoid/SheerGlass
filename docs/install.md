@@ -3699,9 +3699,20 @@ runs so. From v0.20.2 a node therefore refuses, with the reason, an
 assignment where one volume's directory lies inside another's, and a volume
 whose path goes through a link or a file; it makes each step of the path
 itself, never following a link, and checks it again right before the
-container is made. Backups, copies and runs refuse such a volume too. The
-volumes a server lays out (`<organisation>/<data name>/<resource>`) never
-nest, so only an assignment that was not the server's own meets this.
+container is made. A volume's path is `<organisation>/<data name>/<resource>`,
+as a server lays volumes out, or a single name (a volume laid out before
+v0.16.0); any other is refused, and so is one that lies inside or around a
+directory any container on the node binds (an app's, a held or dropped app's
+old container, a run's). Runs, backups and copies go by the same rules.
+
+A volume directory replaced by a link (to put its data on another disk) is
+refused from v0.20.2: the node's applies fail, with the reason, until it is
+a plain directory again. Put another disk under a volume with a bind mount
+of the disk's folder at the volume's path, not a link: stop the app's
+containers, move the data, then for example
+`mount --bind /mnt/disk2/media /srv/sheerglass/volumes/<org>/<app>/media`
+with its line in `/etc/fstab` (`/mnt/disk2/media /srv/sheerglass/volumes/<org>/<app>/media none bind 0 0`),
+and deploy again. A mount point is a plain directory, so it passes.
 
 **Volumes without a name.** An image may declare a `VOLUME` that the app's
 spec doesn't mount. Docker then gives each container of it a volume of its

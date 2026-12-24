@@ -314,7 +314,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	cs = platformOffRefused(cs, plans, nets.Items)
-	dirs, err := d.planVolumes(a.Volumes)
+	dirs, err := d.planVolumes(ctx, a.Volumes)
 	if err != nil {
 		return err
 	}
@@ -1313,7 +1313,7 @@ func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) erro
 
 // planVolumes resolves and validates every volume directory and owner
 // before anything is created.
-func (d *Driver) planVolumes(vs []model.VolumeSpec) (map[string]string, error) {
+func (d *Driver) planVolumes(ctx context.Context, vs []model.VolumeSpec) (map[string]string, error) {
 	dirs := map[string]string{}
 	for _, v := range vs {
 		dir, err := volume.Dir(d.DataRoot, v)
@@ -1327,8 +1327,37 @@ func (d *Driver) planVolumes(vs []model.VolumeSpec) (map[string]string, error) {
 		}
 		dirs[v.Name] = dir
 	}
-	if err := volume.Nested(dirs); err != nil {
+	bound, err := d.boundVolumeDirs(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if err := volume.Overlap(dirs, bound); err != nil {
+		return nil, err
+	}
+	return dirs, nil
+}
+
+// boundVolumeDirs are the directories under the volumes folder that a
+// container on the node binds, any container: running, stopped, held,
+// dropped from the assignment and not yet removed, or a run's. The engine
+// binds each again by its path at every start.
+func (d *Driver) boundVolumeDirs(ctx context.Context) ([]string, error) {
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	base := filepath.Clean(filepath.Join(d.DataRoot, "volumes"))
+	var dirs []string
+	for _, c := range list.Items {
+		for _, m := range c.Mounts {
+			if m.Type != "bind" {
+				continue
+			}
+			src := filepath.Clean(m.Source)
+			if rel, err := filepath.Rel(base, src); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				dirs = append(dirs, src)
+			}
+		}
 	}
 	return dirs, nil
 }

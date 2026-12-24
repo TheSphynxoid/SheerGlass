@@ -121,13 +121,13 @@ func TestReportNeverWaitsForAVolumeWalk(t *testing.T) {
 // a volume does.
 func TestVolumeMeterWalksOnlyOnAChangedSet(t *testing.T) {
 	m, _ := newMeter(t, t.TempDir(), volume.Usage)
-	vols := []model.VolumeSpec{{Name: "sg-a-media", Path: "a/media"}}
+	vols := []model.VolumeSpec{{Name: "sg-a-media", Path: "o/a/media"}}
 	m.want(vols)
 	if len(m.kick) != 1 {
 		t.Fatal("a first set asked for no walk")
 	}
 	<-m.kick
-	capped := []model.VolumeSpec{{Name: "sg-a-media", Path: "a/media", CapBytes: 5 << 30}}
+	capped := []model.VolumeSpec{{Name: "sg-a-media", Path: "o/a/media", CapBytes: 5 << 30}}
 	m.want(capped) // a new generation, same volumes (a cap changed)
 	if len(m.kick) != 0 {
 		t.Fatal("the same volumes asked for a walk")
@@ -136,7 +136,7 @@ func TestVolumeMeterWalksOnlyOnAChangedSet(t *testing.T) {
 	if u := m.usage(); len(u) != 1 || u[0].CapBytes != 5<<30 {
 		t.Errorf("usage = %+v, want the new cap", u)
 	}
-	m.want(append(capped, model.VolumeSpec{Name: "sg-a-thumbs", Path: "a/thumbs"}))
+	m.want(append(capped, model.VolumeSpec{Name: "sg-a-thumbs", Path: "o/a/thumbs"}))
 	if len(m.kick) != 1 {
 		t.Fatal("a new volume asked for no walk")
 	}
@@ -151,15 +151,15 @@ func TestVolumeMeterMeasuresNewVolumesFirst(t *testing.T) {
 		order = append(order, filepath.Base(dir))
 		return 1, nil
 	})
-	m.want([]model.VolumeSpec{{Name: "sg-a-media", Path: "a/media"}})
+	m.want([]model.VolumeSpec{{Name: "sg-a-media", Path: "o/a/media"}})
 	m.pass(context.Background())
-	m.want([]model.VolumeSpec{{Name: "sg-a-media", Path: "a/media"}, {Name: "sg-a-thumbs", Path: "a/thumbs"}})
+	m.want([]model.VolumeSpec{{Name: "sg-a-media", Path: "o/a/media"}, {Name: "sg-a-thumbs", Path: "o/a/thumbs"}})
 	m.pass(context.Background())
 	if want := []string{"media", "thumbs", "media"}; strings.Join(order, ",") != strings.Join(want, ",") {
 		t.Errorf("measured %q, want %q", order, want)
 	}
 	// A volume no longer assigned is dropped.
-	m.want([]model.VolumeSpec{{Name: "sg-a-thumbs", Path: "a/thumbs"}})
+	m.want([]model.VolumeSpec{{Name: "sg-a-thumbs", Path: "o/a/thumbs"}})
 	m.pass(context.Background())
 	if _, ok := m.used["sg-a-media"]; ok || len(m.usage()) != 1 {
 		t.Errorf("used = %v", m.used)

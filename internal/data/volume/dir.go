@@ -36,6 +36,12 @@ func Dir(dataRoot string, v model.VolumeSpec) (string, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("volume %s: path %q is not inside %s", v.Name, v.Path, base)
 	}
+	// Two shapes, so that no volume's directory can lie inside another's:
+	// <organisation>/<data name>/<resource>, as a server lays volumes out,
+	// or a single name, a volume laid out before v0.16.0.
+	if n := len(strings.Split(rel, string(filepath.Separator))); n != 1 && n != 3 {
+		return "", fmt.Errorf("volume %s: path %q is neither <organisation>/<data name>/<resource> nor a single name", v.Name, v.Path)
+	}
 	at := base
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		at = filepath.Join(at, part)
@@ -53,10 +59,13 @@ func Dir(dataRoot string, v model.VolumeSpec) (string, error) {
 	return p, nil
 }
 
-// Nested refuses volume directories (name -> directory, from Dir) of which
-// one lies inside another: what a container writes in one volume must never
-// be on the way to another's.
-func Nested(dirs map[string]string) error {
+// Overlap refuses volume directories (name -> directory, from Dir) of which
+// one lies inside another, or inside or around one of bound, the directories
+// containers on the node bind already (whatever assignment or run made them):
+// what a container writes in its volume must never be on the way to another
+// volume's directory, which the engine binds by its path at every start. The
+// error names the volume, never the other directory.
+func Overlap(dirs map[string]string, bound []string) error {
 	names := make([]string, 0, len(dirs))
 	for n := range dirs {
 		names = append(names, n)
@@ -64,12 +73,21 @@ func Nested(dirs map[string]string) error {
 	slices.Sort(names)
 	for _, a := range names {
 		for _, b := range names {
-			rel, err := filepath.Rel(dirs[a], dirs[b])
-			if a == b || err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				continue
+			if a != b && inside(dirs[b], dirs[a]) {
+				return fmt.Errorf("volume %s: its directory lies inside volume %s's; no volume may lie inside another", b, a)
 			}
-			return fmt.Errorf("volume %s: its directory lies inside volume %s's; no volume may lie inside another", b, a)
+		}
+		for _, o := range bound {
+			if inside(dirs[a], o) || inside(o, dirs[a]) {
+				return fmt.Errorf("volume %s: its directory lies inside, or holds, a directory a container on this node binds; no volume may lie inside another", a)
+			}
 		}
 	}
 	return nil
+}
+
+// inside reports whether p lies strictly inside dir.
+func inside(p, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(p))
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }

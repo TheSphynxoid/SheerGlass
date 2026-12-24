@@ -54,10 +54,14 @@ release you know. The whole story of a release is in
   warning, `sheerglass status` tells operators (`master-key-changed`), and an
   upgrade says so: run `sudo sheerglassd check-recovery-key` with the recovery
   key you hold.
-- A node refuses an assignment where a volume's directory lies inside
-  another's, or goes through a link: each step of a volume's path is made and
-  opened without following a link. The volumes a server lays out never nest,
-  so nothing changes for an operator.
+- A node refuses a volume (in an assignment or a run) whose path is not
+  `<organisation>/<data name>/<resource>` or a single name, lies inside or
+  around a directory any container on the node binds, or goes through a link:
+  each step is made and opened without following one. The volumes a server
+  lays out pass. An operator who replaced a volume's directory with a link to
+  another disk gets that node's applies refused: replace the link with a bind
+  mount of the disk's folder at that path (see "A volume's directory is its
+  own" in docs/install.md).
 - A node passes a container's log driver to Docker only as SheerGlass sets
   it: `json-file` and `local` with their size caps, and `fluentd` to a port on
   the node's loopback (sg-otel). An assignment with any other driver or option

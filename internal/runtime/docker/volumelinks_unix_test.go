@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ func TestLinkInOneVolumeReachesNothingOutsideForAnother(t *testing.T) {
 	outside := t.TempDir()
 	d := &Driver{DataRoot: root}
 	a := model.VolumeSpec{Name: "a", Path: "x"}
-	dirs, err := d.planVolumes([]model.VolumeSpec{a})
+	dirs, err := d.planVolumes(context.Background(), []model.VolumeSpec{a})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,10 +32,10 @@ func TestLinkInOneVolumeReachesNothingOutsideForAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := model.VolumeSpec{Name: "b", Path: "x/esc/made"}
-	if _, err := d.planVolumes([]model.VolumeSpec{a, {Name: "c", Path: "x/inner"}}); err == nil || !strings.Contains(err.Error(), "inside") {
+	if _, err := d.planVolumes(context.Background(), []model.VolumeSpec{a, {Name: "c", Path: "x/in/res"}}); err == nil || !strings.Contains(err.Error(), "inside") {
 		t.Errorf("a volume inside another: %v", err)
 	}
-	if _, err := d.planVolumes([]model.VolumeSpec{b}); err == nil {
+	if _, err := d.planVolumes(context.Background(), []model.VolumeSpec{b}); err == nil {
 		t.Error("a path through a link was planned")
 	}
 	// The plan was checked, and the link came after it.

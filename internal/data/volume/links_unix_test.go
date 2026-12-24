@@ -17,13 +17,13 @@ import (
 func TestVolumePathNeverGoesThroughALink(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "volumes", "x"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "volumes", "x", "app"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(root, "volumes", "x", "esc")); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"x/esc", "x/esc/deeper"} {
+	for _, p := range []string{"x/esc/res", "x/esc/other"} {
 		if dir, err := Dir(root, model.VolumeSpec{Name: "b", Path: p}); err == nil {
 			t.Errorf("path %s: %s, through a link", p, dir)
 		}
@@ -34,12 +34,12 @@ func TestVolumePathNeverGoesThroughALink(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(outside, "made")); err == nil {
 		t.Error("a directory was made outside the volumes folder")
 	}
-	f, created, err := OpenDir(root, filepath.Join(root, "volumes", "x", "fine", "deep"), true)
+	f, created, err := OpenDir(root, filepath.Join(root, "volumes", "x", "fine", "res"), true)
 	if err != nil || !created {
 		t.Fatalf("a plain new path: %v, created %v", err, created)
 	}
 	f.Close()
-	if dir, err := Dir(root, model.VolumeSpec{Name: "a", Path: "x"}); err != nil || !strings.HasSuffix(dir, "x") {
+	if dir, err := Dir(root, model.VolumeSpec{Name: "a", Path: "x/app/res"}); err != nil || !strings.HasSuffix(dir, "res") {
 		t.Errorf("the volume holding the link: %s, %v", dir, err)
 	}
 }

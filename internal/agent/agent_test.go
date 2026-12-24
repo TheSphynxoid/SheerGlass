@@ -905,7 +905,7 @@ func TestReportsVolumeUsage(t *testing.T) {
 	root := t.TempDir()
 	vols := filepath.Join(root, "volumes")
 	media := filepath.Join(vols, "default", "a", "media")
-	abs := filepath.Join(vols, "elsewhere", "abs")
+	abs := filepath.Join(vols, "elsewhere", "b", "abs")
 	outside := t.TempDir() // a tree the runtime would refuse
 	writeSized(t, filepath.Join(abs, "y"), 40)
 	writeSized(t, filepath.Join(outside, "z"), 50_000)

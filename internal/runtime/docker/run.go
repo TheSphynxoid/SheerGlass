@@ -214,7 +214,17 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 			return fmt.Errorf("run %s: volume %s has no directory at %s", spec.ID, name, dir)
 		}
 	}
+	// A run's volumes go through the rules of an assignment's: none inside
+	// another, or inside or around a directory a container on the node binds;
+	// checked again, with the links on the way, right before the bind.
 	checkDirs := func() error {
+		bound, err := d.boundVolumeDirs(ctx)
+		if err != nil {
+			return fmt.Errorf("run %s: %w", spec.ID, err)
+		}
+		if err := volume.Overlap(dirs, bound); err != nil {
+			return fmt.Errorf("run %s: %w", spec.ID, err)
+		}
 		for name, dir := range dirs {
 			if _, err := d.volumeSource(name, dir); err != nil {
 				return fmt.Errorf("run %s: %w", spec.ID, err)
