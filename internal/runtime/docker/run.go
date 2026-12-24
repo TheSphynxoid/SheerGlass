@@ -136,6 +136,9 @@ func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string
 		return fail("%w", err)
 	}
 	for _, n := range c.Networks {
+		if err := checkNetworkName(n); err != nil {
+			return fail("%w", err)
+		}
 		if !slices.ContainsFunc(spec.Networks, func(s model.NetworkSpec) bool { return s.Name == n }) {
 			return fail("joins network %s, which the run was not given", n)
 		}

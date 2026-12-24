@@ -532,6 +532,16 @@
       "affected": [{"from": "v0.20.2", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
+    },
+    {
+      "id": "SG-2026-054",
+      "severity": "low",
+      "title": "A node took a network named as a Docker network mode",
+      "allows": "A node's agent made a container's first network its network mode, and refused no network name Docker reads as a mode. Whoever answers for the control plane could have a container created on Docker's default bridge, or in another container's network namespace (container:<id>), another organisation's included, and so reach what that container serves on its loopback only.",
+      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
+      "fixed": ["v0.20.3"],
+      "fixed_from": "v0.20.3"
     }
   ]
 }

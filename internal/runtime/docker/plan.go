@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -792,6 +793,44 @@ func checkMounts(c model.Container, images []string) error {
 			return fail("host path %s must be bound read-only", m.HostPath)
 		case !slices.Contains(images, c.Image):
 			return fail("host path %s: this node binds it only into an image its agent.yaml names under docker_socket_images, and %s is not one", m.HostPath, c.Image)
+		}
+	}
+	return nil
+}
+
+// networkName is the form of a network's name a node takes: Docker's own
+// grammar for one, in which no network mode (container:<id>) can be
+// written.
+var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
+
+// networkModes are the names Docker reads as a container's network mode
+// when they come first among its networks (HostConfig.NetworkMode), not as
+// a network: the node's own network, Docker's own, none.
+var networkModes = map[string]bool{"host": true, "none": true, "bridge": true, "default": true}
+
+// checkNetworkName refuses a network name Docker could read as a network
+// mode (host, none, bridge, default in any case, container:<id>) or that is
+// no name of Docker's grammar. A server never names a network so.
+func checkNetworkName(n string) error {
+	if !networkName.MatchString(n) || networkModes[strings.ToLower(n)] {
+		return fmt.Errorf("network %q is no network SheerGlass makes: Docker would read it as a network mode or refuse it", n)
+	}
+	return nil
+}
+
+// checkNetworkNames is checkNetworkName of every network a names, its own
+// and those its containers join, before anything is made.
+func checkNetworkNames(a *model.Assignment) error {
+	for _, n := range a.Networks {
+		if err := checkNetworkName(n.Name); err != nil {
+			return err
+		}
+	}
+	for _, c := range a.Containers {
+		for _, n := range c.Networks {
+			if err := checkNetworkName(n); err != nil {
+				return &containerErr{c.Name, err}
+			}
 		}
 	}
 	return nil

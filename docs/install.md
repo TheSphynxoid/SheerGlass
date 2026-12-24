@@ -3719,6 +3719,13 @@ telemetry node). From v0.20.2 any other driver, an option besides theirs, or a
 fluentd address off the loopback makes the node refuse its assignment, with
 the reason, changing nothing; a server's own assignments never have one.
 
+**Network names.** A container's first network is its network mode, and
+Docker reads some names as a mode, not a network: `host`, `none`, `bridge`,
+`default`, `container:<id>`. From v0.20.3 a node refuses, with the reason and
+changing nothing, an assignment or a run with a network so named, or one
+whose name is not of Docker's form (letters, digits, `_ . -`); a server's
+own networks are always `sg-...`.
+
 **A volume's directory is its own.** A volume is a directory under
 `<data root>/volumes`, and its container writes in it, as root if its image
 runs so. From v0.20.2 a node therefore refuses, with the reason, an

@@ -240,6 +240,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err != nil {
 		return err
 	}
+	if err := checkNetworkNames(a); err != nil {
+		return err
+	}
 	// What the assignment names is SheerGlass's, under the app it gives:
 	// recorded before anything is listed.
 	d.noteAssignment(cs)
