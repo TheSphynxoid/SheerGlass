@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "serial": 2,
-  "issued": "2026-12-18",
+  "serial": 3,
+  "issued": "2026-12-24",
   "fixes": [
     {
       "id": "SG-2026-001",
