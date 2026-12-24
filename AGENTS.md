@@ -53,6 +53,24 @@ Chromium or Edge (or the one `SG_BROWSER` names) with a profile of its own,
 and end only that one. A test's script waits with `t.until`, never for a
 span of time.
 
+Tests that need root on Linux (what root's commands leave in the state
+folder: `bindkey_linux_test.go`, `rotatekeys_linux_test.go` and
+`stateaccess_linux_test.go` in `cmd/sheerglassd`, and a few in
+`internal/backup`, `internal/upgrade`, `internal/nodump` and
+`internal/config`) skip as any other user. CI's `root` job runs them with
+`sh scripts/test-as-root.sh`, which builds each test binary as the caller,
+runs the tests it lists as root (with `sudo` unless the caller is root) and
+fails on one that skips. A new test that needs root goes in its list.
+
+Tests that run the real restic (`internal/backup`, the build tag `restic`)
+run in CI's `restic` job with `go test -tags restic ./internal/backup/`,
+restic installed from the distribution. Run them too after changing how
+the agent calls restic, with restic 0.16 or later on `PATH` (or `RESTIC`).
+`TestCaddyValidateGeneratedConfigs` (`internal/ingress`) validates the
+generated Caddy configs with a `caddy` on `PATH` and skips without one;
+CI's `docker` job copies it out of the ingress's image and sets
+`SG_NEED_CADDY`, which makes it fail rather than skip.
+
 Run all three before saying a change is done. Some tests guard more than
 code:
 
@@ -322,22 +340,25 @@ code:
   across two overflow pages is not in the raw file); both logs; every answer
   of the API to a write and to the agent's polls; and every GET route and UI
   page, as an owner and as an app member, for every form of them
-  (`sweep.Marker.Forms`). A finding outside `allowedSecret` or
+  (`sweep.Marker.Forms`); a route or page that no reader reads with a 200
+  fails the sweep unless `sweepUnread` lists it with why. A finding outside `allowedSecret` or
   `allowedPlain`, each of which names its place and its forms, is a bug to
   fix, not an entry for the list. `TestSweepCoversEveryWrite` keeps every
   entry of `api.WriteSurface()` (each non-GET route, each GET flagged
   `writes`, each method not declared a read) swept or in `notSwept` with the
   code that keeps secrets out of it: a new write fails it, and so does a GET
   whose method is no read until it is flagged
-  (`TestGetsThatWriteAreInTheWriteSurface`). `TestColumnValuesMatchTheirKind`
-  and `TestNoUnsaltedAuditHash` check the sweep's database against
-  `store.Columns`. `sweep.Search` and `SearchDB` are also run after a real
+  (`TestGetsThatWriteAreInTheWriteSurface`). `TestSecretSweep/ColumnValuesMatchTheirKind`
+  and `TestSecretSweep/NoUnsaltedAuditHash` check the sweep's database
+  against `store.Columns`: subtests, so `-run` and `-shuffle` never leave
+  them skipped. `sweep.Search` and `SearchDB` are also run after a real
   upgrade and rollback (the release trial).
 - `internal/names`, `internal/api` and `internal/runtime/docker` guard
   names and shared nodes. A Docker object's name is read from its record
   (`objects`) and built only by `internal/names`
-  (`TestNoNameBuiltByHand` refuses code elsewhere that concatenates onto
-  `sg-`); a service is reached by its alias, never its container's name
+  (`TestNoNameBuiltByHand` refuses code elsewhere that builds a name on
+  an `sg-` prefix by concatenating, formatting or joining, and its probe
+  keeps it seeing each form); a service is reached by its alias, never its container's name
   (`TestPostgresOutputsUseTheAlias`: a postgres resource's `host` and
   `url` carry the resource's name). `TestExistingNamesKept` keeps every
   recorded name of an app deployed before v0.16.0 through a redeploy.
@@ -774,7 +795,9 @@ code:
 - `internal/upgrade` guards root in the state folder, which the server's user
   owns: `TestRootActsOnUserFoldersOnlyThroughSafefile` refuses a plain call of
   package `os` on a path there in root code (this package and the commands of
-  `sheerglassd` that root runs there, listed in `rootFiles`). Such a file is
+  `sheerglassd` that root runs there, listed in `rootFiles`). A path counts
+  as the state folder's when it is made of the names in `stateNames`, or
+  given to a function of the same package's root files. Such a file is
   made, read, renamed, chmodded, erased or removed through the folder's
   descriptor (`internal/safefile`), never through a link put there.
 

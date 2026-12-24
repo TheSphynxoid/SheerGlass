@@ -4,8 +4,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -19,7 +21,8 @@ var rootFiles = []string{
 	"../../cmd/sheerglassd/update.go", "../../cmd/sheerglassd/autoupdate.go", "../../cmd/sheerglassd/claim.go",
 	"../../cmd/sheerglassd/bindkey.go", "../../cmd/sheerglassd/rotatekeys.go", "../../cmd/sheerglassd/recoverykey.go",
 	"../../cmd/sheerglassd/upgrade.go", "../../cmd/sheerglassd/decryptbackup.go", "../../cmd/sheerglassd/auditkey.go",
-	"../../cmd/sheerglassd/statefiles.go",
+	"../../cmd/sheerglassd/statefiles.go", "../../cmd/sheerglassd/clearsetting.go", "../../cmd/sheerglassd/scrub.go",
+	"../../cmd/sheerglassd/restore.go", "../../cmd/sheerglassd/copies.go",
 }
 
 // stateNames are what names a path in the state folder: the database, the
@@ -66,13 +69,32 @@ var rootPathCallsAllowed = map[string]string{
 		"encrypted there; a link put there since gives the backup another database, which only root reads",
 	"upgrade.go: schemaGuard: store.SchemaVersion":  "a read-only open after regularFile: the schema number",
 	"update.go: schemaVersion: store.SchemaVersion": "a read-only open after safefile.PlainFile: the schema number",
+	// The helpers themselves, reached with state-folder paths.
+	"nofollow_unix.go: openNoFollow: os.OpenFile":       "the no-follow helper: O_NOFOLLOW|O_NONBLOCK; its callers refuse all but a regular file",
+	"nofollow_other.go: openNoFollow: os.Open":          "off Unix only, where root runs nothing (tests): Lstat before, SameFile after",
+	"nofollow_other.go: openNoBlock: os.Open":           "off Unix only, where root runs nothing (tests)",
+	"nofollow_unix.go: openNoBlock: os.OpenFile":        "O_NONBLOCK: a FIFO does not hold root. It follows a link: readKeyFile, its one caller, reads only a regular file of 4 KB at most, and only to open it as a sealed key file, which a file of anything else fails, in an error that carries none of its bytes",
+	"files.go: syncDir: os.Open":                        "opens a folder only to flush its names: the state folder that root's config names, whose own name is in a folder root owns",
+	"rotatekeys.go: syncFolder: os.Open":                "opens a folder only to flush its names: the state folder that root's config names, whose own name is in a folder root owns",
+	"clearsetting.go: writeCleared: os.OpenFile":        "opened with O_NOFOLLOW: a link at the temporary name fails; a FIFO there holds only clear-setting, run by hand",
+	"clearsetting.go: writeCleared: os.Rename":          "a rename in the folder moves a name, following no link at either name",
+	"clearsetting.go: readCleared: os.Open":             "a plain open, listed until it goes through openNoFollow and a regular-file check, a change outside the tests",
+	"clearsetting.go: recordClearedSettings: os.Rename": "runs at the server's start (serve), as the server's user, never as root",
+	"clearsetting.go: recordClearedSettings: os.Remove": "runs at the server's start (serve), as the server's user, never as root",
+	// sheerglassd restore runs under sudo, on a box with no state.
+	"restore.go: runRestore: os.MkdirAll":            "makes the state folder that root's config names, whose own name is in a folder root owns",
+	"restore.go: runRestore: store.CheckKey":         "the database restoreSelf has just written and ownedFiles checked is this run's, on a box with no state where the server never ran",
+	"restore.go: runRestore: secrets.WriteMasterKey": "O_CREATE|O_EXCL: a link or anything else at master.key is refused",
+	"restore.go: checkRestoredVault: store.Open":     "the database this run restored, as for store.CheckKey in runRestore",
 }
 
 // Root never acts on a path in the state folder with a plain call of package
 // os, which would follow a link the folder's owner put there: it goes through
 // the folder's descriptor (package safefile) or a no-follow helper
 // (openNoFollow, writeAtomic). A path counts as the state folder's when it is
-// made of the names in stateNames, within a function.
+// made of the names in stateNames, within a function, or given as an
+// argument to a function of the same package's root files whose parameter
+// then counts as such a path too.
 func TestRootActsOnUserFoldersOnlyThroughSafefile(t *testing.T) {
 	var files []string
 	for _, g := range rootFiles {
@@ -87,7 +109,15 @@ func TestRootActsOnUserFoldersOnlyThroughSafefile(t *testing.T) {
 		}
 	}
 	fset := token.NewFileSet()
-	seen := map[string]bool{}
+	// rootFunc is one function of the root files.
+	type rootFunc struct {
+		file string
+		src  []byte
+		fn   *ast.FuncDecl
+	}
+	// funcs are the functions by folder and name: more than one where files
+	// for other systems give one function each.
+	funcs := map[string][]*rootFunc{}
 	for _, name := range files {
 		src, err := os.ReadFile(name)
 		if err != nil {
@@ -97,45 +127,115 @@ func TestRootActsOnUserFoldersOnlyThroughSafefile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := func(n ast.Node) string {
-			return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
-		}
 		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+				key := filepath.Dir(name) + ":" + fn.Name.Name
+				if fn.Recv != nil {
+					key += ":method" // a method is not called by its bare name
+				}
+				funcs[key] = append(funcs[key], &rootFunc{file: name, src: src, fn: fn})
 			}
-			tainted := map[string]bool{}
-			isTainted := func(e ast.Node) bool {
-				s := text(e)
-				for _, n := range stateNames {
-					if strings.Contains(s, n) {
-						return true
+		}
+	}
+	order := slices.Sorted(maps.Keys(funcs))
+	// params are the parameters, by function, that are given a path in the
+	// state folder somewhere.
+	params := map[string]map[string]bool{}
+	// taint is what names a state-folder path in rf: its tainted
+	// parameters and what is made of them or of stateNames.
+	taint := func(rf *rootFunc, key string) (func(ast.Node) bool, map[string]bool) {
+		text := func(n ast.Node) string {
+			return string(rf.src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+		}
+		tainted := map[string]bool{}
+		for p := range params[key] {
+			tainted[p] = true
+		}
+		isTainted := func(e ast.Node) bool {
+			s := text(e)
+			for _, n := range stateNames {
+				if strings.Contains(s, n) {
+					return true
+				}
+			}
+			found := false
+			ast.Inspect(e, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && tainted[id.Name] {
+					found = true
+				}
+				return !found
+			})
+			return found
+		}
+		for changed := true; changed; {
+			changed = false
+			ast.Inspect(rf.fn.Body, func(n ast.Node) bool {
+				as, ok := n.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != len(as.Rhs) {
+					return true
+				}
+				for i, l := range as.Lhs {
+					if id, ok := l.(*ast.Ident); ok && id.Name != "_" && !tainted[id.Name] && isTainted(as.Rhs[i]) {
+						tainted[id.Name], changed = true, true
 					}
 				}
-				found := false
-				ast.Inspect(e, func(n ast.Node) bool {
-					if id, ok := n.(*ast.Ident); ok && tainted[id.Name] {
-						found = true
-					}
-					return !found
-				})
-				return found
-			}
-			for changed := true; changed; {
-				changed = false
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					as, ok := n.(*ast.AssignStmt)
-					if !ok || len(as.Lhs) != len(as.Rhs) {
+				return true
+			})
+		}
+		return isTainted, tainted
+	}
+	// Spread the taint through calls of the root files' own functions, to
+	// a fixed point.
+	for changed := true; changed; {
+		changed = false
+		for _, key := range order {
+			for _, rf := range funcs[key] {
+				isTainted, _ := taint(rf, key)
+				ast.Inspect(rf.fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
 						return true
 					}
-					for i, l := range as.Lhs {
-						if id, ok := l.(*ast.Ident); ok && id.Name != "_" && !tainted[id.Name] && isTainted(as.Rhs[i]) {
-							tainted[id.Name], changed = true, true
+					id, ok := call.Fun.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					ckey := filepath.Dir(rf.file) + ":" + id.Name
+					callees, ok := funcs[ckey]
+					if !ok {
+						return true
+					}
+					callee := callees[0] // the variants of one function take the same parameters
+					var names []string
+					for _, field := range callee.fn.Type.Params.List {
+						if len(field.Names) == 0 {
+							names = append(names, "_")
 						}
+						for _, n := range field.Names {
+							names = append(names, n.Name)
+						}
+					}
+					for i, a := range call.Args {
+						if i >= len(names) || names[i] == "_" || !isTainted(a) || params[ckey][names[i]] {
+							continue
+						}
+						if params[ckey] == nil {
+							params[ckey] = map[string]bool{}
+						}
+						params[ckey][names[i]], changed = true, true
 					}
 					return true
 				})
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, key := range order {
+		for _, rf := range funcs[key] {
+			name, fn := rf.file, rf.fn
+			isTainted, _ := taint(rf, key)
+			text := func(n ast.Node) string {
+				return string(rf.src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)

@@ -434,3 +434,88 @@ func TestSelfUpgradeToWithAStatusFromTheFuture(t *testing.T) {
 		}
 	}
 }
+
+// Root removes whole only a path that is exactly a stage of the update
+// folder: anything else given as --stage is left as it is, whatever the
+// install made of it.
+func TestSelfUpgradeRemovesOnlyItsOwnStage(t *testing.T) {
+	b := newSelfBox(t, "v0.5.0")
+	up := b.s.updateDir
+	outside := t.TempDir()
+	foreign := map[string]string{
+		"another folder":        filepath.Join(outside, "agent-stage-abc"),
+		"a folder in a stage":   filepath.Join(up, "agent-stage-abc", "agent-stage-def"),
+		"a folder beside one":   filepath.Join(up, "sub", "agent-stage-abc"),
+		"another name":          filepath.Join(up, "stage-abc"),
+		"a name with more":      filepath.Join(up, "agent-stage-abc.old"),
+		"no name after":         filepath.Join(up, "agent-stage-"),
+		"the update folder":     up,
+		"a path not cleaned":    up + string(filepath.Separator) + "." + string(filepath.Separator) + "agent-stage-ghi",
+		"a path that goes back": filepath.Join(up, "agent-stage-jkl") + string(filepath.Separator) + ".." + string(filepath.Separator) + "agent-stage-mno",
+		"a relative path":       filepath.Join("update", "agent-stage-pqr"),
+	}
+	for what, p := range foreign {
+		if b.s.isAgentStage(p) {
+			t.Errorf("%s (%s) is taken for a stage", what, p)
+		}
+	}
+	for what, p := range foreign {
+		if strings.HasPrefix(p, "update") {
+			continue // relative: not made, it would be the test's folder
+		}
+		keep := filepath.Join(p, "keep")
+		if err := errors.Join(os.MkdirAll(p, 0o700), os.WriteFile(keep, []byte("x"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		_ = b.s.install(context.Background(), p)
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("%s (%s) was removed: %v", what, p, err)
+		}
+	}
+	// What is a stage is: it is removed once installed from.
+	stage := filepath.Join(up, "agent-stage-stu")
+	if !b.s.isAgentStage(stage) {
+		t.Fatalf("%s is not taken for a stage", stage)
+	}
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.s.install(context.Background(), stage)
+	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the stage installed from is still there: %v", err)
+	}
+}
+
+// Pruning removes old stage folders, real ones only: a file or a link that
+// carries a stage's name is left, and so is what a link points at.
+func TestSelfUpgradePrunesOnlyRealStageFolders(t *testing.T) {
+	b := newSelfBox(t, "v0.5.0")
+	b.clk.t = time.Now().Add(365 * 24 * time.Hour) // everything on disk is old
+	up := b.s.updateDir
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := errors.Join(os.Mkdir(target, 0o700), os.WriteFile(filepath.Join(target, "keep"), []byte("x"), 0o600),
+		os.Mkdir(filepath.Join(up, "agent-stage-old"), 0o700),
+		os.WriteFile(filepath.Join(up, "agent-stage-file"), []byte("x"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(up, "agent-stage-link")
+	if err := os.Symlink(target, link); err != nil {
+		if goruntime.GOOS == "windows" {
+			t.Skipf("no symbolic link here (%v): the agent runs on Linux, where this test runs", err)
+		}
+		t.Fatal(err)
+	}
+	b.s.pruneStages()
+	if _, err := os.Stat(filepath.Join(up, "agent-stage-old")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an old stage folder is still there: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(up, "agent-stage-file")); err != nil {
+		t.Errorf("a file with a stage's name was removed: %v", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("a link with a stage's name was removed or changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "keep")); err != nil {
+		t.Errorf("what a link with a stage's name points at was removed: %v", err)
+	}
+}

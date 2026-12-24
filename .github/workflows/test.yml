@@ -120,6 +120,48 @@ jobs:
           cache: false
       - run: sh scripts/test-shards.sh -race -timeout 40m others ./internal/api
 
+  # The tests that need root on Linux skip as the runner's user: what root's
+  # commands leave in the state folder (bind-key, rotate-keys, the state
+  # access of scrub and clear-setting), and the other root code they list.
+  # The script builds each test binary as the runner's user and runs it with
+  # sudo; a test that skips fails the job.
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh scripts/test-as-root.sh
+
+  # The tests tagged restic (internal/backup) run the real restic: a backup
+  # and its restore, a check in batches, a restore with the recovery key,
+  # two nodes on one repository. restic is the distribution's, as
+  # docs/install.md has a box install it; the package's other tests run too.
+  restic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends restic
+      - run: restic version
+      - run: go vet -tags restic ./internal/backup/
+      - run: go test -tags restic -timeout 10m ./internal/backup/
+
   # The tests tagged docker (internal/runtime/docker, internal/ingress)
   # drive a real Docker daemon: the root code every node runs. The runner
   # has Docker; the tests pull nginx:alpine and busybox, and remove only
@@ -138,7 +180,19 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go vet -tags docker ./internal/runtime/docker/ ./internal/ingress/ ./internal/api/
+      # The caddy of the ingress's image (config.DefaultCaddyImage), on the
+      # path for TestCaddyValidateGeneratedConfigs, which SG_NEED_CADDY keeps
+      # from skipping without it.
+      - run: |
+          id=$(docker create caddy:2)
+          mkdir -p "$RUNNER_TEMP/caddy"
+          docker cp "$id:/usr/bin/caddy" "$RUNNER_TEMP/caddy/caddy"
+          docker rm "$id"
+          "$RUNNER_TEMP/caddy/caddy" version
+          echo "$RUNNER_TEMP/caddy" >> "$GITHUB_PATH"
       - run: go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/
+        env:
+          SG_NEED_CADDY: "1"
       # internal/api's one docker-tagged test, a database query against a real
       # postgres: -run keeps the package's other tests out of this step.
       - run: go test -tags docker -timeout 10m -run '^TestDBQueryOptionsAgainstPostgres$' ./internal/api/

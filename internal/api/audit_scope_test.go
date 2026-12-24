@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
+	"go/types"
 	"slices"
 	"strings"
 	"testing"
@@ -701,9 +699,11 @@ func TestNoHashWithoutASaltInTheAnswers(t *testing.T) {
 }
 
 // Every function of the package that reads audit entries (Log.List,
-// Log.Proof) either applies the one read filter (entryReadFilter) to what it
-// shows, or is listed here with why it shows no entry's text to anybody. A
-// new reader fails until it is one or the other.
+// Log.ListPage, Log.Proof, by whatever *audit.Log it reaches them: s.log,
+// s.log.In(st), s.log.With(sc), a parameter, a method value) either applies
+// the one read filter (entryReadFilter) to what it shows, or is listed here
+// with why it shows no entry's text to anybody. A new reader fails until it
+// is one or the other.
 func TestEveryEntryTextReaderFilters(t *testing.T) {
 	internalUse := map[string]string{
 		"legacySealEntries": "reads its own marker entries to decide a move; shows none",
@@ -721,83 +721,96 @@ func TestEveryEntryTextReaderFilters(t *testing.T) {
 		"nameChanges":       "reads the former names in app.move and app.rename entries; shows no digest",
 		"movedAway":         "reads where moved apps went, from app.move and app.rename entries, for a reader of the whole log; shows no digest",
 	}
-	// isLog reports whether x is the audit log: s.log, s.log.In(st), or a
-	// name the function gave one of those (logs).
-	var isLog func(x ast.Expr, logs map[string]bool) bool
-	isLog = func(x ast.Expr, logs map[string]bool) bool {
-		switch x := x.(type) {
-		case *ast.SelectorExpr:
-			return x.Sel.Name == "log"
-		case *ast.CallExpr:
-			f, ok := x.Fun.(*ast.SelectorExpr)
-			return ok && f.Sel.Name == "In" && isLog(f.X, logs)
-		case *ast.Ident:
-			return logs[x.Name]
-		case *ast.ParenExpr:
-			return isLog(x.X, logs)
+	const planted = `package api
+import (
+	"context"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+func plantedWith(ctx context.Context, s *Service, sc *store.Scoped) { s.log.With(sc).List(ctx, sc, audit.Filter{}) }
+func plantedParam(ctx context.Context, l *audit.Log, sc *store.Scoped) { l.ListPage(ctx, sc, audit.Filter{}) }
+func plantedValue(s *Service) any { return s.log.Proof }
+func plantedFiltered(ctx context.Context, s *Service, sc *store.Scoped) {
+	es, _ := s.log.With(sc).List(ctx, sc, audit.Filter{})
+	_, _ = entryReadFilter(ctx, sc, es)
+}
+`
+	readers, unfiltered := entryTextReaders(t, mustCheckAPI(t, planted))
+	for _, name := range []string{"plantedWith", "plantedParam", "plantedValue"} {
+		if !slices.Contains(unfiltered, name) {
+			t.Errorf("the planted %s reads entries unfiltered and the guard does not see it", name)
 		}
-		return false
 	}
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
-	if err != nil {
-		t.Fatal(err)
+	if !readers["plantedFiltered"] || slices.Contains(unfiltered, "plantedFiltered") {
+		t.Error("the planted plantedFiltered reads entries and filters them: the guard should see it as a filtered reader")
 	}
-	seen := map[string]bool{}
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			for _, d := range file.Decls {
-				fn, ok := d.(*ast.FuncDecl)
-				if !ok || fn.Body == nil {
-					continue
-				}
-				reads, filters := false, false
-				logs := map[string]bool{}
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
-						for i, l := range as.Lhs {
-							if id, ok := l.(*ast.Ident); ok && isLog(as.Rhs[i], logs) {
-								logs[id.Name] = true
-							}
-						}
-					}
-					return true
-				})
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					switch f := call.Fun.(type) {
-					case *ast.SelectorExpr:
-						if isLog(f.X, logs) && (f.Sel.Name == "List" || f.Sel.Name == "Proof") {
-							reads = true
-						}
-					case *ast.Ident:
-						filters = filters || f.Name == "entryReadFilter"
-					}
-					return true
-				})
-				if !reads {
-					continue
-				}
-				name := fn.Name.Name
-				seen[name] = true
-				if filters {
-					continue
-				}
-				if _, ok := internalUse[name]; !ok {
-					t.Errorf("%s reads audit entries and applies no entryReadFilter: apply it to what it shows, or list it here with why it shows nothing", name)
-				}
-			}
+	for _, name := range unfiltered {
+		if strings.HasPrefix(name, "planted") {
+			continue
+		}
+		if _, ok := internalUse[name]; !ok {
+			t.Errorf("%s reads audit entries and applies no entryReadFilter: apply it to what it shows, or list it here with why it shows nothing", name)
 		}
 	}
 	for name := range internalUse {
-		if !seen[name] {
+		if !readers[name] {
 			t.Errorf("%s is listed as a reader of audit entries and reads none: take it off the list", name)
 		}
 	}
-	if !seen["auditList"] {
+	if !readers["auditList"] {
 		t.Error("auditList, the list of entries, reads no entries: the guard looks in the wrong place")
 	}
+}
+
+// entryTextReaders names the functions of p that reach a method of
+// *audit.Log that returns entries, and of those the ones that never name
+// entryReadFilter.
+func entryTextReaders(t *testing.T, p *typedAPI) (readers map[string]bool, unfiltered []string) {
+	t.Helper()
+	var auditPkg *types.Package
+	for _, imp := range p.pkg.Imports() {
+		if imp.Path() == "github.com/TheSphynxoid/sheerglass/internal/audit" {
+			auditPkg = imp
+		}
+	}
+	if auditPkg == nil {
+		t.Fatal("the package does not import internal/audit")
+	}
+	logType := types.NewPointer(auditPkg.Scope().Lookup("Log").Type())
+	read := map[types.Object]bool{}
+	for _, name := range []string{"List", "ListPage", "Proof"} {
+		obj, _, _ := types.LookupFieldOrMethod(logType, true, auditPkg, name)
+		if obj == nil {
+			t.Fatalf("audit.Log has no method %s: the guard looks for the wrong ones", name)
+		}
+		read[obj] = true
+	}
+	filter := p.pkg.Scope().Lookup("entryReadFilter")
+	if filter == nil {
+		t.Fatal("entryReadFilter is gone: the guard looks for the wrong filter")
+	}
+	readers = map[string]bool{}
+	for _, fd := range p.funcs {
+		reads, filters := false, false
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				switch obj := p.info.Uses[id]; {
+				case read[obj]:
+					reads = true
+				case obj == filter:
+					filters = true
+				}
+			}
+			return true
+		})
+		if !reads {
+			continue
+		}
+		readers[fd.Name.Name] = true
+		if !filters {
+			unfiltered = append(unfiltered, fd.Name.Name)
+		}
+	}
+	slices.Sort(unfiltered)
+	return readers, unfiltered
 }
