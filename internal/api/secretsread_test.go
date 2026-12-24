@@ -298,6 +298,14 @@ func TestEveryWayToASecretNeedsTheProof(t *testing.T) {
 			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "ad", Scopes: []Scope{ScopeRead, ScopeAdmin}})
 			return err
 		},
+		"a token with the write scope, which gets a webhook's signing secret": func(a Actor) error {
+			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "w", Scopes: []Scope{ScopeRead, ScopeWrite}})
+			return err
+		},
+		"an integration token with the write scope": func(a Actor) error {
+			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "ci-w", Scopes: []Scope{ScopeWrite}, Integration: true})
+			return err
+		},
 		"an integration token with the secrets scope": func(a Actor) error {
 			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "ci-s", Scopes: []Scope{ScopeSecrets}, Integration: true})
 			return err

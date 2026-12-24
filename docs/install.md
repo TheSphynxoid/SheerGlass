@@ -764,7 +764,9 @@ proof covers, in the web UI:
 - a run given secrets (Run a command, with a secret ticked), and reading the
   output of a run whose env holds secrets or of a database query;
 - making a token, an integration token or an agent's access whose scopes
-  include `secrets` or `admin`, which could read the values on their own;
+  include `secrets` or `admin`, which could read the values on their own, and
+  a token or an integration token with `write`, which could get a webhook's
+  signing secret;
 - an invite, or a role given to a member, that reads secrets (owner or admin);
 - an operator's: a join token (a plain one, and above all one that replaces a
   node), an operator invite, making an account an operator, granting a node

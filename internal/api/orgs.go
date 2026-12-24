@@ -1236,8 +1236,9 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		return "", serviceErr(KindForbidden,
 			"forbidden: a personal token needs an account; run `sheerglassd claim-owner` on the server first, or create an integration token")
 	}
-	if scopesReadSecrets(req.Scopes) {
-		// The token would read the values on its own (needProof).
+	if tokenNeedsProof(req.Scopes) {
+		// The token would read the values, or a webhook's signing secret,
+		// on its own (needProof).
 		if err := s.needProof(ctx, a); err != nil {
 			return "", err
 		}
