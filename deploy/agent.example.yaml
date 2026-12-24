@@ -40,6 +40,14 @@ registry_auth_file: /root/.docker/config.json   # default
 # The host restic binary (installed by the owner). (default: restic)
 restic_path: restic
 
+# How long one backup of a resource (to all its targets), one scheduled
+# check or one prune may run. One that runs longer is stopped and reported
+# as failed (an alert), and the node's next backup goes on: a database
+# table kept locked or a huge file in one app's volume never holds the
+# others' backups back. Raise it if a large volume's first backup to a slow
+# target needs longer. A Go duration, at least 1m. (default: 6h)
+backup_timeout: 6h
+
 # The host rsync binary `sheerglass resource import volume` runs (installed
 # by the owner). (default: rsync)
 rsync_path: rsync

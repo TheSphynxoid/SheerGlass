@@ -33,6 +33,7 @@ func (a *Agent) EnableBackups(r *backup.Restic) {
 	}
 	s.ReportImport = a.reportImport
 	s.ImportRoots = a.ImportRoots
+	s.JobTimeout = a.BackupTimeout
 	a.backups = s
 }
 

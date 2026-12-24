@@ -224,6 +224,7 @@ func runRun(args []string) error {
 	ag.DataRoot = cfg.DataRoot
 	ag.RsyncPath = cfg.RsyncPath
 	ag.ImportRoots = cfg.ImportRoots
+	ag.BackupTimeout = cfg.BackupTimeout
 	ag.RegistryAuthFile = cfg.RegistryAuthFile
 	ag.Version = version
 	ag.Follower = newFollower(cfg.StateDir)

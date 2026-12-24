@@ -61,6 +61,9 @@ type Agent struct {
 	// ImportRoots are the host directories volume imports may read
 	// (agent.yaml import_roots); none refuses volume imports.
 	ImportRoots []string
+	// BackupTimeout bounds each backup, scheduled check and prune
+	// (agent.yaml backup_timeout); backup.DefaultJobTimeout when 0.
+	BackupTimeout time.Duration
 	// RegistryAuthFile is the Docker config.json whose auths hostnames each
 	// report carries (agent.yaml registry_auth_file); unset reports none.
 	RegistryAuthFile string

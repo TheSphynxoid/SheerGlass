@@ -20,6 +20,10 @@ type Execer interface {
 	ExecInput(ctx context.Context, container string, cmd []string, stdin io.Reader, stdout io.Writer) error
 }
 
+// DumpLockWait is how long a backup's pg_dump waits for the locks it
+// takes before it gives up.
+const DumpLockWait = 10 * time.Minute
+
 // dumpName is the file name of a postgres resource's dump in its snapshots.
 func dumpName(j model.BackupJob) string { return j.App + "-" + j.Resource + ".dump" }
 
@@ -46,9 +50,13 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 		// -Z0: an uncompressed dump changes only where the data changed,
 		// so restic stores each night's changes rather than most of the
 		// dump again, and compresses what it stores itself.
+		// --lock-wait-timeout: a table another session keeps locked fails
+		// the dump after DumpLockWait rather than holding every backup of
+		// the node behind it (in milliseconds, which every pg_dump reads).
 		err := pipe(ctx,
 			func(ctx context.Context, w io.Writer) error {
-				return s.Exec.Exec(ctx, j.Container, []string{"pg_dump", "-Fc", "-Z0", "-U", j.User, j.Database}, w)
+				return s.Exec.Exec(ctx, j.Container, []string{"pg_dump", "-Fc", "-Z0",
+					fmt.Sprintf("--lock-wait-timeout=%d", DumpLockWait.Milliseconds()), "-U", j.User, j.Database}, w)
 			},
 			func(ctx context.Context, r io.Reader) error {
 				var err error

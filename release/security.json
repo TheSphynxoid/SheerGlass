@@ -282,6 +282,16 @@
       "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-029",
+      "severity": "medium",
+      "title": "One app could stop every backup on its node",
+      "allows": "A node ran its backups one at a time with no time limit. An app's code could keep a table of its database locked, or put a huge sparse file in its volume, and the node's backups, checks, prunes, imports and restores, of every organisation on it, then waited for as long as it liked, with no alert but the backups missed.",
+      "do": "Upgrade every node's agent to v0.20.2, also on v0.19 and v0.18. A dump then waits 10 minutes at most for a lock, and a backup, scheduled check or prune is stopped after 6 hours (agent.yaml backup_timeout), failed with an alert. Until then, restart the agent of a node whose backups are missed, and look for the app whose backup does not end.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }

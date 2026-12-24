@@ -13,6 +13,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	sgclock "github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
@@ -126,6 +127,13 @@ type Scheduler struct {
 	// shared hold never waits on another, so work here never waits on
 	// other work for it.
 	Hold func() (release func())
+	// JobTimeout bounds each backup of a resource (to all its targets), each
+	// scheduled check and each prune (agent.yaml backup_timeout);
+	// DefaultJobTimeout when 0. One that runs longer is stopped and reported
+	// as failed, and the work after it goes on. Clock times it; the real
+	// clock when nil.
+	JobTimeout time.Duration
+	Clock      sgclock.Clock
 
 	report func(ctx context.Context, r Result) error
 	batch  batchLimits // a full check's; zero for the defaults
@@ -405,7 +413,52 @@ func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup b
 func (s *Scheduler) pruneHeld(ctx context.Context, t model.BackupTarget) error {
 	release := s.hold()
 	defer release()
-	return s.Restic.Prune(ctx, t)
+	pctx, timedOut, end := s.bounded(ctx)
+	defer end()
+	return timedOut(s.Restic.Prune(pctx, t))
+}
+
+// DefaultJobTimeout is how long one backup of a resource, one scheduled
+// check or one prune may run on a node when agent.yaml sets no
+// backup_timeout.
+const DefaultJobTimeout = 6 * time.Hour
+
+// errJobTimeout is the cause of a job's context ended by its time limit.
+var errJobTimeout = errors.New("backup job time limit")
+
+// bounded is ctx ended after JobTimeout, by the scheduler's clock. timedOut
+// turns the error of work that ran out of that time into one that says so
+// (and leaves any other as it is); end releases the timer.
+func (s *Scheduler) bounded(ctx context.Context) (jctx context.Context, timedOut func(error) error, end func()) {
+	d := s.JobTimeout
+	if d <= 0 {
+		d = DefaultJobTimeout
+	}
+	c := s.Clock
+	if c == nil {
+		c = sgclock.Real
+	}
+	jctx, cancel := context.WithCancelCause(ctx)
+	timer := c.NewTimer(d)
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-timer.C():
+			cancel(errJobTimeout)
+		case <-stop:
+		}
+	}()
+	timedOut = func(err error) error {
+		if err != nil && ctx.Err() == nil && errors.Is(context.Cause(jctx), errJobTimeout) {
+			return fmt.Errorf("stopped after %s, the longest a backup, check or prune may run on this node (agent.yaml backup_timeout)", d)
+		}
+		return err
+	}
+	return jctx, timedOut, func() {
+		close(stop)
+		timer.Stop()
+		cancel(nil)
+	}
 }
 
 // catchUp is the work a job missed while the agent was down.
@@ -494,9 +547,11 @@ func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string)
 	var out []Result
 	release := s.hold()
 	defer release()
+	jctx, timedOut, end := s.bounded(ctx)
+	defer end()
 	for _, t := range j.Targets {
-		size, err := s.backupTo(ctx, j, t)
-		r := s.result(j, t, KindBackup, reqID, err)
+		size, err := s.backupTo(jctx, j, t)
+		r := s.result(j, t, KindBackup, reqID, timedOut(err))
 		r.SizeBytes = size
 		all = all && r.OK
 		out = append(out, r)
@@ -518,8 +573,15 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 	var out []Result
 	release := s.hold()
 	defer release()
+	// A full check, asked for, may take as long as it takes; the weekly
+	// checks and those of a backup are bounded.
+	cctx, timedOut, end := ctx, func(err error) error { return err }, func() {}
+	if !full {
+		cctx, timedOut, end = s.bounded(ctx)
+	}
+	defer end()
 	for _, t := range j.Targets {
-		r := s.result(j, t, kind, reqID, s.checkOn(ctx, j, t, full, reqID != ""))
+		r := s.result(j, t, kind, reqID, timedOut(s.checkOn(cctx, j, t, full, reqID != "")))
 		all = all && r.OK
 		out = append(out, r)
 	}

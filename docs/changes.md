@@ -18,6 +18,11 @@ release you know. The whole story of a release is in
   `telemetry.images.otel` gives it, and restart that agent. Otherwise the
   node refuses its assignment, with the reason, until it is named or the
   setting is off.
+- A node stops a backup of a resource, a scheduled check or a prune after 6
+  hours, and a database's dump that waits more than 10 minutes for a locked
+  table: each fails with that reason (`backup.failed`), and the node's next
+  backup goes on. A node whose large first backup needs longer sets
+  `backup_timeout` in its `agent.yaml`.
 
 ## v0.20.1
 

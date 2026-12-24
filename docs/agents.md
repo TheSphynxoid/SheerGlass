@@ -904,7 +904,10 @@ sheerglass backup check --full galerie/db   # restores into a scratch database (
 ```
 
 Runs and checks are queued on the node, and `backup list` shows their
-outcome. `backup run` and `backup check` need `deploy` on the app, so a
+outcome. A node runs them one at a time, each bounded: a run, a quick check
+or a prune that takes longer than the node's `backup_timeout` (6 hours by
+default), or a dump that waits more than 10 minutes for a locked table,
+fails with that reason, and the next goes on. A full check is not bounded. `backup run` and `backup check` need `deploy` on the app, so a
 member with a role on an app alone runs them on that app; `backup list`
 shows the apps you reach. A full check of a volume restores its files in
 batches of about 1 GiB into the node's state dir, checking and deleting

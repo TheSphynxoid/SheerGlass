@@ -301,7 +301,7 @@ func TestPgDumpPipedToRestic(t *testing.T) {
 	}
 	ex := h.ex.all()
 	if len(ex) != 1 || ex[0].container != "sg-galerie-db" ||
-		!slices.Equal(ex[0].cmd, []string{"pg_dump", "-Fc", "-Z0", "-U", "galerie", "galerie"}) {
+		!slices.Equal(ex[0].cmd, []string{"pg_dump", "-Fc", "-Z0", "--lock-wait-timeout=600000", "-U", "galerie", "galerie"}) {
 		t.Fatalf("exec calls = %+v", ex)
 	}
 	bs := h.r.sub("backup")

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, body string) string {
@@ -189,6 +190,22 @@ func TestLoadAgentDockerSocketImages(t *testing.T) {
 			!strings.Contains(err.Error(), "docker_socket_images") {
 			t.Errorf("%s: err = %v", bad, err)
 		}
+	}
+}
+
+// backup_timeout is a duration of at least a minute; 0 leaves the default.
+func TestLoadAgentBackupTimeout(t *testing.T) {
+	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))
+	if err != nil || a.BackupTimeout != 0 {
+		t.Fatalf("default backup_timeout = %v, %v", a, err)
+	}
+	a, err = LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_timeout: 12h\n"))
+	if err != nil || a.BackupTimeout != 12*time.Hour {
+		t.Errorf("backup_timeout = %v, %v", a, err)
+	}
+	if _, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_timeout: 5s\n")); err == nil ||
+		!strings.Contains(err.Error(), "backup_timeout") {
+		t.Errorf("5s: err = %v", err)
 	}
 }
 

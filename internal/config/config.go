@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -203,6 +204,11 @@ type Agent struct {
 	// it into none, whatever the control plane sends. The socket is root on
 	// the host, so this is the node's own choice, not the control plane's.
 	DockerSocketImages []string `yaml:"docker_socket_images"`
+	// BackupTimeout is how long one backup of a resource, one scheduled
+	// check or one prune may run before the agent stops it and reports it
+	// failed (a Go duration such as 6h; at least a minute). 0: the default,
+	// backup.DefaultJobTimeout.
+	BackupTimeout time.Duration `yaml:"backup_timeout"`
 }
 
 // LegacyPath returns the yaml path in sheerglassd.yaml of a setting key
@@ -368,6 +374,9 @@ func LoadAgent(path string) (*Agent, error) {
 		if img == "" || strings.ContainsFunc(img, unicode.IsSpace) {
 			return nil, fmt.Errorf("agent config: docker_socket_images entry %q must be an image reference", img)
 		}
+	}
+	if a.BackupTimeout != 0 && a.BackupTimeout < time.Minute {
+		return nil, fmt.Errorf("agent config: backup_timeout %s must be at least a minute", a.BackupTimeout)
 	}
 	if a.StateDir == "" {
 		a.StateDir = DefaultAgentStateDir

@@ -721,6 +721,17 @@ resources. A command that finds the repository locked by another waits up
 to an hour for it. A resource's size is measured once a week; between
 measurements it grows by what each backup added.
 
+A node runs its backups, checks and prunes one at a time, so each is
+bounded: a database's dump waits at most 10 minutes for a table another
+session keeps locked (`pg_dump --lock-wait-timeout`), and one backup of a
+resource (to all its targets), one scheduled check or one prune is stopped
+after 6 hours. It then fails with that reason, raising `backup.failed`, and
+the node goes on with the next. A full check asked for (`sheerglass backup
+check --full`) and an import are not bounded. Should a large volume's first
+backup to a slow target need longer, raise the limit in that node's
+`/etc/sheerglass/agent.yaml` (`backup_timeout: 12h`, at least `1m`) and
+restart the agent.
+
 ## 10. Open the UI
 
 The web UI is served by `sheerglassd` on the same address and port as the
