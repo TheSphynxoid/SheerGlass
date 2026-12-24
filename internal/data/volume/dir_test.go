@@ -39,6 +39,12 @@ func TestVolumePathHasOneOfTwoShapes(t *testing.T) {
 		"org/shop/res": true,
 		"org/shop":     false,
 		"org/a/b/c":    false,
+		"..x":          false,
+		"..o/a/r":      false,
+		"o/..a/r":      false,
+		"o/./a/r":      false,
+		"o/a/../b/r":   false,
+		".":            false,
 	} {
 		_, err := Dir(t.TempDir(), model.VolumeSpec{Name: "v", Path: p})
 		if (err == nil) != ok {

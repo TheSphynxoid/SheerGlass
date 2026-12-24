@@ -3701,7 +3701,8 @@ whose path goes through a link or a file; it makes each step of the path
 itself, never following a link, and checks it again right before the
 container is made. A volume's path is `<organisation>/<data name>/<resource>`,
 as a server lays volumes out, or a single name (a volume laid out before
-v0.16.0); any other is refused, and so is one that lies inside or around a
+v0.16.0), each step a plain name (never `.`, nor one beginning with `..`);
+any other is refused, and so is one that lies inside or around a
 directory any container on the node binds (an app's, a held or dropped app's
 old container, a run's). Runs, backups and copies go by the same rules.
 

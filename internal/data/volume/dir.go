@@ -28,6 +28,15 @@ func Dir(dataRoot string, v model.VolumeSpec) (string, error) {
 	if p == "" {
 		p = v.Name
 	}
+	// Each step is a plain name: none is ".", "..", or begins with ".."
+	// (a name the checks that compare paths could read as leaving a folder).
+	if !filepath.IsAbs(p) {
+		for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator }) {
+			if part == "." || strings.HasPrefix(part, "..") {
+				return "", fmt.Errorf("volume %s: path %q has a step that is . or begins with ..", v.Name, v.Path)
+			}
+		}
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(base, p)
 	}
@@ -39,8 +48,14 @@ func Dir(dataRoot string, v model.VolumeSpec) (string, error) {
 	// Two shapes, so that no volume's directory can lie inside another's:
 	// <organisation>/<data name>/<resource>, as a server lays volumes out,
 	// or a single name, a volume laid out before v0.16.0.
-	if n := len(strings.Split(rel, string(filepath.Separator))); n != 1 && n != 3 {
+	parts := strings.Split(rel, string(filepath.Separator))
+	if n := len(parts); n != 1 && n != 3 {
 		return "", fmt.Errorf("volume %s: path %q is neither <organisation>/<data name>/<resource> nor a single name", v.Name, v.Path)
+	}
+	for _, part := range parts {
+		if strings.HasPrefix(part, "..") {
+			return "", fmt.Errorf("volume %s: path %q has a step that is . or begins with ..", v.Name, v.Path)
+		}
 	}
 	at := base
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
@@ -85,6 +100,10 @@ func Overlap(dirs map[string]string, bound []string) error {
 	}
 	return nil
 }
+
+// Inside reports whether p lies strictly inside dir (a name that merely
+// begins with ".." is inside).
+func Inside(p, dir string) bool { return inside(p, dir) }
 
 // inside reports whether p lies strictly inside dir.
 func inside(p, dir string) bool {

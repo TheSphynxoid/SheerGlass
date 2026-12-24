@@ -1353,8 +1353,7 @@ func (d *Driver) boundVolumeDirs(ctx context.Context) ([]string, error) {
 			if m.Type != "bind" {
 				continue
 			}
-			src := filepath.Clean(m.Source)
-			if rel, err := filepath.Rel(base, src); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			if src := filepath.Clean(m.Source); volume.Inside(src, base) {
 				dirs = append(dirs, src)
 			}
 		}
