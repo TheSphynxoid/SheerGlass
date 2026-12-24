@@ -198,10 +198,7 @@ func TestFillInRequest(t *testing.T) {
 	if s := state(); s != "pending" {
 		t.Fatalf("state = %s", s)
 	}
-	// An agent never fills; a person needs a fresh code first.
-	if err := svc.FillSecret(ctx, agent, "sh", id, pipeValue); err == nil {
-		t.Error("an agent filled a secret")
-	}
+	// A person needs a fresh code first.
 	if _, err := store.Unscoped(h.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
 		org, "sh", 1, 1, h.person.ID); err != nil {
 		t.Fatal(err)
@@ -211,6 +208,17 @@ func TestFillInRequest(t *testing.T) {
 	}
 	if err := h.st.SetReauth(ctx, "sh", time.Now()); err != nil {
 		t.Fatal(err)
+	}
+	// An agent never fills, even on the person's session with a fresh code,
+	// where the person's own fill goes through: it is refused as an agent.
+	asAgent := agent
+	asAgent.SessionHash = "sh"
+	var se *ServiceError
+	if err := svc.FillSecret(ctx, asAgent, "sh", id, pipeValue); !errors.As(err, &se) || se.Kind != KindForbidden || !strings.Contains(err.Error(), "agents cannot") {
+		t.Errorf("an agent's fill = %v, want the refusal of an agent", err)
+	}
+	if _, err := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY"); err == nil {
+		t.Error("an agent filled a secret")
 	}
 	// Approving a fill request would run nothing: refused.
 	if err := svc.ApproveHold(ctx, person, "sh", id); err == nil {
