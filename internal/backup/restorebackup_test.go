@@ -221,7 +221,7 @@ func TestRestoreVolumeFromBackup(t *testing.T) {
 		t.Errorf("restore args %q", got)
 	}
 	from := restoredPath(scratch, snapPath)
-	if want := [][]string{{"-aHAX", "--numeric-ids", from + "/", dst + "/"}}; !slices.EqualFunc(h.rsync.all(), want, slices.Equal) {
+	if want := [][]string{{"-aHAX", "--numeric-ids", "--", from + "/", dst + "/"}}; !slices.EqualFunc(h.rsync.all(), want, slices.Equal) {
 		t.Errorf("rsync = %q, want %q", h.rsync.all(), want)
 	}
 	if b, err := os.ReadFile(filepath.Join(dst, "sub", "deep", "c.zip")); err != nil || string(b) != "cccc" {

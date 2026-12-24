@@ -3704,7 +3704,9 @@ as a server lays volumes out, or a single name (a volume laid out before
 v0.16.0), each step a plain name (never `.`, nor one beginning with `..`);
 any other is refused, and so is one that lies inside or around a
 directory any container on the node binds (an app's, a held or dropped app's
-old container, a run's). Runs, backups and copies go by the same rules.
+old container, a run's). Runs go by the same rules, and an import or a
+restore into a volume writes nowhere around or inside a directory a
+container binds (and nothing while that can't be told).
 
 A volume directory replaced by a link (to put its data on another disk) is
 refused from v0.20.2: the node's applies fail, with the reason, until it is

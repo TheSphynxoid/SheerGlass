@@ -270,6 +270,7 @@ func newHarness(t *testing.T) *harness {
 			return nil
 		})
 	h.s.Logf = t.Logf
+	h.s.BoundDirs = func(context.Context) ([]string, error) { return nil, nil }
 	return h
 }
 

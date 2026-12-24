@@ -477,7 +477,7 @@
       "id": "SG-2026-048",
       "severity": "high",
       "title": "A node could bind a host directory through a link in another volume",
-      "allows": "A node's agent made, gave its owner and bound a volume's directory by its path without refusing links, and let one volume lie inside another. Whoever answers for the control plane could have a container write a link in its volume, then send a volume whose path goes through it: root on the node then bound any host directory, the whole file system included, read-write into a container.",
+      "allows": "A node's agent made, bound and restored into a volume's directory by its path without refusing links, and let one volume lie inside another. Whoever answers for the control plane could have a container write a link in its volume, or a restore put one there, then send a volume whose path goes through it: root on the node then bound any host directory, the whole file system included, read-write into a container.",
       "do": "Upgrade every node's agent to v0.20.2. Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],

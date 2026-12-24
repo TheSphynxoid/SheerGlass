@@ -521,7 +521,7 @@ func TestImportVolumeVerifies(t *testing.T) {
 	if r.Files != 3 || r.Bytes != 15 || r.SourceFiles != 3 || r.SourceBytes != 15 {
 		t.Errorf("counts %+v, want 3 files and 15 bytes on both sides", r)
 	}
-	if want := [][]string{{"-aHAX", "--numeric-ids", src + "/", dst + "/"}}; !slices.EqualFunc(h.rsync.all(), want, slices.Equal) {
+	if want := [][]string{{"-aHAX", "--numeric-ids", "--", src + "/", dst + "/"}}; !slices.EqualFunc(h.rsync.all(), want, slices.Equal) {
 		t.Errorf("rsync = %q, want %q", h.rsync.all(), want)
 	}
 	for _, p := range []string{dst, filepath.Join(dst, "a.jpg"), filepath.Join(dst, "sub"), filepath.Join(dst, "sub", "deep", "c.zip")} {
@@ -557,7 +557,7 @@ func TestImportVolumeVerifies(t *testing.T) {
 	h = newImportHarness(t)
 	src, dst = h.mediaSource(t)
 	r = h.run(t, []model.BackupJob{ownedVolJob()}, "media", ImportSpec{Kind: ImportVolume, FromPath: src, Replace: true})
-	if want := [][]string{{"-aHAX", "--numeric-ids", "--delete", src + "/", dst + "/"}}; !r.OK || !slices.EqualFunc(h.rsync.all(), want, slices.Equal) {
+	if want := [][]string{{"-aHAX", "--numeric-ids", "--delete", "--", src + "/", dst + "/"}}; !r.OK || !slices.EqualFunc(h.rsync.all(), want, slices.Equal) {
 		t.Errorf("replace: %+v, rsync = %q, want %q", r, h.rsync.all(), want)
 	}
 	for _, a := range h.rsync.all()[0] {
@@ -841,5 +841,38 @@ func TestRequestRunsItsOrganisationsJob(t *testing.T) {
 	}
 	if i := jobOf([]model.BackupJob{mine}, Request{Org: "o2", App: "galerie", Resource: "db"}); i != -1 {
 		t.Errorf("a request of another organisation: job %d, want none", i)
+	}
+}
+
+// An import or a restore writes only into a volume's own directory: never
+// into one that holds, or lies inside, a directory a container on the node
+// binds (rsync --delete would put what the source holds, a link included,
+// where a container's volume is). Without a way to tell what is bound, it
+// writes nothing.
+func TestImportNeverWritesAroundABoundVolume(t *testing.T) {
+	h := newImportHarness(t)
+	src, dst := h.mediaSource(t)
+	org := filepath.Dir(filepath.Dir(dst)) // volumes/default
+	h.s.BoundDirs = func(context.Context) ([]string, error) { return []string{dst}, nil }
+	around := ownedVolJob()
+	around.Path = "default"
+	r := h.run(t, []model.BackupJob{around}, "media", ImportSpec{Kind: ImportVolume, FromPath: src, Replace: true})
+	if r.OK || len(h.rsync.all()) != 0 {
+		t.Errorf("import into %s, around a bound volume: %+v, rsync %q", org, r, h.rsync.all())
+	}
+	// Into the bound volume itself: as before.
+	h = newImportHarness(t)
+	src, dst = h.mediaSource(t)
+	h.s.BoundDirs = func(context.Context) ([]string, error) { return []string{dst}, nil }
+	r = h.run(t, []model.BackupJob{ownedVolJob()}, "media", ImportSpec{Kind: ImportVolume, FromPath: src, Replace: true})
+	if !r.OK {
+		t.Errorf("import into the volume itself: %+v", r)
+	}
+	// What is bound can't be told: nothing is written.
+	h = newImportHarness(t)
+	src, _ = h.mediaSource(t)
+	h.s.BoundDirs = func(context.Context) ([]string, error) { return nil, errors.New("engine down") }
+	if r := h.run(t, []model.BackupJob{ownedVolJob()}, "media", ImportSpec{Kind: ImportVolume, FromPath: src}); r.OK || len(h.rsync.all()) != 0 {
+		t.Errorf("import while the bound directories can't be told: %+v", r)
 	}
 }

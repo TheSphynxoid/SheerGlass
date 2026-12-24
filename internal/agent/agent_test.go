@@ -67,6 +67,9 @@ type fakeRuntime struct {
 
 func (f *fakeRuntime) Wake() <-chan struct{} { return f.wake }
 
+// BoundVolumeDirs: no container of the fake binds a volume.
+func (f *fakeRuntime) BoundVolumeDirs(context.Context) ([]string, error) { return nil, nil }
+
 func (f *fakeRuntime) Images(context.Context) ([]runtime.Image, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

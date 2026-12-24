@@ -134,6 +134,11 @@ type Scheduler struct {
 	// as failed, and the work after it goes on. Clock times it; the real
 	// clock when nil.
 	JobTimeout time.Duration
+	// BoundDirs lists the directories below the volumes folder that a
+	// container on the node binds (the runtime's). An import or a restore
+	// writes into a volume's directory only when it neither holds nor lies
+	// inside one of them; when it is nil or fails, nothing is written.
+	BoundDirs func(ctx context.Context) ([]string, error)
 	Clock      sgclock.Clock
 
 	report func(ctx context.Context, r Result) error

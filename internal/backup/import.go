@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime/readonly"
 )
@@ -350,7 +351,7 @@ func (s *Scheduler) importVolume(ctx context.Context, j model.BackupJob, im Impo
 	if s.Rsync == nil {
 		return errors.New("this agent has no rsync configured")
 	}
-	dir, err := s.volumeTarget(j)
+	dir, err := s.volumeTarget(ctx, j)
 	if err != nil {
 		return err
 	}
@@ -362,10 +363,24 @@ func (s *Scheduler) importVolume(ctx context.Context, j model.BackupJob, im Impo
 		"if the source changed during the import, re-run it during a pause in uploads (with --replace if files were deleted)")
 }
 
-// volumeTarget is j's volume directory, which must exist.
-func (s *Scheduler) volumeTarget(j model.BackupJob) (string, error) {
+// volumeTarget is j's volume directory, which must exist, and which may
+// neither hold nor lie inside a directory a container on the node binds
+// (BoundDirs): what is written there (rsync --delete, a link included) must
+// never replace another volume's directory, which the engine binds again by
+// its path at every start.
+func (s *Scheduler) volumeTarget(ctx context.Context, j model.BackupJob) (string, error) {
 	dir, err := volumeDir(s.DataRoot, j)
 	if err != nil {
+		return "", err
+	}
+	if s.BoundDirs == nil {
+		return "", fmt.Errorf("volume %s/%s: this agent can't tell which volumes its containers bind, so it writes into none", j.App, j.Resource)
+	}
+	bound, err := s.BoundDirs(ctx)
+	if err != nil {
+		return "", fmt.Errorf("volume %s/%s: which volumes the node's containers bind can't be told (%v), so nothing is written", j.App, j.Resource, err)
+	}
+	if err := volume.Overlap(map[string]string{j.App + "/" + j.Resource: dir}, bound); err != nil {
 		return "", err
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -399,7 +414,7 @@ func (s *Scheduler) copyIntoVolume(ctx context.Context, j model.BackupJob, dir, 
 	if replace {
 		args = append(args, "--delete") // deletes in the volume only
 	}
-	args = append(args, from+"/", dir+"/")
+	args = append(args, "--", from+"/", dir+"/")
 	if err := s.Rsync.Run(ctx, Cmd{Args: args}); err != nil {
 		return err
 	}

@@ -167,7 +167,7 @@ func (s *Scheduler) restoreVolumeBackup(ctx context.Context, j model.BackupJob, 
 	if s.Rsync == nil {
 		return errors.New("this agent has no rsync configured")
 	}
-	dir, err := s.volumeTarget(j)
+	dir, err := s.volumeTarget(ctx, j)
 	if err != nil {
 		return err
 	}

@@ -34,6 +34,13 @@ func (a *Agent) EnableBackups(r *backup.Restic) {
 	s.ReportImport = a.reportImport
 	s.ImportRoots = a.ImportRoots
 	s.JobTimeout = a.BackupTimeout
+	// An import or a restore writes only where no container's volume is
+	// around or inside (the runtime lists what its containers bind).
+	if b, ok := a.Runtime.(interface {
+		BoundVolumeDirs(ctx context.Context) ([]string, error)
+	}); ok {
+		s.BoundDirs = b.BoundVolumeDirs
+	}
 	a.backups = s
 }
 
