@@ -240,8 +240,9 @@ func runRun(args []string) error {
 	} else if err != nil {
 		log.Printf("sheerglass-agent: ERROR: %v; a check or a size measurement may run early", err)
 	}
+	// A command cut short is unlocked after a restart too (UnlockFile).
 	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath, AllowSymlinkFollow: cfg.BackupAllowSymlinkFollow}, DataRoot: cfg.DataRoot, Names: names, Unit: backup.AgentUnit,
-		Allow: rt.RepoOK})
+		Allow: rt.RepoOK, StateDir: cfg.StateDir})
 	err = ag.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil

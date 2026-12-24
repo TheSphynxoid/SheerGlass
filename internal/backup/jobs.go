@@ -143,7 +143,7 @@ func repoKey(repo string) string {
 func (r *Restic) keyOf(t model.BackupTarget) string {
 	r.namesOnce.Do(func() {
 		if r.Names == nil {
-			r.Names = ephemeralNamer()
+			r.Names, r.ephemeral = ephemeralNamer(), true
 		}
 	})
 	repo, err := r.Repo(t)

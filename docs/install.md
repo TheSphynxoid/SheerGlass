@@ -745,7 +745,9 @@ time, so it ends there and leaves no session open; restic is asked to stop
 (SIGINT, as Ctrl-C), which removes its lock and ends the ssh or rclone it
 started, and is killed 30 seconds later if it has not. The next restic command
 on that repository removes stale locks first (`restic unlock`, never
-`--remove-all`). A full check asked for (`sheerglass backup check --full`),
+`--remove-all`), after a restart of the agent too: from v0.20.3 the agent
+keeps the mark in its state folder (`restic-unlock.json`, the repository by
+a keyed name only). A full check asked for (`sheerglass backup check --full`),
 an import and a restore are stopped after 24 hours, as above. Should a
 large volume's first backup to a slow target need longer, raise the limit
 in that node's `/etc/sheerglass/agent.yaml` (`backup_timeout: 12h`, or

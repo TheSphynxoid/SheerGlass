@@ -29,6 +29,9 @@ release you know. The whole story of a release is in
   where it sends the backup. A repository whose user or port isn't plain
   (letters, digits, `.`, `_`, `-`; a number) is refused where a network pins
   a range, with the reason.
+- A restic command cut short is followed by `restic unlock` on its
+  repository after a restart of the agent too (the mark is kept in
+  `state_dir/restic-unlock.json`).
 
 ## v0.20.2
 

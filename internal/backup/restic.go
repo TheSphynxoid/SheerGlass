@@ -30,7 +30,13 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/nofollow"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 )
+
+// UnlockFile, in Restic.StateDir, names the repositories (by their keyed
+// names, never the repositories) where a command was cut short: the next
+// command on one removes stale locks first, after a restart too. Mode 0600.
+const UnlockFile = "restic-unlock.json"
 
 // The implicit default target: a repository on each node, under its data
 // root, whose password the control plane generates once.
@@ -255,14 +261,22 @@ type Restic struct {
 	// the password least of all, is sent (the agent's: no repository inside
 	// a range an app's network pins).
 	Allow func(ctx context.Context, repo string) error
+	// StateDir, when set (the agent's state dir), keeps the repositories
+	// where a command was cut short (cut) across restarts, in UnlockFile.
+	StateDir string
 
 	namesOnce sync.Once
 	mu        sync.Mutex
 	ready     map[string]bool // repositories known to exist
-	// cut are repositories where a command of this process was cut short
-	// (its job ran out of time): its lock stays there, and the next command
-	// removes the stale locks first (restic unlock).
-	cut map[string]bool
+	// cut are repositories (by keyOf) where a command was cut short (its
+	// job ran out of time, the agent stopped): its lock stays there, and the
+	// next command removes the stale locks first (restic unlock). Kept in
+	// UnlockFile when StateDir is set; read from it at the first command.
+	cut       map[string]bool
+	cutLoaded bool
+	// ephemeral: the repositories' names are of this process only (no
+	// Names given), so none is kept in UnlockFile.
+	ephemeral bool
 
 	versionOnce sync.Once
 	version     [2]int // major, minor; zero when unknown
@@ -452,14 +466,17 @@ func (r *Restic) runOn(ctx context.Context, t model.BackupTarget, vol string, ar
 		}
 	}
 	env := map[string]string{"RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": t.Password}
+	name := r.keyOf(t)
 	r.mu.Lock()
-	cut := r.cut[repo]
+	r.loadCut()
+	cut := r.cut[name]
 	r.mu.Unlock()
 	if cut {
 		// Only stale locks: restic keeps one whose process still runs.
 		if err := r.Runner.Run(ctx, Cmd{Args: []string{"unlock"}, Env: env}); err == nil {
 			r.mu.Lock()
-			delete(r.cut, repo)
+			delete(r.cut, name)
+			r.saveCut()
 			r.mu.Unlock()
 		}
 	}
@@ -477,10 +494,10 @@ func (r *Restic) runOn(ctx context.Context, t model.BackupTarget, vol string, ar
 	}
 	if ctx.Err() != nil {
 		r.mu.Lock()
-		if r.cut == nil {
-			r.cut = map[string]bool{}
+		if !r.cut[name] {
+			r.cut[name] = true
+			r.saveCut()
 		}
-		r.cut[repo] = true
 		r.mu.Unlock()
 	}
 	err = scrub(err, t.Password, repoSecret(repo))
@@ -488,6 +505,64 @@ func (r *Restic) runOn(ctx context.Context, t model.BackupTarget, vol string, ar
 		return &scrubbed{msg: why + " (restic: " + err.Error() + ")", err: errors.Unwrap(err)}
 	}
 	return err
+}
+
+// maxUnlockFile bounds what is read of UnlockFile.
+const maxUnlockFile = 64 << 10
+
+// loadCut reads UnlockFile once, under r.mu. A file that can't be read
+// marks nothing: a stale lock then stays until restic's own rules take it.
+func (r *Restic) loadCut() {
+	if r.cutLoaded {
+		return
+	}
+	r.cutLoaded = true
+	if r.cut == nil {
+		r.cut = map[string]bool{}
+	}
+	if r.StateDir == "" || r.ephemeral {
+		return
+	}
+	d, err := safefile.OpenDir(r.StateDir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	b, err := d.ReadFile(UnlockFile, maxUnlockFile)
+	if err != nil {
+		return
+	}
+	var names []string
+	if json.Unmarshal(b, &names) != nil {
+		return
+	}
+	for _, n := range names {
+		r.cut[n] = true
+	}
+}
+
+// saveCut writes cut to UnlockFile, under r.mu: to a new file, flushed and
+// renamed over it (safefile), never through a link. One that can't be
+// written keeps the marks of this process.
+func (r *Restic) saveCut() {
+	if r.StateDir == "" || r.ephemeral {
+		return
+	}
+	names := make([]string, 0, len(r.cut))
+	for n := range r.cut {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	b, err := json.Marshal(names)
+	if err != nil || len(b) > maxUnlockFile {
+		return
+	}
+	d, err := safefile.OpenDir(r.StateDir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	_ = d.WriteFile(UnlockFile, b, 0o600, nil)
 }
 
 // Ensure creates t's repository unless `restic cat config` finds it.
