@@ -272,6 +272,126 @@
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-036",
+      "severity": "medium",
+      "title": "A domain change given up half-way could stop every deploy to the ingress node",
+      "allows": "A person or agent allowed to change one app's domain could give it the public entry's hostname and close the connection at the right moment: the new domain stayed stored though the redeploy refused it, and from then on no deploy, settings change or rename that touched the ingress node went through, for any app of any organisation on it, until someone reset that domain.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, if deploys to the ingress node fail with \"is routed twice\", find the app whose domain is the public hostname (sheerglass domain) and reset it (sheerglass domain reset).",
+      "affected": [{"from": "v0.11.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-037",
+      "severity": "medium",
+      "title": "After one alert from a node's audit witness, the node's later alerts were not sent",
+      "allows": "Once a node had told of entries it saw that the audit log no longer had (after a backup was put back, for one), nothing it told later of the same log reached anyone: a later change of the log that only that node saw was in the server's log and on the Platform page, but sent to nobody.",
+      "do": "Upgrade to v0.20.2. Until then, read the Platform audit page and each node's journal (sheerglass-agent audit-heads) after a restore.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-038",
+      "severity": "medium",
+      "title": "A good backup said that a failing restore check had recovered",
+      "allows": "When the check that a backup can be restored failed, the next backup that worked sent backup.recovered and closed that alert, though the backup still could not be restored: people were told the problem was over the day after each failed check.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, read the Backups page or sheerglass backup list, which still show a failed check, rather than the notifications.",
+      "affected": [{"from": "v0.18.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-039",
+      "severity": "low",
+      "title": "A page left open on one organisation could write to another",
+      "allows": "A web page shown for one organisation still sent its forms after the same browser's session moved to another organisation, in another tab: a secret, an env change, an invite or a removal meant for the first organisation landed in the second, where its members could see it.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, reload every open page after switching organisation, and close those of the organisation you left.",
+      "affected": [{"from": "v0.8.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-040",
+      "severity": "low",
+      "title": "Making and deleting an organisation renewed a web session",
+      "allows": "An owner's or admin's web session could create an organisation and delete it to get a new session with a fresh 7 days and a fresh count of wrong authenticator codes, as often as it liked: a stolen session could so be kept for good and keep guessing codes.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, end a session you lost with Sign out everywhere or a new password, and look in the audit log for organisations made and deleted.",
+      "affected": [{"from": "v0.17.1", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-041",
+      "severity": "low",
+      "title": "Caddy's access log kept redirect targets",
+      "allows": "The access log of the ingress kept the Location of every answer: a redirect's query, such as the code of an agent's sign-in to the server or a token an app put in a redirect, and the query the redirect to HTTPS puts back, which the log otherwise leaves out. Whoever could read the ingress node's container logs could read them.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, keep the ingress node's container logs to people who may see what apps send.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-042",
+      "severity": "low",
+      "title": "A web session past its proof could make a token that gets a webhook's secret",
+      "allows": "A web session that had not proved its person in 15 minutes could still make a token with the write scope, and with it create a webhook channel or a new signing secret for one, which a web session gets only with a recent code.",
+      "do": "Upgrade to v0.20.2. Until then, review the tokens with the write scope (sheerglass tokens) and the webhook channels made by a token.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-043",
+      "severity": "low",
+      "title": "A backup target's repository could be shown with another host than its own",
+      "allows": "Whoever could set backup targets could save a repository URL with a password and an at sign after its host, which the settings, previews and audit log then showed with a host taken from its path, not the one backups were sent to.",
+      "do": "Upgrade to v0.20.2. Until then, read each backup target's repository URL in full (sheerglass settings show backups, as an operator): the host is what follows the first at sign, before the first slash.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-044",
+      "severity": "low",
+      "title": "An app could send Cloudflare Access's identity headers to another app",
+      "allows": "A container on a network the ingress routes could send another app's domain a request through Caddy, carrying the headers Cloudflare Access sets to name a signed-in person: an app behind Access that took the email header as who is signed in could be used as anyone.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, have apps behind Access check the Cf-Access-Jwt-Assertion they get, not the email header alone.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-045",
+      "severity": "low",
+      "title": "A web session past its proof could run a command with a service's secrets",
+      "allows": "A web session that had not proved its person in 15 minutes could run a command in a service whose env holds secrets, with no secret ticked, and so get them, while ticking one asked for a code.",
+      "do": "Upgrade to v0.20.2. Until then, look in the audit log for runs from the web UI of services that hold secrets.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-046",
+      "severity": "low",
+      "title": "An invite under way could outlive its maker's recovery",
+      "allows": "An invite asked for just before the account that made it was recovered (a password changed, an authenticator reset, every session ended) could be stored just after the recovery revoked that account's invites, and stay valid.",
+      "do": "Upgrade to v0.20.2. Until then, after recovering an account, list the invites (sheerglass invites) and revoke those it made.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-047",
+      "severity": "low",
+      "title": "A node could date a backup in the future and silence the missed-backup alert",
+      "allows": "Whoever held a node's token could report a backup dated years ahead: the server took it as the newest, so backup.missed was not raised for that app and target until that date, and later failures did not show on the status page.",
+      "do": "Upgrade to v0.20.2; on v0.19, upgrade to v0.20.2. Until then, look for runs dated ahead in sheerglass backup list.",
+      "affected": [{"from": "v0.18.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }
