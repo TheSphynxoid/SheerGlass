@@ -139,7 +139,7 @@ type Scheduler struct {
 	// writes into a volume's directory only when it neither holds nor lies
 	// inside one of them; when it is nil or fails, nothing is written.
 	BoundDirs func(ctx context.Context) ([]string, error)
-	Clock      sgclock.Clock
+	Clock     sgclock.Clock
 
 	report func(ctx context.Context, r Result) error
 	batch  batchLimits // a full check's; zero for the defaults

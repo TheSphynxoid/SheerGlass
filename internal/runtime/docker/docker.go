@@ -1339,7 +1339,9 @@ func (d *Driver) planVolumes(ctx context.Context, vs []model.VolumeSpec) (map[st
 
 // BoundVolumeDirs is boundVolumeDirs, for the backup scheduler: an import
 // or a restore writes into no directory around or inside one of them.
-func (d *Driver) BoundVolumeDirs(ctx context.Context) ([]string, error) { return d.boundVolumeDirs(ctx) }
+func (d *Driver) BoundVolumeDirs(ctx context.Context) ([]string, error) {
+	return d.boundVolumeDirs(ctx)
+}
 
 // boundVolumeDirs are the directories under the volumes folder that a
 // container on the node binds, any container: running, stopped, held,
