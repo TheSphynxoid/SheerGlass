@@ -334,15 +334,57 @@ func (s *Service) repairAssignment(ctx context.Context, nodeID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, seen := s.damagedSeen.LoadOrStore("assignment/"+nodeID+"/"+err.Error(), true); !seen {
-			log.Printf("sheerglassd: the stored assignment of node %s can't be read, and can't be made again: %v; the node keeps what it runs, and nothing can be deployed to it", nodeID, err)
-		}
+		s.logUnrepaired(ctx, nodeID, err)
 		return
 	}
 	if gen > 0 {
 		log.Printf("sheerglassd: the stored assignment of node %s couldn't be read; it was made again from its apps, as generation %d", nodeID, gen)
 		s.wakeNode(nodeID)
 	}
+}
+
+// logUnrepaired logs, once for each reason, that nodeID's stored assignment
+// can't be made again. The reason is err's text without the secret values of
+// the organisations the node serves and of the default organisation (every
+// app's and the pseudo-apps', a backup target's password and a repository
+// URL's among them), as redactError removes them. No error of composition
+// carries a value, only names; should one ever, the log still holds none.
+func (s *Service) logUnrepaired(ctx context.Context, nodeID string, err error) {
+	if _, seen := s.damagedSeen.LoadOrStore("assignment/"+nodeID+"/"+err.Error(), true); seen {
+		return
+	}
+	vals, verr := s.nodeSecretValues(context.WithoutCancel(ctx), nodeID)
+	why := redactWith(err.Error(), vals, verr)
+	log.Printf("sheerglassd: the stored assignment of node %s can't be read, and can't be made again: %s; the node keeps what it runs, and nothing can be deployed to it", nodeID, why)
+}
+
+// nodeSecretValues is every secret value (secretValues) of each organisation
+// granted nodeID and of the default organisation, whose platform the node may
+// run: everything a composition of the node reads from the vault.
+func (s *Service) nodeSecretValues(ctx context.Context, nodeID string) ([]string, error) {
+	if s.vault == nil {
+		return nil, errors.New("api: no vault to read the secrets from")
+	}
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	orgs = append(slices.Clone(orgs), s.settings.DefaultOrg())
+	slices.Sort(orgs)
+	var vals []string
+	for _, org := range slices.Compact(orgs) {
+		sc := s.eventScope(org, nil)
+		apps, err := s.vault.Apps(ctx, sc)
+		if err != nil {
+			return nil, err
+		}
+		v, err := s.secretValues(ctx, sc, apps...)
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, v...)
+	}
+	return vals, nil
 }
 
 // composeLost is repairAssignment's work; gen is 0 when there was nothing to
