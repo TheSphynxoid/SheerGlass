@@ -45,10 +45,14 @@ func (a Actor) credential() string {
 		return "t:" + a.TokenHash
 	}
 	if a.SessionHash != "" {
-		return "s:" + a.SessionHash
+		return SessionCredential(a.SessionHash)
 	}
 	return ""
 }
+
+// SessionCredential is the name under which the limits on codes and
+// passwords count the attempts of the web session whose id hashes to hash.
+func SessionCredential(hash string) string { return "s:" + hash }
 
 // RotateTOTP starts replacing the signed-in account's authenticator: the
 // password and a current code prove it is the account (the attempt counts

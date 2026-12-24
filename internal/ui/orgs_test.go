@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
@@ -175,5 +176,41 @@ func TestUIRenameAndDeleteOrg(t *testing.T) {
 		if res := f.post(t, p, url.Values{"name": {"Mine"}, "confirm": {"default"}}); res.StatusCode != http.StatusForbidden {
 			t.Errorf("viewer %s: %d, want 403", p, res.StatusCode)
 		}
+	}
+}
+
+// The session that follows one whose organisation was deleted is the same
+// sign-in: it ends 7 days after it, and the codes tried before count on.
+func TestDeletedOrgKeepsTheSessionsLimits(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	f.signIn(t)
+	first, err := f.sessions.Lookup(ctx, f.cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := f.post(t, "/orgs", url.Values{"slug": {"acme"}, "name": {"Acme"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("create: %d", res.StatusCode)
+	}
+	for range 5 {
+		f.reauth(t, f.dana, "", "000000")
+	}
+	f.now = f.now.Add(time.Hour) // the sessions' clock: within the codes' window
+	if res := f.post(t, "/org/delete", url.Values{"confirm": {"acme"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("delete: %d", res.StatusCode)
+	}
+	f.cookie = cookieOf(t, f, f.client)
+	next, err := f.sessions.Lookup(ctx, f.cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.IDHash == first.IDHash || !next.CreatedAt.Equal(first.CreatedAt) {
+		t.Errorf("the next session began at %v, want %v (the sign-in)", next.CreatedAt, first.CreatedAt)
+	}
+	if res := f.reauth(t, f.dana, "", ""); res.StatusCode == http.StatusSeeOther {
+		t.Error("a right code after five wrong ones was taken: the count began again")
+	}
+	if s, _ := f.sessions.Lookup(ctx, f.cookie); !s.ReauthAt.IsZero() {
+		t.Error("the session was re-authenticated")
 	}
 }

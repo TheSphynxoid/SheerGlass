@@ -337,7 +337,7 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 		u.afterOrgLeft()
 	}
 	if next != nil && serr == nil {
-		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name, session.Unended(q.sess.AccountID, stamp))
+		cookie, cerr := u.sessions.Continue(r.Context(), q.sess, next.ID, q.actor.Name, api.SessionCredential, session.Unended(q.sess.AccountID, stamp))
 		if cerr == nil {
 			setCookie(w, r, cookie, int(session.MaxAge.Seconds()))
 			redirect(w, r, "/")
