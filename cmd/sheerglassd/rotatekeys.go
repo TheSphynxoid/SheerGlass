@@ -400,8 +400,10 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	// The key is the recovery key's only when root started the rotation with
 	// it (its recovery key was typed back before anything was wrapped with
 	// it) or it was adopted (typed back above; recorded the same way).
-	if started, err := upgrade.RotationStartedWith(backups, current); err != nil || !started {
-		fmt.Fprintf(out, "warning: root has no record of starting this rotation with the key in place (%v); it is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`\n", err)
+	if started, err := upgrade.RotationStartedWith(backups, current); err != nil {
+		fmt.Fprintf(out, "warning: root's record of the rotation can't be read (%v); the key in place is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`\n", err)
+	} else if !started {
+		fmt.Fprintln(out, "warning: root has no record of starting this rotation with the key in place; it is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`")
 	} else if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, current); err != nil {
 		fmt.Fprintf(out, "warning: %v\n", err)
 	}
