@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/nofollow"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
 
@@ -69,6 +71,13 @@ type Cmd struct {
 	Env    map[string]string
 	Stdin  io.Reader
 	Stdout io.Writer
+	// Volume, when set, is the directory of a volume the command reads
+	// (restic backup) or, with VolumeWrite, writes (rsync of an import or a
+	// restore): the app's containers write there while it runs, so it runs
+	// where no link inside that directory is followed (ExecRunner,
+	// nofollow).
+	Volume      string
+	VolumeWrite bool
 }
 
 // Runner runs restic. A non-zero exit is an error carrying restic's
@@ -79,10 +88,29 @@ type Runner interface {
 
 // ExecRunner runs the host restic binary at Path (DefaultResticPath when
 // empty), or another host tool (rsync, for volume imports) when Path names
-// it. Errors name the binary by its base name.
+// it. Errors name the binary by its base name. A command on a volume
+// (Cmd.Volume) runs where no link inside the volume is followed
+// (nofollow.Command); where that can't be set up it is refused, unless
+// AllowSymlinkFollow.
 type ExecRunner struct {
 	Path string
+	// AllowSymlinkFollow (agent.yaml backup_allow_symlink_follow) runs a
+	// command on a volume as any other where the node can't keep it from
+	// following links (a kernel older than 5.10): a container of the app
+	// can then lead root's read or write to any file of the host.
+	AllowSymlinkFollow bool
 }
+
+// errNoGuard is a command on a volume refused because the node can't keep
+// it from following links in the volume.
+func errNoGuard(name, why, dir string) error {
+	return fmt.Errorf("%s: %s, so root neither reads nor writes the volume %s: a link the app puts in it could lead "+
+		"root to any file of the host. Upgrade the kernel, or allow it in the node's agent.yaml with "+
+		"backup_allow_symlink_follow: true, at that risk (see \"Links in a volume\" in docs/install.md)", name, why, dir)
+}
+
+// warnNoGuard says once, in the log, that commands on volumes run unguarded.
+var warnNoGuard sync.Once
 
 // StopGrace is how long a restic whose job ended has to stop by itself
 // before it is killed.
@@ -103,7 +131,45 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) error {
 	if len(c.Args) == 0 {
 		return fmt.Errorf("%s: no arguments", name)
 	}
-	cmd := exec.CommandContext(ctx, path, c.Args...)
+	if c.Volume == "" {
+		return r.run(ctx, name, exec.CommandContext(ctx, path, c.Args...), c)
+	}
+	if c.Stdin != nil {
+		return fmt.Errorf("%s: a command on a volume takes no input", name)
+	}
+	cmd, err := confine(ctx, c.Volume, c.VolumeWrite, path, c.Args...)
+	if err == nil {
+		err = r.run(ctx, name, cmd, c)
+	}
+	var ng *noGuard
+	if !errors.Is(err, nofollow.ErrUnsupported) && !errors.As(err, &ng) {
+		return err
+	}
+	why := nofollow.ErrUnsupported.Error()
+	if ng != nil {
+		why += " (" + ng.msg + ")"
+	}
+	if !r.AllowSymlinkFollow {
+		return errNoGuard(name, why, c.Volume)
+	}
+	warnNoGuard.Do(func() {
+		log.Printf("sheerglass-agent: WARNING: %s; backup_allow_symlink_follow is set, so backups, imports and restores read and write volumes following links", why)
+	})
+	c.Volume, c.VolumeWrite = "", false
+	return r.run(ctx, name, exec.CommandContext(ctx, path, c.Args...), c)
+}
+
+// confine is nofollow.Command; tests replace it.
+var confine = nofollow.Command
+
+// noGuard is a confined command that never ran: the guard could not be set
+// up (nofollow.Unsupported, or the namespace could not be made).
+type noGuard struct{ msg string }
+
+func (e *noGuard) Error() string { return e.msg }
+
+// run runs cmd, restic or the tool of c, and waits for it.
+func (r ExecRunner) run(ctx context.Context, name string, cmd *exec.Cmd, c Cmd) error {
 	// A job that ends asks restic to stop, as Ctrl-C does: it then removes
 	// its lock and ends the ssh or rclone it started. One that has not ended
 	// StopGrace later is killed, and its pipes closed.
@@ -132,6 +198,10 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) error {
 		}
 	}
 	if err := cmd.Start(); err != nil {
+		if c.Volume != "" {
+			// The namespace could not be made: nothing ran.
+			return &noGuard{msg: err.Error()}
+		}
 		return fmt.Errorf("%s %s: %w", name, c.Args[0], err)
 	}
 	if in != nil {
@@ -146,6 +216,9 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) error {
 	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("%s %s: %w", name, c.Args[0], ctx.Err())
+	}
+	if c.Volume != "" && nofollow.Unsupported(err, stderr.Bytes()) {
+		return &noGuard{msg: strings.TrimSpace(stderr.String())}
 	}
 	msg := strings.TrimSpace(stderr.String())
 	if len(msg) > stderrTail {
@@ -363,6 +436,12 @@ func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, s
 // the repository's backend says that first (noKeys): it is the likeliest
 // cause. Restic runs all the same: it may find the keys another way.
 func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
+	return r.runOn(ctx, t, "", args, stdin, stdout)
+}
+
+// runOn is run of a command that reads the volume directory vol ("" for
+// none): it runs where no link inside vol is followed (Cmd.Volume).
+func (r *Restic) runOn(ctx context.Context, t model.BackupTarget, vol string, args []string, stdin io.Reader, stdout io.Writer) error {
 	repo, err := r.Repo(t)
 	if err != nil {
 		return err
@@ -392,7 +471,7 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 		}
 		args = slices.Concat(args[:at], extra, args[at:])
 	}
-	err = r.Runner.Run(ctx, Cmd{Args: args, Env: env, Stdin: stdin, Stdout: stdout})
+	err = r.Runner.Run(ctx, Cmd{Args: args, Env: env, Stdin: stdin, Stdout: stdout, Volume: vol})
 	if err == nil {
 		return nil
 	}
@@ -458,12 +537,26 @@ func (r *Restic) Prune(ctx context.Context, t model.BackupTarget) error {
 // file name, and the tags) and returns the bytes it added to the
 // repository, read from restic's JSON summary (0 when restic printed none).
 func (r *Restic) Backup(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader) (int64, error) {
+	return r.backup(ctx, t, "", args, stdin)
+}
+
+// BackupVolume backs up the volume directory dir, with tags, as Backup
+// does: restic reads it where no link inside it is followed (Cmd.Volume),
+// so a container of the app that puts one there never leads it out.
+func (r *Restic) BackupVolume(ctx context.Context, t model.BackupTarget, dir, tags string) (int64, error) {
+	return r.backup(ctx, t, dir, []string{dir, "--tag", tags}, nil)
+}
+
+func (r *Restic) backup(ctx context.Context, t model.BackupTarget, vol string, args []string, stdin io.Reader) (int64, error) {
 	if err := r.CheckWritable(t); err != nil {
+		return 0, err
+	}
+	if err := r.Ensure(ctx, t); err != nil {
 		return 0, err
 	}
 	var sum summaryWriter
 	full := append([]string{"backup", "--json", "--quiet"}, args...)
-	if err := r.Run(ctx, t, full, stdin, &sum); err != nil {
+	if err := r.runOn(ctx, t, vol, full, stdin, &sum); err != nil {
 		return 0, err
 	}
 	return sum.added(), nil

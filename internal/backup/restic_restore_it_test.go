@@ -24,7 +24,7 @@ import (
 func TestRealResticStateRestoreWithTheRecoveryKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	runner := ExecRunner{Path: os.Getenv("RESTIC")}
+	runner := itRunner()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: testMaster})
 	if err != nil {
@@ -93,7 +93,7 @@ func TestRealResticVolumeRestoreFromBackup(t *testing.T) {
 	defer cancel()
 	root := t.TempDir()
 	live := liveVolume(t, root, 30)
-	runner := ExecRunner{Path: os.Getenv("RESTIC")}
+	runner := itRunner()
 	var imports []ImportResult
 	s := NewScheduler(&Restic{Runner: runner, DataRoot: root}, newFakeExec(), root, filepath.Join(root, "state"),
 		func(context.Context, Result) error { return nil })

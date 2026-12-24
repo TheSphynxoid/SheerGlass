@@ -415,7 +415,10 @@ func (s *Scheduler) copyIntoVolume(ctx context.Context, j model.BackupJob, dir, 
 		args = append(args, "--delete") // deletes in the volume only
 	}
 	args = append(args, "--", from+"/", dir+"/")
-	if err := s.Rsync.Run(ctx, Cmd{Args: args}); err != nil {
+	// rsync writes as root while the app's containers can change the
+	// volume: it runs where no link inside the volume is followed, so one
+	// swapped in for a directory on its way leads it nowhere.
+	if err := s.Rsync.Run(ctx, Cmd{Args: args, Volume: dir, VolumeWrite: true}); err != nil {
 		return err
 	}
 	if j.Owner != "" {
@@ -557,9 +560,16 @@ func (s *Scheduler) chownTree(dir string, uid, gid int) error {
 }
 
 // tree counts the entries under dir that are not directories and sums the
-// apparent size of its regular files; symlinks are not followed.
+// apparent size of its regular files; symlinks are not followed. It reads
+// through dir's root (os.Root): a link a container swaps in for a directory
+// meanwhile never leads it out of dir.
 func tree(ctx context.Context, dir string) (files, size int64, err error) {
-	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, 0, fmt.Errorf("measure %s: %w", dir, err)
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -571,7 +581,7 @@ func tree(ctx context.Context, dir string) (files, size int64, err error) {
 		}
 		files++
 		if d.Type().IsRegular() {
-			fi, err := d.Info()
+			fi, err := root.Lstat(p)
 			if err != nil {
 				return err
 			}

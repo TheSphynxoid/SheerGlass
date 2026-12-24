@@ -209,6 +209,18 @@ func TestLoadAgentBackupTimeout(t *testing.T) {
 	}
 }
 
+// backup_allow_symlink_follow is off unless set.
+func TestLoadAgentSymlinkFollowIsOff(t *testing.T) {
+	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))
+	if err != nil || a.BackupAllowSymlinkFollow {
+		t.Fatalf("default backup_allow_symlink_follow = %v, %v", a, err)
+	}
+	a, err = LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_allow_symlink_follow: true\n"))
+	if err != nil || !a.BackupAllowSymlinkFollow {
+		t.Errorf("backup_allow_symlink_follow = %v, %v", a, err)
+	}
+}
+
 // backup_hosts maps an sftp host alias or an rclone remote to its host.
 func TestLoadAgentBackupHosts(t *testing.T) {
 	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_hosts: {gdrive: www.googleapis.com}\n"))

@@ -48,6 +48,16 @@ restic_path: restic
 # target needs longer. A Go duration, at least 1m. (default: 6h)
 backup_timeout: 6h
 
+# A backup reads a volume, and an import or a restore writes it, as root
+# while the app's containers can change it. From v0.20.3 they run where no
+# link inside the volume is followed (a private mount of the volume with
+# nosymfollow, Linux 5.10 or later), so a link a container swaps in leads
+# them nowhere. On a kernel without it they are refused, with the reason.
+# true runs them there all the same, following links: a container of the
+# app can then have root read any file of this machine into its backup, or
+# write one of its files anywhere. (default: false)
+backup_allow_symlink_follow: false
+
 # On a node where a network pins an address range (the ingress node's
 # sg-edge always does), the agent sends a backup only to a host it can
 # tell is outside those ranges. It tells the host behind an sftp host alias

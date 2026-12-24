@@ -37,6 +37,9 @@ type call struct {
 	repo  string
 	stdin string
 	eof   bool // stdin ended cleanly (not cancelled)
+	// volume is the volume directory the command was to read where no
+	// link is followed (Cmd.Volume); "" for none.
+	volume string
 }
 
 // fakeRunner stands in for the restic binary.
@@ -64,7 +67,10 @@ func newFakeRunner() *fakeRunner {
 }
 
 func (f *fakeRunner) Run(ctx context.Context, c Cmd) error {
-	cl := call{args: append([]string(nil), c.Args...), repo: c.Env["RESTIC_REPOSITORY"]}
+	cl := call{args: append([]string(nil), c.Args...), repo: c.Env["RESTIC_REPOSITORY"], volume: c.Volume}
+	if c.VolumeWrite {
+		cl.volume = "write:" + c.Volume
+	}
 	for k := range c.Env {
 		cl.env = append(cl.env, k)
 	}

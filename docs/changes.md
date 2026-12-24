@@ -8,6 +8,17 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.3
+
+- A node's backup of a volume, and the copy of an import or a restore into
+  one, runs where no link inside the volume is followed: a private mount of
+  the volume with `nosymfollow` (read-only for a backup). Snapshots, paths
+  and links in the volume are as before. It needs Linux 5.10 or later on the
+  node: on an older kernel each is refused, with the reason (a backup's
+  failure raises `backup.failed`), until the kernel is upgraded or the
+  node's `agent.yaml` sets `backup_allow_symlink_follow: true`, which runs
+  them as before at the risk "Links in a volume" in install.md describes.
+
 ## v0.20.2
 
 - An agent binds the Docker socket into no container unless its own

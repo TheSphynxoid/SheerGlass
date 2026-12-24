@@ -912,7 +912,12 @@ Runs and checks are queued on the node, and `backup list` shows their
 outcome. A node runs them one at a time, each bounded: a run, a quick check
 or a prune that takes longer than the node's `backup_timeout` (6 hours by
 default), or a dump that waits more than 10 minutes for a locked table,
-fails with that reason, and the next goes on. A full check is not bounded. `backup run` and `backup check` need `deploy` on the app, so a
+fails with that reason, and the next goes on. A full check is not bounded. A
+volume's backup, import or restore fails on a node whose kernel is older
+than Linux 5.10, with a reason that names `backup_allow_symlink_follow`
+(see "Links in a volume" in docs/install.md): that setting lets an app's
+container lead root out of its volume, so it is the node operator's choice.
+Tell the owner; never ask for it yourself. `backup run` and `backup check` need `deploy` on the app, so a
 member with a role on an app alone runs them on that app; `backup list`
 shows the apps you reach. A full check of a volume restores its files in
 batches of about 1 GiB into the node's state dir, checking and deleting

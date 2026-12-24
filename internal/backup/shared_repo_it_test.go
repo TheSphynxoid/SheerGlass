@@ -86,7 +86,7 @@ func TestTwoNodesShareARepository(t *testing.T) {
 			defer cancel()
 			root := t.TempDir()
 			shared := model.BackupTarget{Name: "r2", Repo: filepath.Join(root, "shared"), Password: offboxPassword, Offbox: true}
-			real := ExecRunner{Path: os.Getenv("RESTIC")}
+			real := itRunner()
 			report := func(context.Context, Result) error { return nil }
 
 			rootA := filepath.Join(root, "a")

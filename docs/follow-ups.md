@@ -305,16 +305,6 @@ listed.
   into the live volume while the app runs, and the comparison fails if the
   app writes meanwhile. Fix: stop the app's services that mount the volume
   for the copy, or restore into a new volume and swap it in.
-- **rsync writes into a live volume as root.** A volume import or restore
-  copies while the app's containers can change the volume, and rsync can
-  follow a symlink a container swaps in for a directory on the way to a
-  file it writes, so a racing container could have root write an imported
-  file outside the volume. Giving the copy to the volume's owner no longer
-  follows such a symlink (`ownTree` in `internal/backup`); the copy still
-  can, and the size check (`tree`) can count files such a symlink leads
-  to. Fix: copy into a new directory that no container mounts and swap it
-  in, or stop the services that mount the volume for the copy (as for the
-  restore race above).
 - **There is no on-demand state backup.** The recovery key's restic key is
   added at the next scheduled state backup after an upgrade; until then
   only the target's own password opens the repository. Fix: a

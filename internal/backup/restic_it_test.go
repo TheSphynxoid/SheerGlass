@@ -17,12 +17,21 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
 
+// itRunner is the real restic. Run as a user that can't make a mount
+// namespace (CI's restic job), it reads volumes as backup_allow_symlink_follow
+// has it: what these tests check is restic's round trip, and the guard
+// against links in a volume is TestVolumeToolsNeverFollowALinkInTheVolume's,
+// as root (with restic too, where it is installed).
+func itRunner() ExecRunner {
+	return ExecRunner{Path: os.Getenv("RESTIC"), AllowSymlinkFollow: os.Geteuid() != 0}
+}
+
 func TestBackupAndRestoreRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	root := t.TempDir()
 	liveVolume(t, root, 30)
-	runner := ExecRunner{Path: os.Getenv("RESTIC")}
+	runner := itRunner()
 	var results []Result
 	s := NewScheduler(&Restic{Runner: runner, DataRoot: root}, newFakeExec(), root, filepath.Join(root, "state"),
 		func(_ context.Context, r Result) error { results = append(results, r); return nil })
@@ -72,7 +81,7 @@ func TestFullCheckInBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runner := ExecRunner{Path: os.Getenv("RESTIC")}
+	runner := itRunner()
 	s := NewScheduler(&Restic{Runner: runner, DataRoot: root}, newFakeExec(), root, filepath.Join(root, "state"),
 		func(context.Context, Result) error { return nil })
 	s.Logf = t.Logf

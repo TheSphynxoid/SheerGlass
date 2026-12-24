@@ -29,7 +29,7 @@ func (a *Agent) EnableBackups(r *backup.Restic) {
 		if path == "" {
 			path = backup.DefaultRsyncPath
 		}
-		s.Rsync = backup.ExecRunner{Path: path}
+		s.Rsync = backup.ExecRunner{Path: path, AllowSymlinkFollow: a.BackupAllowSymlinkFollow}
 	}
 	s.ReportImport = a.reportImport
 	s.ImportRoots = a.ImportRoots

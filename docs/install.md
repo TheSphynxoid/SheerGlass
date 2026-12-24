@@ -66,6 +66,12 @@ The agent runs it for `sheerglass resource import volume`, which copies a
 directory on the box into a managed volume (`rsync_path` in `agent.yaml`,
 default `rsync`). SheerGlass never installs it.
 
+A node's kernel must be Linux 5.10 or later (Ubuntu 22.04 has 5.15, Debian
+11 has 5.10): from v0.20.3 the agent runs restic's backup of a volume and
+rsync's copy into one where no link inside the volume is followed, which
+needs `nosymfollow`. On an older kernel those are refused ("Links in a
+volume" under Notes).
+
 The agent pulls private images (GHCR) with the credentials in
 `/root/.docker/config.json`. Log in **as root**, with a token that can read
 packages:
@@ -3725,6 +3731,35 @@ containers, move the data, then for example
 `mount --bind /mnt/disk2/media /srv/sheerglass/volumes/<org>/<app>/media`
 with its line in `/etc/fstab` (`/mnt/disk2/media /srv/sheerglass/volumes/<org>/<app>/media none bind 0 0`),
 and deploy again. A mount point is a plain directory, so it passes.
+
+**Links in a volume.** A backup reads a volume, and an import or a restore
+writes it, as root, while the app's containers can change it. A container
+that swaps a directory of its volume for a link to the host (`/etc`, the
+state folder, another organisation's volume) while restic or rsync walks the
+volume could so have root read a host file into the app's backup, which the
+app's members can restore and read, or write an imported file outside the
+volume. From v0.20.3 the agent runs each such restic and rsync in a mount
+namespace of its own, where the volume is mounted on itself with
+`nosymfollow`, `nosuid`, `nodev` and `noexec`, and read-only for a backup.
+Paths stay as they are, so snapshots name the same paths as before and the
+next backup reads only what changed; links in the volume are still backed up
+and restored as links; but none is followed on the way to a file. The mount
+is the command's alone: nothing else on the node sees it.
+
+This needs Linux 5.10 or later. On an older kernel, or where the agent can't
+make a mount namespace, the node refuses every backup, import and restore of
+a volume, with that reason: a backup's failure raises `backup.failed`. Upgrade
+the kernel. To run them there all the same, as before v0.20.3, at the risk
+above, set in that node's `/etc/sheerglass/agent.yaml`
+
+```yaml
+backup_allow_symlink_follow: true
+```
+
+and restart the agent; it logs a warning at the first command it runs so.
+Only do that on a node whose apps you all trust with the node. Dumps of
+databases, checks (which read the live volume through its own root, never
+following a link out of it) and copies out of a volume are not concerned.
 
 **Volumes without a name.** An image may declare a `VOLUME` that the app's
 spec doesn't mount. Docker then gives each container of it a volume of its

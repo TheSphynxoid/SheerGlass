@@ -209,6 +209,13 @@ type Agent struct {
 	// failed (a Go duration such as 6h; at least a minute). 0: the default,
 	// backup.DefaultJobTimeout.
 	BackupTimeout time.Duration `yaml:"backup_timeout"`
+	// BackupAllowSymlinkFollow lets backups, imports and restores read and
+	// write a volume as before v0.20.3 where the node can't keep them from
+	// following links inside it (a kernel older than 5.10, which has no
+	// nosymfollow): a container of the app can then lead root's restic or
+	// rsync to any file of the host. False, the default: they are refused
+	// there, with the reason.
+	BackupAllowSymlinkFollow bool `yaml:"backup_allow_symlink_follow"`
 	// BackupHosts names the host a backup target's sftp host alias or
 	// rclone remote reaches, by the alias or the remote's name, where ssh's
 	// or rclone's own config can't tell it (a ProxyCommand, a cloud

@@ -400,13 +400,21 @@ func TestImportRefusesWrongKindOrUnknownResource(t *testing.T) {
 type fakeRsync struct {
 	mu    sync.Mutex
 	calls [][]string
-	skip  map[string]bool
-	fail  string
+	// volumes is each call's Cmd.Volume, "write:" before it with
+	// VolumeWrite.
+	volumes []string
+	skip    map[string]bool
+	fail    string
 }
 
 func (f *fakeRsync) Run(_ context.Context, c Cmd) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, slices.Clone(c.Args))
+	v := c.Volume
+	if c.VolumeWrite {
+		v = "write:" + v
+	}
+	f.volumes = append(f.volumes, v)
 	f.mu.Unlock()
 	if f.fail != "" {
 		return errors.New(f.fail)

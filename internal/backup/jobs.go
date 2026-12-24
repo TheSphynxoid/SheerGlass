@@ -79,7 +79,7 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 		if err != nil {
 			return 0, err
 		}
-		if added, err = s.Restic.Backup(ctx, t, []string{dir, "--tag", tags}, nil); err != nil {
+		if added, err = s.Restic.BackupVolume(ctx, t, dir, tags); err != nil {
 			return 0, err
 		}
 	default:
