@@ -18,7 +18,7 @@ import (
 func TestLinkInOneVolumeReachesNothingOutsideForAnother(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	d := &Driver{DataRoot: root}
+	d := newDriver((&fakeEngine{}).client(t), root)
 	a := model.VolumeSpec{Name: "a", Path: "x"}
 	dirs, err := d.planVolumes(context.Background(), []model.VolumeSpec{a})
 	if err != nil {
