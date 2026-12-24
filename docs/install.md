@@ -1032,11 +1032,18 @@ So an app's containers reach Caddy on their own network, and through it any
 app it routes, by that app's domain (a `Host` header), without passing
 Cloudflare: what you set up in front of a domain there (Access, WAF rules,
 rate limits) doesn't stand between two apps on the ingress node. Caddy
-deletes the headers Cloudflare sets (Access's `Cf-Access-Authenticated-User-Email`
-and `Cf-Access-Jwt-Assertion`, `Cf-Ipcountry` and the like) from every
-request that doesn't come from `sg-cloudflared`, so such a request can't
-pass as a person Access signed in; an app behind Access should still check
-the `Cf-Access-Jwt-Assertion` it gets, not the email header alone.
+deletes every header whose name begins with `Cf-` (Access's
+`Cf-Access-Authenticated-User-Email` and `Cf-Access-Jwt-Assertion`,
+`Cf-Ipcountry`, the client certificate's `Cf-Client-Cert-*` and any that
+Cloudflare adds later) from every request that doesn't come from
+`sg-cloudflared`, so such a request can't pass as a person Access signed in;
+an app behind Access should still check the `Cf-Access-Jwt-Assertion` it
+gets, not the email header alone. The same names written with `_` for `-`
+(`Cf_Access_Authenticated_User_Email`), and the client-address ones so
+written (`X_Forwarded_For`, `X_Real_IP`), are deleted from every request,
+also from `sg-cloudflared`: some app servers read them as the headers with
+`-`, and neither Cloudflare nor SheerGlass sends them. In direct mode no
+Cloudflare stands in front, and all of them are deleted from every request.
 
 The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
 ingress node's agent can roll containers: a new cloudflared image or tunnel

@@ -171,12 +171,13 @@ func otelMoved(t *testing.T, what string, before, a *model.Assignment) {
 	o.Labels[resolve.LabelConfigHash] = n.Labels[resolve.LabelConfigHash]
 }
 
-// caddyFixed takes back, in a's sg-caddy, what v0.20.2 added to caddy.json:
-// its quiet logs delete the Location header, and a request from a peer other
-// than cloudflared loses Cloudflare's headers (Cf-*). caddy.json is a Reload
-// file: Caddy reloads it, and nothing is recreated. Without those, a's must
-// be before's; it is then given before's bytes, so that the rest of a
-// compares as stored.
+// caddyFixed takes back, in a's sg-caddy, what v0.20.2 and v0.20.3 added to
+// caddy.json: its quiet logs delete the Location header, a request from a
+// peer other than cloudflared loses Cloudflare's headers (Cf-*, v0.20.2 by
+// name and v0.20.3 by the pattern), and every request the names written
+// with _ (v0.20.3). caddy.json is a Reload file: Caddy reloads it, and
+// nothing is recreated. Without those, a's must be before's; it is then
+// given before's bytes, so that the rest of a compares as stored.
 func caddyFixed(t *testing.T, what string, before, a *model.Assignment) {
 	t.Helper()
 	o, ok := container(before, ingress.CaddyName)
@@ -196,13 +197,42 @@ func caddyFixed(t *testing.T, what string, before, a *model.Assignment) {
 			return
 		}
 		withoutV0202(now)
+		withoutV0203(now)
 		wb, _ := json.Marshal(was)
 		nb, _ := json.Marshal(now)
 		if !bytes.Equal(wb, nb) {
-			t.Errorf("%s: sg-caddy's caddy.json changed beyond v0.20.2's log and header fixes:\n%s\nwas\n%s", what, nb, wb)
+			t.Errorf("%s: sg-caddy's caddy.json changed beyond v0.20.2's and v0.20.3's log and header fixes:\n%s\nwas\n%s", what, nb, wb)
 			return
 		}
 		n.Files[k].Content = o.Files[k].Content
+	}
+}
+
+// withoutV0203 takes v0.20.3's additions out of a decoded caddy.json (after
+// withoutV0202, which takes its Cf-* out of the first route): the names
+// written with _ that every proxy route deletes.
+func withoutV0203(conf any) {
+	m, _ := conf.(map[string]any)
+	apps, _ := m["apps"].(map[string]any)
+	http, _ := apps["http"].(map[string]any)
+	servers, _ := http["servers"].(map[string]any)
+	for _, srv := range servers {
+		routes, _ := srv.(map[string]any)["routes"].([]any)
+		for _, r := range routes {
+			hs, _ := r.(map[string]any)["handle"].([]any)
+			for _, h := range hs {
+				headers, _ := h.(map[string]any)["headers"].(map[string]any)
+				req, _ := headers["request"].(map[string]any)
+				del, ok := req["delete"].([]any)
+				if !ok {
+					continue
+				}
+				req["delete"] = slices.DeleteFunc(slices.Clone(del), func(x any) bool {
+					s, _ := x.(string)
+					return strings.Contains(s, "_")
+				})
+			}
+		}
 	}
 }
 

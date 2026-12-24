@@ -179,7 +179,7 @@ func TestCloudflareIdentityOnlyFromCloudflared(t *testing.T) {
 	if !strings.Contains(string(first), `"not"`) || !strings.Contains(string(first), `"remote_ip"`) {
 		t.Fatalf("the first route is not for peers other than cloudflared: %s", first)
 	}
-	for _, h := range []string{"CF-Connecting-IP", "Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion", "Cf-Ipcountry"} {
+	for _, h := range []string{"CF-Connecting-IP", "Cf-*"} {
 		if !strings.Contains(string(first), `"`+h+`"`) {
 			t.Errorf("%s is kept from other peers: %s", h, first)
 		}
@@ -295,7 +295,7 @@ func TestCaddyPins(t *testing.T) {
 			continue
 		}
 		del := hs["headers"].(map[string]any)["request"].(map[string]any)["delete"]
-		if !jsonEq(del, []any{"True-Client-IP", "Forwarded", "X-Client-IP"}) {
+		if !jsonEq(del, proxyStripped()) {
 			t.Errorf("route %v deletes %v", rt.(map[string]any)["match"], del)
 		}
 	}
@@ -364,7 +364,7 @@ func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 	if _, ok := h["rewrite"]; ok {
 		t.Error("the public route rewrites the request")
 	}
-	if !jsonEq(req["delete"], []any{"True-Client-IP", "Forwarded", "X-Client-IP"}) {
+	if !jsonEq(req["delete"], proxyStripped()) {
 		t.Errorf("public route deletes %v", req["delete"])
 	}
 	// Only cloudflared is trusted to name a client; the client IP comes
@@ -559,6 +559,15 @@ func TestCaddyFallbackUpstream(t *testing.T) {
 func cfStripped() []any {
 	out := []any{"CF-Connecting-IP"}
 	for _, h := range cloudflareHeaders {
+		out = append(out, h)
+	}
+	return out
+}
+
+// proxyStripped is what every proxy route deletes, whatever the peer.
+func proxyStripped() []any {
+	out := []any{"True-Client-IP", "Forwarded", "X-Client-IP"}
+	for _, h := range underscoreHeaders {
 		out = append(out, h)
 	}
 	return out
