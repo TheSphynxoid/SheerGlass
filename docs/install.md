@@ -1058,6 +1058,13 @@ sheerglass settings set 'cloudflare.zones=[{"id": "<zone id>", "name": "example.
 sheerglass settings set cloudflare.enabled=true
 ```
 
+**Give each box zones of its own.** The tag on a record SheerGlass made says
+that SheerGlass manages it, not which box: a second box (a rebuilt one, a
+staging box) with the same zone takes the first box's tagged records for its
+own, repoints one a deploy or `domain set` names to its tunnel, and lists the
+others as unused for `sheerglass dns delete`. Don't list one zone on two
+boxes; give a second box another zone.
+
 Without Cloudflare, deploys still run but warn that tunnel routes and DNS
 records were not set.
 
@@ -1702,6 +1709,15 @@ kept it.
 `sheerglass backup restore` also puts back a resource's own earlier
 snapshot on a box that was not lost, from any of its targets, `local`
 included.
+
+**Access taken away since the backup is back.** The restored database is
+the state of its day: a token revoked, a member removed, a role lowered, a
+password or authenticator changed, an invite revoked or an agent's access
+ended after that day is as it was then. Once the server runs, have each
+person sign out everywhere and change their password if theirs changed
+since, list the tokens (`sheerglass tokens`), members, invites
+(`sheerglass invites`) and agents' access (`sheerglass grants`), and take away again what you had
+taken away.
 
 ## Restoring a backup from before a move
 
