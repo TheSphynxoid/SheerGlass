@@ -131,6 +131,20 @@ func TestSealedRoundTrip(t *testing.T) {
 // TestSealedFormat pins the stored bytes: a value built here by hand, from
 // the format's description alone, opens. Changing the format without a new
 // version fails it.
+// A value longer than 64 MiB is refused, by its length alone and naming its
+// place: the sealed value's length can't overflow. One of 64 MiB is sealed.
+func TestSealRefusesTooLarge(t *testing.T) {
+	k := testKey(t)
+	p := testPlace()
+	big := make([]byte, MaxPlain+1)
+	if _, err := k.Seal(p, big); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), p.Table) {
+		t.Fatalf("a value of 64 MiB and a byte: %v, want a refusal that names the column", err)
+	}
+	if _, err := k.Seal(p, big[:MaxPlain]); err != nil {
+		t.Fatalf("a value of 64 MiB: %v", err)
+	}
+}
+
 func TestSealedFormat(t *testing.T) {
 	p := testPlace()
 	ad := []byte{1}

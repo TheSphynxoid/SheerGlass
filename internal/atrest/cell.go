@@ -62,6 +62,12 @@ const (
 	// minCell is the length of a sealed empty value, 39. The schema's
 	// CHECK (above) has the same number, so no version may be shorter.
 	minCell = keyIDEnd + nonceSize + tagSize
+	// MaxPlain is the longest value Seal takes, 64 MiB: far more than any
+	// value SheerGlass stores (a request body is at most a few MiB, a run's
+	// output 256 KiB, and a node's assignment, the largest, its apps'
+	// fragments together), and far below any length whose sealed value's
+	// would overflow.
+	MaxPlain = 64 << 20
 )
 
 // cellHeader starts every value this version stores. The schema's CHECK
@@ -93,6 +99,9 @@ var ErrCannotOpen = errors.New("atrest: cannot be opened: altered, moved, or enc
 // refuses the whole database (store.Open) before it meets such a value, so
 // in a database this error nearly always means damage.
 var ErrNewerVersion = errors.New("atrest: in a later format, or damaged")
+
+// ErrTooLarge is returned by Seal for a value longer than MaxPlain.
+var ErrTooLarge = errors.New("atrest: the value is too large to seal")
 
 // KeyID names a key. It isn't secret.
 type KeyID [8]byte
@@ -252,6 +261,9 @@ type Sealed struct{ b []byte }
 func (k Key) Seal(p Place, plain []byte) (Sealed, error) {
 	if k.data == nil {
 		return Sealed{}, fmt.Errorf("atrest: seal %v: no key", p)
+	}
+	if len(plain) > MaxPlain {
+		return Sealed{}, fmt.Errorf("%w: %v: %d bytes, at most %d", ErrTooLarge, p, len(plain), MaxPlain)
 	}
 	d := k.data()
 	b := make([]byte, 0, minCell+len(plain))
