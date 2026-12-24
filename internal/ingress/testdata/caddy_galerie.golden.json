@@ -48,6 +48,15 @@
             {
               "handle": [
                 {
+                  "handler": "log_append",
+                  "key": "user_agent",
+                  "value": "{http.request.header.User-Agent}"
+                }
+              ]
+            },
+            {
+              "handle": [
+                {
                   "flush_interval": -1,
                   "handler": "reverse_proxy",
                   "headers": {
@@ -112,7 +121,7 @@
       "default": {
         "encoder": {
           "fields": {
-            "request>headers>Referer": {
+            "request>headers": {
               "filter": "delete"
             },
             "request>uri": {

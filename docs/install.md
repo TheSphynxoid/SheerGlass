@@ -1045,6 +1045,15 @@ also from `sg-cloudflared`: some app servers read them as the headers with
 `-`, and neither Cloudflare nor SheerGlass sends them. In direct mode no
 Cloudflare stands in front, and all of them are deleted from every request.
 
+Caddy's access logs (its container's output) keep of a request its host,
+method, status, size and timing, the client's address as SheerGlass took it,
+and its `User-Agent` (`user_agent`). They keep no other request header:
+`Authorization`, `Cookie`, `Cf-Access-Jwt-Assertion` and an app's own key
+headers are never written. The path and query are left out too, unless the
+service sets `expose.log_paths`; that log keeps them and still no header.
+An `ingress.caddy_image` of your own must be Caddy 2.8 or later, for the
+`log_append` handler that writes the `User-Agent`.
+
 The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
 ingress node's agent can roll containers: a new cloudflared image or tunnel
 token starts a second connector beside the running one, and the old one

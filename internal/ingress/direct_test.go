@@ -143,10 +143,10 @@ func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
 	if strings.Contains(conf, "read_timeout") || strings.Contains(conf, "write_timeout") || strings.Contains(conf, "response_header_timeout") {
 		t.Error("a timeout that cuts a body")
 	}
-	// Request URIs and Referer stay out of the logs.
+	// Request URIs and headers stay out of the logs.
 	full := string(c.Files[0].Content)
-	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers>Referer"`) {
-		t.Error("logs keep URIs or Referer")
+	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers"`) {
+		t.Error("logs keep URIs or request headers")
 	}
 	if !strings.Contains(full, `"resp_headers>Location"`) {
 		t.Error("logs keep the Location header")
@@ -279,8 +279,8 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 func conf0() config.IngressConf { return conf }
 
 const (
-	goldenDirectHTTP01 = "699dbe2991096ecf037ec62cf1353fb16597c88eb5326eec2ed6f84a96f402cc"
-	goldenDirectDNS01  = "e42856aad7246b24d1ef66303f1b6717d6781714460217ac3019496978726af3"
+	goldenDirectHTTP01 = "0ddb3e3f4c31742e1bcc901b56b5b0a5a8b58c2446f477f572ea6971c75f864f"
+	goldenDirectDNS01  = "ffe2789b17e7e844205d29f48439e80b65da7adccdd59b0a9e78085da71ffce3"
 )
 
 func hashOf(b []byte) string {

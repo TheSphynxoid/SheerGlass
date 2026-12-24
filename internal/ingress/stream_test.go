@@ -92,6 +92,16 @@ func serveUpstream(addr string) {
 	os.Exit(1)
 }
 
+// userAgentMarker is every client's User-Agent, and credentialHeaders the
+// headers with credentials it sends: the access logs keep the one and none
+// of the others.
+const userAgentMarker = "sg-ua-marker"
+
+var credentialHeaders = map[string]string{
+	"Authorization": "Bearer sg-auth-marker", "Cookie": "s=sg-cookie-marker",
+	"Cf-Access-Jwt-Assertion": "sg-jwt-marker", "X-Api-Key": "sg-key-marker",
+}
+
 // forgedIP is what every client sends in the client-address headers no peer
 // may set (forgeClientIPHeaders).
 const forgedIP = "198.51.100.99"
@@ -128,6 +138,10 @@ func runClient(url, host, cfIP string) int {
 	req.Host = host
 	req.Header.Set("CF-Connecting-IP", cfIP)
 	forgeClientIPHeaders(req.Header)
+	req.Header.Set("User-Agent", userAgentMarker)
+	for k, v := range credentialHeaders {
+		req.Header.Set(k, v)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fmt.Println("error:", err)
@@ -476,6 +490,16 @@ func TestRouteChangeReloadsWithoutRestart(t *testing.T) {
 	}
 	if strings.Contains(logs, "quiet-sh4re-token") {
 		t.Errorf("URI of a route without LogPaths reached Caddy's logs:\n%s", logs)
+	}
+	// Both logs keep the User-Agent, and neither a header with a credential.
+	if !strings.Contains(logs, `"user_agent":"`+userAgentMarker+`"`) {
+		t.Errorf("the User-Agent is not in Caddy's logs:\n%s", logs)
+	}
+	for k, v := range credentialHeaders {
+		_, marker, _ := strings.Cut(v, "sg-")
+		if strings.Contains(logs, marker) {
+			t.Errorf("%s reached Caddy's logs:\n%s", k, logs)
+		}
 	}
 }
 
