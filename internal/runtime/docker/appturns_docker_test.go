@@ -4,7 +4,9 @@ package docker
 
 import (
 	"maps"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -89,5 +91,66 @@ func TestOneAppThatCannotStartHoldsOnlyItself(t *testing.T) {
 	}
 	if c := e.inspect(web.Name); c.ID != old || c.State.Status != container.StateRunning {
 		t.Errorf("erin's web is %s %s, want its old container running", c.ID, c.State.Status)
+	}
+}
+
+// On a real engine: a network that isn't there yet is made at the first
+// apply, though a container of another app that joins it (as Caddy joins an
+// app's) waits for its image, from a registry that never answers; the app
+// on it runs.
+func TestNewNetworkMadeWhileAJoinerWaitsForItsImageLive(t *testing.T) {
+	e := newEnv(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []net.Conn
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c) // accepted, never answered
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		for _, c := range held {
+			c.Close()
+		}
+		mu.Unlock()
+	})
+	appNet := e.name("app")
+	svc := func(org, app, name, image string, nets ...string) model.Container {
+		l := e.labels(resolve.LabelService, name)
+		l[resolve.LabelOrg], l[resolve.LabelApp] = org, app+e.id
+		return model.Container{Name: e.name(org + "-" + name), Image: image, Cmd: []string{"sleep", "3600"},
+			Labels: l, CPUs: 0.25, MemoryMB: 32, ConfigHash: "h1", StopGrace: time.Second, Networks: nets}
+	}
+	up := svc("erin", "shop", "up", plainImage, appNet)
+	edge := svc("box", "edge", "caddy", ln.Addr().String()+"/sg-test-"+e.id+"/edge:1", appNet)
+	rep, err := e.d.Apply(e.ctx, &model.Assignment{
+		Networks:   []model.NetworkSpec{{Name: appNet, Labels: e.labels(resolve.LabelNetwork, "app")}},
+		Containers: []model.Container{up, edge},
+	})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !runtime.Waits(rep.Held[edge.Name]) {
+		t.Errorf("held %q, want %s waiting for its image", rep.Held, edge.Name)
+	}
+	if why, ok := rep.Held[up.Name]; ok {
+		t.Errorf("%s held: %q", up.Name, why)
+	}
+	if _, err := e.d.cli.NetworkInspect(e.ctx, appNet, client.NetworkInspectOptions{}); err != nil {
+		t.Errorf("network %s: %v", appNet, err)
+	}
+	if r := e.inspect(up.Name); !r.State.Running || r.NetworkSettings.Networks[appNet] == nil {
+		t.Errorf("%s: running %v, on %s %v", up.Name, r.State.Running, appNet, r.NetworkSettings.Networks[appNet] != nil)
 	}
 }

@@ -262,3 +262,39 @@ func TestAppWaitsForItsImage(t *testing.T) {
 		t.Errorf("after the pull: %v, held %q", err, rep.Held)
 	}
 }
+
+// A network that isn't there yet is made though a container of another app
+// that joins it (as Caddy joins an app's) waits for its image: the app on
+// it is applied at once.
+func TestNewNetworkMadeWhileAJoinerWaitsForItsImage(t *testing.T) {
+	web, _ := holdApp("erin", "shop", "web", "busybox:1")
+	edge, _ := holdApp("acme", "edge", "proxy", "registry.lan/edge:2")
+	edge.Networks = append(edge.Networks, web.Networks...)
+	f := &fakeEngine{images: true, live: true, imagesExcept: map[string]bool{"registry.lan/edge:2": true}}
+	release := make(chan struct{})
+	f.pull = func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	cli := f.client(t)
+	t.Cleanup(func() { close(release) }) // before the fake engine closes
+	d := newDriver(cli, t.TempDir())
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-edge-default"}},
+		Containers: []model.Container{web, edge}}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil || !runtime.Waits(rep.Held[edge.Name]) {
+		t.Fatalf("apply: %v, held %q; want %s waiting for its image", err, rep.Held, edge.Name)
+	}
+	if _, held := rep.Held[web.Name]; held {
+		t.Errorf("%s held: %q", web.Name, rep.Held[web.Name])
+	}
+	if !slices.Contains(f.changed(), "POST /networks/create") {
+		t.Errorf("changes %v, want the network made", f.changed())
+	}
+	if id, st := f.stateOf(web.Name); id == "" || st != container.StateRunning {
+		t.Errorf("%s is %q %q, want it running", web.Name, id, st)
+	}
+}

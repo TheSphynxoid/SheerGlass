@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -255,6 +256,15 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				out = append(out, network.Summary{Network: n.Network})
 			}
 			write(out)
+		case r.Method == http.MethodPost && p == "/networks/create" && f.live:
+			// Live: the network is made, as Docker makes it.
+			var body network.CreateRequest
+			json.NewDecoder(r.Body).Decode(&body)
+			f.changes = append(f.changes, r.Method+" "+p)
+			id := fmt.Sprintf("net-made-%d", len(f.networks))
+			f.networks = append(f.networks, network.Inspect{Network: network.Network{Name: body.Name, ID: id, Labels: body.Labels}})
+			w.WriteHeader(http.StatusCreated)
+			write(map[string]any{"Id": id, "Warning": ""})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 			id := strings.TrimPrefix(p, "/networks/")
 			for _, n := range f.networks {

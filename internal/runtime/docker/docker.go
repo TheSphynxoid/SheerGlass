@@ -381,8 +381,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		exists[n.Name] = true
 	}
 	for _, p := range plans {
-		if p.refused != nil || hold.joins(cs, p.spec.Name) || keptForHeld[p.spec.Name] {
+		if p.refused != nil || (p.existing != nil && (hold.joins(cs, p.spec.Name) || keptForHeld[p.spec.Name])) {
 			// Not made, nor made again: what a held app has stays as it is.
+			// One that isn't there yet is made all the same: no held
+			// container is on it, and the others that join it need it.
 			continue
 		}
 		if p.recreate {
