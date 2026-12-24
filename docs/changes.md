@@ -23,6 +23,11 @@ release you know. The whole story of a release is in
   table: each fails with that reason (`backup.failed`), and the node's next
   backup goes on. A node whose large first backup needs longer sets
   `backup_timeout` in its `agent.yaml`.
+- A stop-first update that an agent's restart cut short, whose old container
+  can't be started again, fails its deploy with that reason, where it waited
+  before for good; a new deploy of the app goes on. An update whose new
+  container was ready is never undone later: a leftover old container is
+  removed, never started again.
 
 ## v0.20.1
 

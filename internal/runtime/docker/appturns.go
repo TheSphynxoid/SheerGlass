@@ -359,6 +359,9 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 		d.clearAside(c.Name)
 		return &containerErr{c.Name, err}
 	}
+	// Confirmed: from here on the old container is only removed, never
+	// started again (dropConfirmed), whatever stops its removal.
+	d.confirmAside(c.Name)
 	if err := d.remove(ctx, ex.ID, 0); err != nil {
 		event("the old container of %s, set aside as %s, was not removed: %v", c.Name, aside, err)
 		return nil

@@ -237,7 +237,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// recorded before anything is listed.
 	d.noteAssignment(cs)
 	// A stop-first update an agent died in is settled first (setaside.go).
-	d.recoverAside(ctx, cs, event)
+	asideFailed := d.recoverAside(ctx, cs, event)
 	// An update still under way (its new container not confirmed): its app
 	// waits as it is, and its deploy stays open.
 	pendingAside := d.asideNames()
@@ -297,7 +297,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for _, c := range cs {
 		// Under its prior name too: a rename waits for the update, so the
 		// replacement is never renamed before it is confirmed.
-		if pendingAside[c.Name] || (c.PriorName != "" && pendingAside[c.PriorName]) {
+		switch {
+		case asideFailed[c.Name] != "":
+			hold.add(c, asideFailed[c.Name])
+		case c.PriorName != "" && asideFailed[c.PriorName] != "":
+			hold.add(c, asideFailed[c.PriorName])
+		case pendingAside[c.Name] || (c.PriorName != "" && pendingAside[c.PriorName]):
 			hold.wait(c, asidePending)
 		}
 	}

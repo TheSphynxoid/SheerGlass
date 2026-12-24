@@ -461,3 +461,118 @@ func TestCrashedUpdateHasItsFullWait(t *testing.T) {
 		t.Errorf("%s is %s, want the old container", shop.Name, id)
 	}
 }
+
+// An update an agent died in, whose old container can't be started again,
+// fails its deploy with the reason rather than waiting for ever, and a new
+// deploy of the app is applied: the old container no longer holds it.
+func TestUnfinishedUpdateWhoseOldCantStartFailsAndANewDeployGoesOn(t *testing.T) {
+	for _, step := range []string{"stopped", "renamed"} {
+		t.Run(step, func(t *testing.T) {
+			root := t.TempDir()
+			shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+			shop.Labels = mapsClone(shop.Labels)
+			shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+			shop.Labels[resolve.LabelDeployment] = "d1"
+			shop.Update = model.UpdateStopFirst
+			f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+				networks: []network.Inspect{holdNet("erin", "shop", ",")}}
+			a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+			d := newDriver(f.client(t), root)
+			d.RecordFile = filepath.Join(root, "containers.json")
+			d.crashHook = func(s string) bool { return s == step }
+			d.Apply(context.Background(), a)
+
+			// The agent restarts; the old container won't start again.
+			f.mu.Lock()
+			f.refuseStart = map[string]bool{shopRunning.ID: true}
+			f.mu.Unlock()
+			d2 := newDriver(f.client(t), root)
+			d2.RecordFile = d.RecordFile
+			rep, err := d2.Apply(context.Background(), a)
+			if err != nil {
+				t.Fatalf("apply after the crash: %v", err)
+			}
+			if why := rep.Held[shop.Name]; why == "" || runtime.Waits(why) {
+				t.Fatalf("held %q: want the deploy failed with a reason, not waiting", rep.Held)
+			}
+
+			// A new deploy of the app goes through.
+			next := shop
+			next.Labels = mapsClone(shop.Labels)
+			next.ConfigHash, next.Labels[resolve.LabelConfigHash] = "h-fix", "h-fix"
+			next.Labels[resolve.LabelDeployment] = "d2"
+			a2 := &model.Assignment{Networks: a.Networks, Containers: []model.Container{next}}
+			rep, err = d2.Apply(context.Background(), a2)
+			if err != nil {
+				t.Fatalf("apply of the new deploy: %v", err)
+			}
+			if why, held := rep.Held[shop.Name]; held {
+				t.Fatalf("the new deploy is held: %q", why)
+			}
+			id, st := f.stateOf(shop.Name)
+			if id == shopRunning.ID || st != container.StateRunning {
+				t.Errorf("%s is %s %q, want the new deploy's container running", shop.Name, id, st)
+			}
+			if r := d2.asides(); len(r) != 0 {
+				t.Errorf("record left: %+v", r)
+			}
+		})
+	}
+}
+
+// A stop-first update whose new container was confirmed is never undone,
+// even when removing the old container failed then and the new one is
+// not ready at a later apply: the old container is removed, never started.
+func TestConfirmedUpdateIsNeverUndone(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Labels[resolve.LabelDeployment] = "d1"
+	shop.Update = model.UpdateStopFirst
+	shop.Health = &model.Health{Cmd: []string{"check"}, Interval: time.Second, Retries: 1}
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks:     []network.Inspect{holdNet("erin", "shop", ",")},
+		refuseDelete: map[string]bool{shopRunning.ID: true}}
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	d := newDriver(f.client(t), root)
+	d.RecordFile = filepath.Join(root, "containers.json")
+	fake := clock.NewFake(time.Now())
+	d.Clock = fake
+	if rep, err := d.Apply(context.Background(), a); err != nil || len(rep.Held) != 0 {
+		t.Fatalf("the update: %v, held %q", err, rep.Held)
+	}
+	newID, _ := f.stateOf(shop.Name)
+	if newID == shopRunning.ID {
+		t.Fatal("the update did not make a new container")
+	}
+
+	// Days later the new container is unhealthy for a moment, and the old
+	// one can be removed now.
+	fake.Advance(72 * time.Hour)
+	f.mu.Lock()
+	f.refuseDelete = nil
+	for i := range f.containers {
+		if f.containers[i].ID == newID {
+			f.containers[i].Health = &container.HealthSummary{Status: container.Unhealthy}
+		}
+	}
+	f.mu.Unlock()
+	n := len(f.changed())
+	if _, err := d.Apply(context.Background(), a); err != nil {
+		t.Fatalf("the later apply: %v", err)
+	}
+	if id, _ := f.stateOf(shop.Name); id != newID {
+		t.Errorf("%s is %s, want the confirmed new container %s kept", shop.Name, id, newID)
+	}
+	changes := f.changed()[n:]
+	if slices.Contains(changes, "POST /containers/"+shopRunning.ID+"/start") {
+		t.Errorf("the old container was started again: %v", changes)
+	}
+	if !slices.Contains(changes, "DELETE /containers/"+shopRunning.ID) {
+		t.Errorf("the old container was not removed: %v", changes)
+	}
+	if r := d.asides(); len(r) != 0 {
+		t.Errorf("record left: %+v", r)
+	}
+}

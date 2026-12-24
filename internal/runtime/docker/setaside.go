@@ -36,6 +36,15 @@ import (
 //     past asideWait): it is removed, then the old one takes the name back
 //     and starts, and the update is not tried again for that deploy.
 //
+// An update whose new container was confirmed (Confirmed: only removing
+// the old one failed, or the agent died before it) is never undone: the
+// old container is removed, never started, whatever the new one's state.
+// An old container that should start again and can't (its port is taken,
+// say) fails its app's deploy with asideNotRestarted, and is tried again at
+// each apply of that deploy; a deploy of another version drops the record
+// and goes on, the old container left stopped for the apply to replace or
+// remove.
+//
 // A container the assignment no longer names (its app or service removed)
 // is settled by removing both, never starting the old one (dropAside). An
 // update settles in its own turn (replaceStopFirst waits for the new
@@ -57,6 +66,9 @@ type asideRecord struct {
 	OldID string    `json:"old_id"`
 	Key   string    `json:"key"`
 	At    time.Time `json:"at"`
+	// Confirmed: the new container was confirmed ready; only the old one's
+	// removal is left.
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 // asideCheck is how soon the agent is woken to confirm a new container
@@ -89,6 +101,20 @@ func (d *Driver) noteAside(r *asideRecord) {
 	d.saveRecord()
 }
 
+// confirmAside marks the update of name confirmed: its old container is
+// only to be removed from now on.
+func (d *Driver) confirmAside(name string) {
+	d.own.mu.Lock()
+	defer d.own.mu.Unlock()
+	rec := d.record()
+	r, ok := rec.Aside[name]
+	if !ok {
+		return
+	}
+	r.Confirmed = true
+	d.saveRecord()
+}
+
 func (d *Driver) clearAside(name string) {
 	d.own.mu.Lock()
 	defer d.own.mu.Unlock()
@@ -109,11 +135,19 @@ const asidePending = "the new container of its update is not confirmed ready yet
 // an agent restarted mid-way: the new container did not get ready.
 const asideUndone = "the new container did not get ready after its update; the old container was started again"
 
-// asideNames is the names of the updates under way.
+// asideNotRestarted is the reason of a container whose update did not
+// finish (the agent restarted mid-way) and whose old container could not
+// be started again: its deploy fails, and a new deploy replaces it.
+const asideNotRestarted = "its update did not finish, and its old container could not be started again; a new deploy replaces it"
+
+// asideNames is the names of the updates under way whose new container is
+// not confirmed yet: a confirmed one only has its old container to remove.
 func (d *Driver) asideNames() map[string]bool {
 	out := map[string]bool{}
 	for _, r := range d.asides() {
-		out[r.Name] = true
+		if !r.Confirmed {
+			out[r.Name] = true
+		}
 	}
 	return out
 }
@@ -151,8 +185,11 @@ func (d *Driver) wakeAfter(dt time.Duration) {
 // recoverAside settles each recorded update under way, as above, cs being
 // the assignment applied: a container it no longer names is removed, its
 // old one and its new one, never started. A new container is checked as
-// the update checks it (readyRef), its HTTP check taken from cs.
-func (d *Driver) recoverAside(ctx context.Context, cs []model.Container, event func(string, ...any)) {
+// the update checks it (readyRef), its HTTP check taken from cs. It
+// returns the containers whose deploy fails because the old container of
+// their unfinished update could not be started again, with the reason.
+func (d *Driver) recoverAside(ctx context.Context, cs []model.Container, event func(string, ...any)) map[string]string {
+	failed := map[string]string{}
 	byName := map[string]model.Container{}
 	for _, c := range cs {
 		byName[c.Name] = c
@@ -176,11 +213,34 @@ func (d *Driver) recoverAside(ctx context.Context, cs []model.Container, event f
 			}
 			d.mu.Unlock()
 		}
-		if err := d.settleAside(ctx, r, c, event); err != nil {
+		err := d.settleAside(ctx, r, c, event)
+		var nr *notRestarted
+		switch {
+		case errors.As(err, &nr) && r.Key != failKey(c):
+			// The assignment asks for another version: the record no
+			// longer holds the app, and its new container replaces the
+			// old one, which stays stopped.
+			d.clearAside(r.Name)
+			event("container %s: its update did not finish and its old container, set aside as %s, could not be started again (%v); the new deploy replaces it",
+				r.Name, r.Aside, nr.err)
+		case errors.As(err, &nr):
+			failed[r.Name] = asideNotRestarted
+			if c.Name != r.Name {
+				failed[c.Name] = asideNotRestarted
+			}
+			event("container %s: its update did not finish and its old container, set aside as %s, could not be started again: %v", r.Name, r.Aside, nr.err)
+		case err != nil:
 			event("the update of container %s, whose old container is set aside as %s, could not be settled yet: %v", r.Name, r.Aside, err)
 		}
 	}
+	return failed
 }
+
+// notRestarted is settleAside's error when the old container should start
+// again and can't.
+type notRestarted struct{ err error }
+
+func (e *notRestarted) Error() string { return e.err.Error() }
 
 func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Container, event func(string, ...any)) error {
 	old, err := d.cli.ContainerInspect(ctx, r.OldID, client.ContainerInspectOptions{})
@@ -191,12 +251,15 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Contain
 	if err != nil {
 		return fmt.Errorf("inspect the old container: %w", err)
 	}
+	if r.Confirmed {
+		return d.dropConfirmed(ctx, r, event)
+	}
 	cur, err := d.cli.ContainerInspect(ctx, r.Name, client.ContainerInspectOptions{})
 	switch {
 	case cerrdefs.IsNotFound(err):
 		// Nothing has the name: the old container takes it back.
 		if err := d.restartOld(ctx, r, old.Container.Name != "/"+r.Name); err != nil {
-			return err
+			return &notRestarted{err}
 		}
 		event("container %s: its update did not finish; the old container was started again", r.Name)
 	case err != nil:
@@ -205,7 +268,7 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Contain
 		// Never renamed: started again if it was stopped.
 		if old.Container.State == nil || !old.Container.State.Running {
 			if err := d.restartOld(ctx, r, false); err != nil {
-				return err
+				return &notRestarted{err}
 			}
 			event("container %s: its update did not finish; the old container was started again", r.Name)
 		} else {
@@ -237,7 +300,7 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Contain
 			return fmt.Errorf("remove the new container: %w", err)
 		}
 		if err := d.restartOld(ctx, r, true); err != nil {
-			return err
+			return &notRestarted{err}
 		}
 		d.noteFailed(r.Name, r.Key, asideUndone, true)
 		if c.Name != r.Name && strings.HasPrefix(r.Key, wantHash(c)+"\x00") {
@@ -246,6 +309,27 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Contain
 		}
 		event("container %s: the new container did not get ready; the old container was started again", r.Name)
 	}
+	return nil
+}
+
+// dropConfirmed removes the old container of the confirmed update r, never
+// starting it, whatever its new container's state now: the new version
+// may have written data the old one doesn't know.
+func (d *Driver) dropConfirmed(ctx context.Context, r asideRecord, event func(string, ...any)) error {
+	cur, err := d.cli.ContainerInspect(ctx, r.Name, client.ContainerInspectOptions{})
+	switch {
+	case err != nil && !cerrdefs.IsNotFound(err):
+		return fmt.Errorf("inspect %s: %w", r.Name, err)
+	case err == nil && cur.Container.ID == r.OldID:
+		// Not set aside after all: the apply decides on it as on any.
+		d.clearAside(r.Name)
+		return nil
+	}
+	if err := d.remove(ctx, r.OldID, 0); err != nil {
+		return fmt.Errorf("remove the old container: %w", err)
+	}
+	d.clearAside(r.Name)
+	event("removed container %s, set aside by the update of %s", r.Aside, r.Name)
 	return nil
 }
 

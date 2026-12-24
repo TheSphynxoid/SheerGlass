@@ -1492,7 +1492,13 @@ its next apply, the first after a restart included. Until then the app
 waits as it is and its deploy stays `deploying`; the node then removes the
 old container once the replacement is ready, or, when it isn't in time,
 removes the replacement and starts the old one again, and the deploy
-fails. The two never run at once, and an app removed meanwhile has both
+fails. Should the old one not start again (its port taken meanwhile, say),
+the deploy fails with that reason, the node tries to start it at each
+apply of the same deploy, and a new deploy of the app replaces it. Once the
+replacement was ready, the update is never undone: an old container left
+over (its removal failed, or the agent stopped first) is removed at the
+next apply, never started, whatever the replacement's state by then. The
+two never run at once, and an app removed meanwhile has both
 removed, the old one never started again; a
 new service's container that can't start is removed. Its routes stay as
 they were before the apply. The node does not try that container again for
