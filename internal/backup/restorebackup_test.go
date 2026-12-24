@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -27,6 +28,16 @@ func snapshotsJSON(resource, path string) string {
 	return "[" + snap(oldSnap, "2026-12-10T03:00:00Z", "galerie") + "," +
 		snap(newSnap, "2026-12-11T03:00:00Z", "galerie") + "," +
 		snap(otherSnap, "2026-12-12T03:00:00Z", "wiki") + "]"
+}
+
+// otherBoxPath is p, a path of the box a snapshot was taken on, as restic
+// records an absolute path where the tests run: with a volume name on
+// Windows, where a path without one is not absolute.
+func otherBoxPath(p string) string {
+	if runtime.GOOS == "windows" {
+		return "C:" + p
+	}
+	return p
 }
 
 // noScratchLeft fails if a restore scratch directory is left in the data root.
@@ -191,7 +202,7 @@ func TestRestoreVolumeFromBackup(t *testing.T) {
 	h := newImportHarness(t)
 	_, dst := h.mediaSource(t)
 	// The snapshot was taken on another box, with another data root.
-	const snapPath = "/srv/old-box/volumes/default/galerie/media"
+	snapPath := otherBoxPath("/srv/old-box/volumes/default/galerie/media")
 	h.r.out = map[string]string{"snapshots": snapshotsJSON("media", snapPath)}
 	var scratch string
 	tree := restoreTree(t, snapPath)
@@ -223,7 +234,7 @@ func TestRestoreVolumeFromBackup(t *testing.T) {
 }
 
 func TestRestoreVolumeRefusals(t *testing.T) {
-	const snapPath = "/srv/old-box/volumes/default/galerie/media"
+	snapPath := otherBoxPath("/srv/old-box/volumes/default/galerie/media")
 	// A volume with files is refused before anything is downloaded.
 	h := newImportHarness(t)
 	_, dst := h.mediaSource(t)
