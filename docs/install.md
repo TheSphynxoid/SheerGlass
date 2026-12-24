@@ -3382,7 +3382,13 @@ address, and what it reaches through a gateway: the DNS resolvers in
 assignment and of each registry its images come from (Docker's registry
 mirrors included), resolved then, and, on a node granted to the default
 organisation, the host of the control plane's own backup target
-(`backup.self_target`). What it can't read or resolve, or a backup target
+(`backup.self_target`). The server tells that host as its own restic reaches
+it: an sftp host alias through the server's ssh config (`ssh -G`, as the
+server's user), an rclone remote through its rclone config; an alias is never
+taken for its host. When the server can't tell it (no ssh or rclone there, a
+`ProxyJump` or `ProxyCommand`, a remote whose config names no host, one given
+on the spot), the node is told so, with the reason in its journal, and makes
+no pin on that node. What it can't read or resolve, or a backup target
 whose host it can't tell (`rclone:`, or `swift:` and `azure:` without their
 endpoint in the agent's environment), refuses pins: a backup target or a
 registry of one organisation's refuses that organisation's pins only, and

@@ -34,6 +34,11 @@ import (
 
 // Options are the service's dependencies.
 type Options struct {
+	// ToolOutput runs a local program by name without a shell and returns
+	// what it printed (RunTool): the server's ssh and rclone, which tell
+	// the host its own backup target reaches (selfReaches). nil asks no
+	// tool: an sftp host or an rclone remote is then not told.
+	ToolOutput func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// ServerPin returns the private listener's current pin ("sha256:...",
 	// or "" when it has none); join tokens minted by the service carry it.
 	// nil: tokens carry none (the form before pinning).
@@ -115,6 +120,9 @@ type Service struct {
 	attemptsPruned atomic.Int64 // when pruneAttempts last ran (unix ns)
 	// getenv reads the server's environment (os.Getenv); tests replace it.
 	getenv func(string) string
+	// toolOutput runs a local program of the server's, without a shell
+	// (Options.ToolOutput); nil asks no tool.
+	toolOutput func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// nodeBudget is what the organisations granted a node may take of its
 	// assignment together (shareBoundary); 0 is nodeShareBudget. Tests
 	// make it small.
@@ -281,6 +289,7 @@ func NewService(opts Options) *Service {
 		s.poll = DefaultPollTimeout
 	}
 	s.getenv = os.Getenv
+	s.toolOutput = opts.ToolOutput
 	s.edgeGW.load(opts.EdgeGatewaysFile)
 	s.publicAct = opts.PublicActivity
 	s.publicWatch.Store(s.now().UnixNano())

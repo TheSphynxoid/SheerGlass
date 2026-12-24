@@ -58,23 +58,41 @@ type platform struct {
 
 // selfReaches is what the control plane reaches beyond the box under
 // snap, the default organisation's settings: the host of its own backup
-// target (backup.self_target), as a Reach with no Host when it can't be
-// told. A local repository reaches nothing.
-func (s *Service) selfReaches(snap *settings.Snapshot) []model.Reach {
+// target (backup.self_target), told as the server's restic reaches it (an
+// sftp host alias through the server's ssh config, an rclone remote through
+// its rclone config: backup.RepoHosts, with the server's tools), as a
+// Reach with no Host when it can't be told, whose What says why. An alias
+// is never taken for its host. A local repository reaches nothing.
+func (s *Service) selfReaches(ctx context.Context, snap *settings.Snapshot) []model.Reach {
 	t, ok := backup.SelfTargetConf(snap.Backup)
 	if !ok {
 		return nil
 	}
 	const what = "the control plane's backup target"
-	h, known := backup.RepoHost(t.Repo, s.getenv)
+	if err := backup.RcloneRemoteOK(t.Repo); err != nil {
+		// Its options are not looked at, and not said: they may hold a
+		// password.
+		return []model.Reach{{What: what + ", whose host can't be told: " + err.Error() + selfTargetHint}}
+	}
+	h, known, why := backup.RepoHosts{Getenv: s.getenv, Output: s.toolOutput}.Host(ctx, t.Repo)
 	switch {
 	case !known:
-		return []model.Reach{{What: what}}
+		if i := strings.Index(why, "; name the host it reaches under backup_hosts"); i >= 0 {
+			why = why[:i] // the node's agent.yaml names hosts for the node's own targets
+		}
+		if why == "" {
+			why = "its host can't be told from the repository"
+		}
+		return []model.Reach{{What: what + ", whose host can't be told: " + why + selfTargetHint}}
 	case h == "":
 		return nil
 	}
 	return []model.Reach{{Host: h, What: what}}
 }
+
+// selfTargetHint is what to do about a control plane's backup target whose
+// host can't be told: the node then makes no pin on the box.
+const selfTargetHint = "; give backup.self_target a repository whose host the server's ssh or rclone config names (or a URL with its host), or pin no range on the box's nodes"
 
 // publicEntry is the tunnel-mode public entry of snap: its hostname and the
 // public listener's address. nil unless public.mode is tunnel (direct mode

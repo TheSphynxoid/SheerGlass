@@ -353,7 +353,7 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct,
-		box: box, reaches: s.selfReaches(snap)}, nil
+		box: box, reaches: s.selfReaches(ctx, snap)}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones
