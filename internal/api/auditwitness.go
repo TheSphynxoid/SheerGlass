@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -41,9 +42,22 @@ const (
 	// witnessStale is how long a node may not ask before the page marks it.
 	witnessStale = time.Hour
 	// witnessSubject is the subject of a node's alert: one for each node and
-	// log, whatever entries it names.
+	// log, whatever entries it names, until it names other entries after
+	// witnessAgain.
 	witnessSubject = "witness"
+	// witnessAgain is how long after its last alert a node's claim of other
+	// entries of the same log is told again. Claims that come together are
+	// one alert; one that comes later is a new problem.
+	witnessAgain = 24 * time.Hour
+	// witnessToldMax bounds the entries kept as told, for each node and log:
+	// the newest.
+	witnessToldMax = 256
 )
+
+// witnessToldKey is the state that holds the entries of org's log that
+// node's alert has named, so that a restart of the server tells nobody of them
+// again, and other entries are told after witnessAgain.
+func witnessToldKey(node, org string) string { return "audit/witness/" + node + "/" + org }
 
 // errWitnessTooMany is a node that asks more often than witnessAsks allows.
 var errWitnessTooMany = errors.New("this node asks too often; ask again in ten minutes")
@@ -219,7 +233,47 @@ func (s *Service) witnessAlert(ctx context.Context, node, nodeName, org string, 
 	if says := s.wentBackSays(org, seqs); says != "" {
 		e.Body += "\n\n" + says
 	}
-	return s.raiseIfDue(ctx, sc, e, now)
+	toldKey := witnessToldKey(node, org)
+	var told []int64
+	if st, ok, err := sc.NotifyStateOf(ctx, toldKey); err != nil {
+		return err
+	} else if ok {
+		_ = json.Unmarshal(st.Data, &told) // unreadable: nothing told
+	}
+	if !slices.ContainsFunc(seqs, func(n int64) bool { return !slices.Contains(told, n) }) {
+		return s.raiseIfDue(ctx, sc, e, now)
+	}
+	// Other entries than those told: a new problem once the last alert is
+	// witnessAgain old, which closes that one. Within that time they are
+	// part of the problem told.
+	key := throttleKey(e, e.Key())
+	st, found, err := sc.NotifyStateOf(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !found || !st.Open || now.Sub(st.LastSentAt) >= witnessAgain || st.LastSentAt.After(now) {
+		if found && st.Open {
+			st.Open = false
+			if err := sc.PutNotifyState(ctx, st); err != nil {
+				return err
+			}
+		}
+		if err := s.raiseIfDue(ctx, sc, e, now); err != nil {
+			return err
+		}
+	}
+	for _, n := range seqs {
+		if !slices.Contains(told, n) {
+			told = append(told, n)
+		}
+	}
+	slices.Sort(told)
+	told = told[max(0, len(told)-witnessToldMax):]
+	data, err := json.Marshal(told)
+	if err != nil {
+		return err
+	}
+	return sc.PutNotifyState(ctx, store.NotifyState{Key: toldKey, Data: data})
 }
 
 // auditWitnesses lists how far each node holds each log, by node and
