@@ -6,7 +6,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -27,9 +26,15 @@ func localAPIClient(stateDir, addr, token string) *api.Client {
 	return c
 }
 
+// maxCertFile bounds what localPin reads of the certificate file.
+const maxCertFile = 64 << 10
+
 // localPin is the pin of state_dir/tls/server.crt, "" when there is none.
+// Root reads it for an upgrade and a rollback, from a folder the server's
+// user owns: a regular file only, bounded, never through a link at its name
+// or by waiting on a FIFO there.
 func localPin(stateDir string) string {
-	b, err := os.ReadFile(filepath.Join(stateDir, tlsDirName, "server.crt"))
+	b, err := readStateFile(filepath.Join(stateDir, tlsDirName, "server.crt"), maxCertFile)
 	if err != nil {
 		return ""
 	}

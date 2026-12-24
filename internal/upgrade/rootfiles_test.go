@@ -22,7 +22,7 @@ var rootFiles = []string{
 	"../../cmd/sheerglassd/bindkey.go", "../../cmd/sheerglassd/rotatekeys.go", "../../cmd/sheerglassd/recoverykey.go",
 	"../../cmd/sheerglassd/upgrade.go", "../../cmd/sheerglassd/decryptbackup.go", "../../cmd/sheerglassd/auditkey.go",
 	"../../cmd/sheerglassd/statefiles.go", "../../cmd/sheerglassd/clearsetting.go", "../../cmd/sheerglassd/scrub.go",
-	"../../cmd/sheerglassd/restore.go", "../../cmd/sheerglassd/copies.go",
+	"../../cmd/sheerglassd/restore.go", "../../cmd/sheerglassd/copies.go", "../../cmd/sheerglassd/tlsclient.go",
 }
 
 // stateNames are what names a path in the state folder: the database, the
