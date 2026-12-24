@@ -19,7 +19,7 @@ var bodyReaders = map[string]string{
 	"decodeBody":           "an agent's body, as readJSON reads it",
 	"readHeld":             "an agent's body, as readJSON reads it",
 	"holdGate":             "keeps an agent's body for the rules and readJSON; refuses a key it repeats (jsonin.RepeatedKey)",
-	"canonicalRequest":     "shows and hashes a held body, which holdGate checked for repeated keys",
+	"canonicalShown":       "shows and hashes a held body, which holdGate checked for repeated keys",
 	"fillRule":             "says only whether a body was sent",
 	"handleSecretFill":     "says only whether a body was sent",
 	"handleCopyAnswer":     "a volume's file, streamed, never decoded",
