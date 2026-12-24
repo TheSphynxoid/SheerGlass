@@ -75,6 +75,18 @@ func revealRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 	return Risk{Risky: true, Summary: "reveal the value of the secret " + code(name) + " of " + code(app)}, nil
 }
 
+// exportRule holds an agent's export of every secret of an app.
+func exportRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	app := req.Path["app"]
+	if app == backup.PlatformApp {
+		return Risk{}, nil
+	}
+	if err := checkApp(app); err != nil {
+		return Risk{}, err
+	}
+	return Risk{Risky: true, Summary: "reveal the value of every secret of " + code(app) + ", as a .env file"}, nil
+}
+
 func copyOutAsk(_ context.Context, _ *Service, _ Actor, req HeldRequest) (string, error) {
 	app, volume := req.Path["app"], req.Path["volume"]
 	if err := checkApp(app); err != nil {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // The Backups page sets a target's password, write-only: the answer and
@@ -48,5 +51,36 @@ func TestBackupsSetTargetPassword(t *testing.T) {
 	}
 	if res := f.post(t, "/backups/secrets", url.Values{"name": {"B2_PASSWORD"}, "value": {value}}); res.StatusCode != http.StatusForbidden {
 		t.Errorf("deployer: %d, want 403", res.StatusCode)
+	}
+}
+
+// Both pages say what the old local password is still needed for, when a new
+// one replaces one that couldn't be read.
+func TestReplacingAnUnreadableLocalPassword(t *testing.T) {
+	for _, path := range []string{"/backups/secrets", "/secrets/_platform"} {
+		for _, htmx := range []bool{false, true} {
+			f := newSecretsFixtureUI(t, nil)
+			ctx := context.Background()
+			q := store.Unscoped(f.st, "damage a value")
+			var sealed []byte
+			where := ` WHERE org_id=? AND app=? AND name=?`
+			if err := q.QueryRowContext(ctx, `SELECT value_enc FROM secrets`+where, fixtureOrg, backup.PlatformApp, backup.LocalPasswordSecret).Scan(&sealed); err != nil {
+				t.Fatal(err)
+			}
+			sealed[len(sealed)-1] ^= 1
+			if _, err := q.ExecContext(ctx, `UPDATE secrets SET value_enc=?`+where, sealed, fixtureOrg, backup.PlatformApp, backup.LocalPasswordSecret); err != nil {
+				t.Fatal(err)
+			}
+			form := url.Values{"name": {backup.LocalPasswordSecret}, "value": {"new-v4lue-0001"}}
+			var b string
+			if htmx {
+				_, b = f.hxPost(t, path, form)
+			} else {
+				b = body(t, f.post(t, path, form))
+			}
+			if !strings.Contains(b, "still need the old password") || strings.Contains(b, "new-v4lue-0001") {
+				t.Errorf("%s (htmx %v): the page does not say it, or shows the value", path, htmx)
+			}
+		}
 	}
 }

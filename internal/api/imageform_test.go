@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // sentence is an image that says something.
@@ -28,7 +28,9 @@ func TestDeployRefusesNoImage(t *testing.T) {
 	svc := f.srv.Service()
 	refused := func(what string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "is not an image reference: give one like") || strings.Contains(err.Error(), "good") {
+		// A user name and password before an @ has a refusal of its own
+		// (v0.20.0: newImagesRefusal), which quotes nothing either.
+		if err == nil || !strings.Contains(err.Error(), "is not an image reference: give one like") && !strings.Contains(err.Error(), oddAt) || strings.Contains(err.Error(), "good") {
 			t.Errorf("%s: err = %v, want a refusal that doesn't quote it", what, err)
 		}
 	}
@@ -58,7 +60,7 @@ func TestDeployRefusesNoImage(t *testing.T) {
 
 	// Stored before this was asked for: it deploys again, also with another
 	// change, and with another such image it doesn't.
-	if _, err := store.Unscoped(f.st, "test: a spec from before").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='blog'`, blogWith(sentence), org); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE specs SET raw=? WHERE org_id=? AND app='blog'`, blogWith(sentence), org); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Deploy(ctx, "blog", blogWith(sentence)+"    env:\n      A: \"1\"\n", nil); err != nil {
@@ -80,7 +82,7 @@ func TestDeployRefusesNoImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := strings.Replace(blogWith(sentence), "blog", "site", 1)
-	if _, err := store.Unscoped(f.st, "test: a spec from before").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='site'`, old, org); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE specs SET raw=? WHERE org_id=? AND app='site'`, old, org); err != nil {
 		t.Fatal(err)
 	}
 	deps, err := allApps(f.st, org).Deployments(ctx, "site")

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // ErrTicketRefused is returned by UseTicket when the hold cannot be used:
@@ -36,7 +38,7 @@ type AgentGrant struct {
 
 // OAuthCode is an authorisation code (Kind "code") or a device code (Kind
 // "device"). Hash is the sha256 of the code; UserCodeHash that of the
-// device flow's user code. State is pending, approved or denied. Used is
+// device flow's user code, keyed once stored (keyedhash.go). State is pending, approved or denied. Used is
 // set once by UseCode.
 type OAuthCode struct {
 	Hash, Kind, UserCodeHash, ClientID, OrgID, AccountID string
@@ -50,15 +52,19 @@ type OAuthCode struct {
 
 // ApprovalHold is a held risky request. State is pending, approved,
 // denied, used or expired. RequestHash covers the canonical request with
-// secret values replaced by their hashes; MaskedRequest is the JSON the
+// secret values replaced by their hashes, and is keyed once stored
+// (keyedhash.go); MaskedRequest is the JSON the
 // person is shown. No secret value is stored.
 type ApprovalHold struct {
 	ID, OrgID, GrantID, AccountID, Method, Pattern, Summary string
 	RequestHash, State                                      string
 	AppID                                                   string // the app it acts on; "" for none
 	MaskedRequest                                           json.RawMessage
-	TargetGen                                               int64
-	CreatedAt, ExpiresAt, DecidedAt, TicketUntil            time.Time
+	// Damaged: the summary or the request can't be opened, so nobody can see
+	// what would be approved.
+	Damaged                                      bool
+	TargetGen                                    int64
+	CreatedAt, ExpiresAt, DecidedAt, TicketUntil time.Time
 }
 
 func joinScopes(s []string) string { return strings.Join(s, ",") }
@@ -369,9 +375,13 @@ func (s *Store) RevokeAccountGrants(ctx context.Context, account string) (int, e
 
 // PutCode stores an authorisation or device code (already hashed).
 func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps)
+	userCode, err := s.keyed(ctx, hashUserCode, c.UserCodeHash)
+	if err != nil {
+		return fmt.Errorf("store: put code: %w", err)
+	}
+	_, err = s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		c.Hash, c.Kind, c.UserCodeHash, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
+		c.Hash, c.Kind, userCode, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
 		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll), joinApps(c.Apps))
 	if isUnique(err) { // a taken code or user code: the caller draws again
 		return fmt.Errorf("%w: code", ErrExists)
@@ -416,7 +426,11 @@ func (s *Store) CodeByUserCode(ctx context.Context, h string) (OAuthCode, error)
 	if h == "" {
 		return OAuthCode{}, ErrNotFound
 	}
-	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE user_code_hash=?`, h))
+	hs, err := s.keyedAll(ctx, hashUserCode, h)
+	if err != nil {
+		return OAuthCode{}, err
+	}
+	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE user_code_hash IN (SELECT value FROM json_each(?))`, hs))
 	if errors.Is(err, sql.ErrNoRows) {
 		return OAuthCode{}, ErrNotFound
 	}
@@ -455,6 +469,20 @@ func (s *Store) SetCodeState(ctx context.Context, h, state, grantID string) erro
 	return nil
 }
 
+// GrantCode records on an approved code the grant made from it. A code no
+// longer approved (denied meanwhile), already holding a grant, or unknown
+// is ErrNotFound: it makes no grant.
+func (s *Store) GrantCode(ctx context.Context, h, grantID string) error {
+	n, err := s.execCount(ctx, `UPDATE oauth_codes SET grant_id=? WHERE hash=? AND state='approved' AND grant_id=''`, grantID, h)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ApproveCode approves a pending code for a person: the organisation, the
 // account, the scopes they allowed, the apps (ids; nil: every app, when
 // none were asked for) and the grant's lifetime in seconds. A code that is
@@ -469,6 +497,13 @@ func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes,
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DenyApprovedCodes denies an account's codes that a person approved and
+// no agent redeemed yet (no grant made from them), in every organisation,
+// and returns how many there were: they would otherwise become grants.
+func (s *Store) DenyApprovedCodes(ctx context.Context, account string) (int, error) {
+	return s.execCount(ctx, `UPDATE oauth_codes SET state='denied' WHERE account_id=? AND account_id<>'' AND state='approved' AND grant_id=''`, account)
 }
 
 // CountPendingDeviceCodes counts the device codes waiting for a person at
@@ -566,12 +601,27 @@ func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
 	if len(masked) == 0 {
 		masked = json.RawMessage(`{}`)
 	}
-	_, err := sc.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
-		VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
-		sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
-		sql.Named("pattern", h.Pattern), sql.Named("summary", h.Summary), sql.Named("hash", h.RequestHash), sql.Named("masked", string(masked)),
-		sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
-		sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		summary, err := tx.st.sealText(ctx, "approval_holds", "summary_enc", tx.Org(), h.Summary, h.ID)
+		if err != nil {
+			return err
+		}
+		request, err := tx.st.sealText(ctx, "approval_holds", "masked_request_enc", tx.Org(), string(masked), h.ID)
+		if err != nil {
+			return err
+		}
+		hash, err := tx.st.keyed(ctx, hashRequest, h.RequestHash, h.ID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary_enc,request_hash,masked_request_enc,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
+			VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
+			sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
+			sql.Named("pattern", h.Pattern), sql.Named("summary", summary), sql.Named("hash", hash), sql.Named("masked", request),
+			sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
+			sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("store: put hold: %w", err)
 	}
@@ -604,24 +654,36 @@ func (sc *Scoped) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (b
 	return stored, nil
 }
 
-const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
+const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary_enc,request_hash,masked_request_enc,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
 
-func scanHold(r rowScanner) (ApprovalHold, error) {
+func (s *Store) scanHold(ctx context.Context, r rowScanner) (ApprovalHold, error) {
 	var h ApprovalHold
-	var masked string
+	var summary, request atrest.Sealed
 	var created, exp, decided, ticket int64
-	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &h.Summary, &h.RequestHash, &masked,
+	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &summary, &h.RequestHash, &request,
 		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket, &h.AppID); err != nil {
 		return ApprovalHold{}, err
 	}
-	h.MaskedRequest = json.RawMessage(masked)
+	var err error
+	var said, asked bool
+	if h.Summary, said, err = s.openRecord(ctx, "approval_holds", "summary_enc", h.OrgID, summary, h.ID); err != nil {
+		return ApprovalHold{}, err
+	}
+	masked, asked, err := s.openRecord(ctx, "approval_holds", "masked_request_enc", h.OrgID, request, h.ID)
+	if err != nil {
+		return ApprovalHold{}, err
+	}
+	if h.MaskedRequest = json.RawMessage(masked); !asked {
+		h.MaskedRequest = json.RawMessage(`{}`)
+	}
+	h.Damaged = !said || !asked
 	h.CreatedAt, h.ExpiresAt, h.DecidedAt, h.TicketUntil = fromTS(created), fromTS(exp), fromTS(decided), fromTS(ticket)
 	return h, nil
 }
 
 // Hold returns a hold by id; ErrNotFound if there is none.
 func (s *Store) Hold(ctx context.Context, id string) (ApprovalHold, error) {
-	h, err := scanHold(s.q.QueryRowContext(ctx, `SELECT `+holdCols+` FROM approval_holds WHERE id=?`, id))
+	h, err := s.scanHold(ctx, s.q.QueryRowContext(ctx, `SELECT `+holdCols+` FROM approval_holds WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ApprovalHold{}, ErrNotFound
 	}
@@ -645,7 +707,7 @@ func (sc *Scoped) Holds(ctx context.Context, account string, states ...string) (
 	defer rows.Close()
 	var out []ApprovalHold
 	for rows.Next() {
-		h, err := scanHold(rows)
+		h, err := sc.st.scanHold(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -696,9 +758,20 @@ func (sc *Scoped) updatePendingHold(ctx context.Context, q string, args ...any) 
 // time. It sets the hold used (once) and returns it; otherwise
 // ErrTicketRefused and nothing changes.
 func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.Time) (ApprovalHold, error) {
-	h, err := scanHold(s.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
-		WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
-		id, requestHash, now.UnixNano()))
+	var h ApprovalHold
+	if requestHash == "" {
+		return h, ErrTicketRefused
+	}
+	requestHash, err := s.keyedAll(ctx, hashRequest, requestHash, id)
+	if err != nil {
+		return h, err
+	}
+	err = s.Tx(ctx, func(tx *Store) (err error) {
+		h, err = tx.scanHold(ctx, tx.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
+			WHERE id=? AND state='approved' AND request_hash IN (SELECT value FROM json_each(?)) AND ticket_until>? RETURNING `+holdCols,
+			id, requestHash, now.UnixNano()))
+		return err
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ApprovalHold{}, ErrTicketRefused
 	}
@@ -774,17 +847,25 @@ func (sc *Scoped) ExpireAppHolds(ctx context.Context, appID string, at time.Time
 // RecordCommand remembers that an account has run a command (by the hash
 // of its argv) in an app. Recording twice is fine.
 func (sc *Scoped) RecordCommand(ctx context.Context, account, app, argvHash string) error {
-	_, err := sc.Q().ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(@sg_org,@account,@app,@hash)`,
+	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash, sc.scope.org, account)
+	if err != nil {
+		return err
+	}
+	_, err = sc.Q().ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(@sg_org,@account,@app,@hash)`,
 		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash))
 	return err
 }
 
 // KnownCommand reports whether RecordCommand has seen the command.
 func (sc *Scoped) KnownCommand(ctx context.Context, account, app, argvHash string) (bool, error) {
+	argvHash, err := sc.st.keyedAll(ctx, hashCommand, argvHash, sc.scope.org, account)
+	if err != nil {
+		return false, err
+	}
 	var n int
-	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands
+	err = sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
-		AND account_id=@account AND app=@app AND argv_hash=@hash`,
+		AND account_id=@account AND app=@app AND argv_hash IN (SELECT value FROM json_each(@hash))`,
 		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash)).Scan(&n)
 	return n > 0, err
 }
@@ -810,10 +891,10 @@ func (s *Store) SessionReauth(ctx context.Context, sessionHash string) (time.Tim
 }
 
 // SetReauth records when the session whose stored (hashed) id is
-// sessionHash last proved its person's authenticator; ErrNotFound if there
-// is no such session.
+// sessionHash last proved its person's authenticator, which proves its person
+// too (proved_at); ErrNotFound if there is no such session.
 func (s *Store) SetReauth(ctx context.Context, sessionHash string, at time.Time) error {
-	n, err := s.execCount(ctx, `UPDATE sessions SET reauth_at=? WHERE id_hash=?`, ts(at), sessionHash)
+	n, err := s.execCount(ctx, `UPDATE sessions SET reauth_at=?, proved_at=? WHERE id_hash=?`, ts(at), ts(at), sessionHash)
 	if err != nil {
 		return err
 	}

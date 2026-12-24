@@ -114,7 +114,10 @@ func TestMigrationsAreNotEdited(t *testing.T) {
 // does, one migration at a time, checking it after each step, so every
 // migration applies over the schema before it and not only over an empty one.
 func TestMigrationsApplyOverTheirPredecessor(t *testing.T) {
-	names := migrationNames(t)
+	migs, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	db, err := openDB(filepath.Join(t.TempDir(), "step.db"))
 	if err != nil {
@@ -126,13 +129,10 @@ func TestMigrationsApplyOverTheirPredecessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Store{db: db, q: db}
-	for i, name := range names {
-		body, err := migrationFS.ReadFile("migrations/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = s.Tx(ctx, func(tx *Store) error {
-			if _, err := tx.q.ExecContext(ctx, string(body)); err != nil {
+	for i, m := range migs {
+		name := m.name
+		err := s.Tx(ctx, func(tx *Store) error {
+			if err := m.body.run(ctx, tx, testOptions); err != nil {
 				return err
 			}
 			_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,

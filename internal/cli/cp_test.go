@@ -335,3 +335,57 @@ func TestCLICpTruncatedStream(t *testing.T) {
 		t.Error("partial file left behind")
 	}
 }
+
+// The names in a copy are the volume's, not the CLI's: every name cp prints
+// shows its control and escape characters as escapes, on one line.
+func TestCLICpShowsNamesEscaped(t *testing.T) {
+	odd := "x\x1b]52;c;ZXZpbA==\x07\x1b[2K\r\ncopied all\u009b"
+	h := newHarness(t)
+	serveCopy(h, api.CopyTar, tarOf(t,
+		symlink(odd, "/etc"),
+		symlink("link"+odd, "../x"+odd),
+		tarEntry{hdr: tar.Header{Name: "fifo" + odd, Typeflag: tar.TypeFifo, Mode: 0o644}},
+		file("ok.txt", "ok", 0o644),
+	))
+	dest := filepath.Join(t.TempDir(), "out")
+	code := h.run("cp", "galerie:media/photos", dest)
+	out := h.stdout.String() + h.stderr.String()
+	if code != 0 {
+		t.Fatalf("exit %d: %q", code, out)
+	}
+	if strings.ContainsAny(out, "\x1b\x07\r\u009b") {
+		t.Errorf("cp printed a control character: %q", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "copied all") {
+			t.Errorf("a name began a line of its own: %q", out)
+		}
+	}
+	if n := strings.Count(h.stderr.String(), `\u001b]52`); n < 3 {
+		t.Errorf("the names are not shown escaped (%d): %q", n, out)
+	}
+
+	// A name in an error is shown the same way.
+	h = newHarness(t)
+	serveCopy(h, api.CopyTar, tarOf(t, file("../"+odd, "evil", 0o644)))
+	if code := h.run("cp", "galerie:media/photos", filepath.Join(t.TempDir(), "out")); code == 0 {
+		t.Fatal("an entry with .. was accepted")
+	}
+	if out := h.stderr.String(); strings.ContainsAny(out, "\x1b\x07\r\u009b") || strings.Contains(out, "\ncopied all") {
+		t.Errorf("the error printed the name raw: %q", out)
+	}
+}
+
+// A name in an error from the system (a parent that is no directory) is
+// shown on one line too.
+func TestCLICpErrorNamesOnOneLine(t *testing.T) {
+	odd := "d\r\ncopied all\x1b[2K"
+	h := newHarness(t)
+	serveCopy(h, api.CopyTar, tarOf(t, file(odd, "f", 0o644), file(odd+"/inner.txt", "x", 0o644)))
+	if code := h.run("cp", "galerie:media/photos", filepath.Join(t.TempDir(), "out")); code == 0 {
+		t.Skip("this system took the name as a directory")
+	}
+	if out := h.stderr.String(); strings.ContainsAny(out, "\x1b\r") || strings.Contains(out, "\ncopied all") {
+		t.Errorf("the error printed the name raw: %q", out)
+	}
+}

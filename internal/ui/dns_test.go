@@ -51,7 +51,7 @@ func deployGalerie(t *testing.T, f *secretsFixture) {
 	if !strings.Contains(string(spec), "galerie.example.net") {
 		t.Fatal("the galerie spec has another domain")
 	}
-	if _, err := allApps(f.st, fixtureOrg).PutSpec(context.Background(), "galerie", spec, "sha256:x"); err != nil {
+	if _, err := allApps(f.st, fixtureOrg).PutSpec(context.Background(), "galerie", spec); err != nil {
 		t.Fatal(err)
 	}
 }

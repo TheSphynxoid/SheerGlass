@@ -67,11 +67,15 @@ type PlatformNode struct {
 	// release than the server's.
 	Agent  string `json:"agent,omitempty"`
 	Behind bool   `json:"behind"`
+	// PlainHTTP says the node polls over plain HTTP from another machine,
+	// without a pinned key (AttentionInsecure says what to do).
+	PlainHTTP bool `json:"plain_http"`
 	// Unreadable names the node's records that are there but can't be read
 	// ("report", "assignment", "cleanup"): why their figures are unknown.
 	Unreadable []string `json:"unreadable,omitempty"`
 
 	bestEffort bool             // the node may sleep (bestEffort)
+	blocked    bool             // its fresh report has an apply error
 	cleanup    *PlatformCleanup // its last image cleanup (lastCleanup)
 }
 
@@ -164,11 +168,14 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 		if o == org {
 			continue
 		}
-		rows, err := nodeFragments(ctx, s.systemScope(o).In(tx), nodeID)
+		rows, err := carriedNodeFragments(ctx, tx, s.systemScope(o).In(tx), nodeID)
 		if err != nil {
 			return "", "", "", err
 		}
 		for _, r := range rows {
+			if r.damaged != nil {
+				return "", "", "", fmt.Errorf("fragment on %s: %w", nodeID, r.damaged)
+			}
 			var f model.Assignment
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 				return "", "", "", fmt.Errorf("fragment on %s: %w", nodeID, err)
@@ -192,7 +199,10 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 	}
 	own := s.systemScope(org).In(tx)
 	// What org's apps run now, on any node, by app.
-	rows, err := fragments(ctx, own)
+	rows, err := fragmentRows(ctx, own)
+	if err == nil {
+		rows, err = undamaged(carryRows(ctx, tx, own, rows))
+	}
 	if err != nil {
 		return "", "", "", err
 	}
@@ -226,7 +236,7 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 	}
 	slices.SortFunc(apps, func(a, b store.App) int { return strings.Compare(a.Name, b.Name) })
 	for _, a := range apps {
-		rec, _, err := recordedNames(ctx, own, a.Name)
+		rec, _, err := recordedNames(ctx, tx, own, a.Name)
 		if err != nil {
 			return "", "", "", err
 		}
@@ -257,41 +267,51 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 // exists is left as it is. Audited as node.grant in the platform log
 // (node and organisation) and in the organisation's log (the node only);
 // the node is recomposed.
-func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) error {
+func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) (NodeGrantResult, error) {
 	ctx = a.with(ctx)
 	if err := refuseAgent(a, "GrantNode"); err != nil {
-		return err
+		return NodeGrantResult{}, err
 	}
 	if err := needOperator(a); err != nil {
-		return err
+		return NodeGrantResult{}, err
+	}
+	// The node then receives the organisation's sealed assignment
+	// (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return NodeGrantResult{}, err
 	}
 	nodeID, err := s.st.NodeIDByName(ctx, node)
 	if errors.Is(err, store.ErrNotFound) {
-		return serviceErr(KindNotFound, "no node %q", typedName(node))
+		return NodeGrantResult{}, serviceErr(KindNotFound, "no node %q", typedName(node))
 	}
 	if err != nil {
-		return fmt.Errorf("api: grant node: %w", err)
+		return NodeGrantResult{}, fmt.Errorf("api: grant node: %w", err)
 	}
 	granted := false
+	var out NodeGrantResult
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		o, err := orgBySlugIn(ctx, tx, org)
 		if err != nil {
 			return err
 		}
-		granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil)
+		if granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil, false); err != nil {
+			return err
+		}
+		holds, err := tx.NodeKeyHolds(ctx, nodeID)
+		out.KeyApproval = holds[o.ID]
 		return err
 	})
 	if err != nil {
 		var se *ServiceError
 		if errors.As(err, &se) {
-			return err
+			return NodeGrantResult{}, err
 		}
-		return fmt.Errorf("api: grant node: %w", err)
+		return NodeGrantResult{}, fmt.Errorf("api: grant node: %w", err)
 	}
 	if granted {
 		s.recomposeGranted(ctx, nodeID, "grant")
 	}
-	return nil
+	return out, nil
 }
 
 // RevokeNodeGrant ends organisation org's (a slug) use of node (a name).
@@ -453,12 +473,21 @@ func (s *Server) handlePlatformNodes(w http.ResponseWriter, r *http.Request, p p
 	writeJSON(w, http.StatusOK, out)
 }
 
+// NodeGrantResult answers PUT /v1/platform/nodes/{node}/grants/{org}.
+type NodeGrantResult struct {
+	// KeyApproval is the key id (or "none") that an owner of the
+	// organisation must approve before the node takes any of its apps
+	// (`sheerglass nodes approve-key`); empty when nothing awaits it.
+	KeyApproval string `json:"key_approval,omitempty"`
+}
+
 func (s *Server) handleGrantNode(w http.ResponseWriter, r *http.Request, p principal) {
-	if err := s.GrantNode(r.Context(), p.as(r.Context()), r.PathValue("node"), r.PathValue("org")); err != nil {
+	out, err := s.GrantNode(r.Context(), p.as(r.Context()), r.PathValue("node"), r.PathValue("org"))
+	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleRevokeNodeGrant(w http.ResponseWriter, r *http.Request, p principal) {
@@ -475,7 +504,12 @@ func (s *Server) handleRevokeNodeGrant(w http.ResponseWriter, r *http.Request, p
 // the node uses. It audits node.grant (with extra) and reports whether it
 // granted. GrantNode and a move both grant through it, so a check added
 // here holds for both.
-func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nodeID, node string, o store.Org, now time.Time, extra map[string]any) (bool, error) {
+//
+// The grant is held for o's approval of the node's key (grantHold) unless
+// o's own join token registered that key, or consented is set: a move,
+// which an owner of o makes (MoveApp needs one, and is never an agent's),
+// and whose app runs on the node already.
+func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nodeID, node string, o store.Org, now time.Time, extra map[string]any, consented bool) (bool, error) {
 	gs, err := tx.NodeGrants(ctx, nodeID)
 	if err != nil {
 		return false, err
@@ -505,5 +539,48 @@ func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nod
 	if err := tx.GrantNode(ctx, nodeID, o.ID, a.Name, now); err != nil {
 		return false, err
 	}
+	hold, err := s.grantHold(ctx, tx, nodeID, node, o, consented)
+	if err != nil {
+		return false, err
+	}
+	if hold != "" {
+		extra = withData(map[string]any{"key_approval": "awaited", "key_id": hold}, extra)
+		// The organisation the grant was made in reads it too, naming no
+		// other organisation.
+		if a.Org != "" && a.Org != o.ID {
+			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "node.grant", Target: nodeID,
+				Data: map[string]any{"node": node, "to": "another organisation", "key_approval": "awaited", "key_id": hold}}); err != nil {
+				return false, err
+			}
+		}
+	}
 	return true, s.auditGrant(ctx, tx, a, "node.grant", node, o, extra)
+}
+
+// grantHold holds o's new grant of node (nodeID) for o's approval of the
+// node's key, in tx, and returns the key id awaited (store.NoKeyHold for a
+// node with no key), "" when none is: o's own join token registered the
+// node's key, or the grant is consented (a move). An organisation's secrets
+// are sealed to a node's key, or sent to a node with none, only with its
+// consent (nodekeyhold.go): an operator's grant alone is not that. Until an
+// owner of o approves (ApproveNodeKey), none of o's apps is placed on the
+// node, and nothing of o's is sealed or sent to it; the node goes on for
+// the other organisations. o's owners are told (node.key_changed, critical).
+func (s *Service) grantHold(ctx context.Context, tx *store.Store, nodeID, node string, o store.Org, consented bool) (string, error) {
+	keyOrg, err := tx.NodeKeyOrg(ctx, nodeID)
+	if err != nil {
+		return "", err
+	}
+	if keyOrg == o.ID {
+		return "", tx.ClearNodeKeyHold(ctx, nodeID, o.ID)
+	}
+	if consented {
+		return "", nil // as GrantNode left it: a hold of a re-registration stays
+	}
+	hold, err := tx.HoldNodeGrant(ctx, nodeID, o.ID)
+	if err != nil {
+		return "", err
+	}
+	s.raise(ctx, tx, grantHeldEvent(o.ID, nodeID, node, hold))
+	return hold, nil
 }

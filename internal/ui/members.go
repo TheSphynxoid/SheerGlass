@@ -80,7 +80,7 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	p := pages.MembersProps{
 		Layout: u.shell(r, q, "Members", "members"), CSRF: q.csrf(),
 		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
-		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n, Apps: appNames(apps),
+		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n, Apps: appNames(apps), Proved: u.proved(q),
 	}
 	// One row per binding; the page groups them by person.
 	for _, m := range ms {
@@ -168,6 +168,9 @@ func (u *UI) setMemberAccess(w http.ResponseWriter, r *http.Request, q *request)
 	apps, err := scopeForm(r)
 	var ch api.MemberChange
 	if err == nil {
+		err = u.proveTyped(r, q)
+	}
+	if err == nil {
 		ch, err = u.svc.SetMemberAccess(r.Context(), u.actor(q), account, api.AccessRequest{Role: role, Apps: apps})
 	}
 	if err != nil {
@@ -244,6 +247,9 @@ func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 	apps, err := scopeForm(r)
 	var code string
 	if err == nil {
+		err = u.proveTyped(r, q)
+	}
+	if err == nil {
 		code, err = u.svc.CreateInvite(r.Context(), u.actor(q), api.InviteRequest{Role: role, Apps: apps})
 	}
 	if err != nil {
@@ -306,6 +312,10 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 	var err error
 	var next *api.OrgView
+	// The next organisation's session is made only if nothing ended every
+	// session of the account meanwhile (a password change, an authenticator
+	// replaced or reset, "sign out everywhere").
+	stamp, serr := u.sessions.Stamp(r.Context(), q.cookie)
 	if formValue(r, "confirm") != "yes" {
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to leave. Nothing was changed."}
 	} else {
@@ -323,8 +333,11 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
 		return
 	}
-	if next != nil {
-		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name)
+	if u.afterOrgLeft != nil {
+		u.afterOrgLeft()
+	}
+	if next != nil && serr == nil {
+		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name, session.Unended(q.sess.AccountID, stamp))
 		if cerr == nil {
 			setCookie(w, r, cookie, int(session.MaxAge.Seconds()))
 			redirect(w, r, "/")
@@ -375,6 +388,44 @@ func (u *UI) rotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {
 		seed.QR = svg
 	}
 	u.accountPageWith(w, r, q, http.StatusOK, nil, seed)
+}
+
+// changePassword changes the account's password: the current one, a
+// current code and the new one twice, which must agree before anything is
+// checked. A refusal is the service's one answer; a change answers with the
+// Account page, saying what ended and what stays.
+func (u *UI) changePassword(w http.ResponseWriter, r *http.Request, q *request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	next := r.PostFormValue("new_password")
+	var res api.PasswordChanged
+	var err error
+	if next != r.PostFormValue("new_password_again") {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "The two new passwords differ. Nothing was changed."}
+	} else {
+		res, err = u.svc.ChangePassword(r.Context(), q.actor, api.ChangePasswordBody{Password: r.PostFormValue("password"),
+			TOTP: formValue(r, "code"), NewPassword: next, KeepGrants: formValue(r, "keep_grants") == "yes"})
+	}
+	if err != nil {
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	n := pages.Notice{Section: secAccount, Word: "Done",
+		Message: fmt.Sprintf("Your password was changed. Ended %s and %s of yours; this session stays. %s%s",
+			plural(res.SessionsEnded, "other session"), plural(res.SignInTokensEnded, "sign-in token"), grantsEndedText(res.GrantsEnded), res.Note)}
+	u.accountPageWith(w, r, q, http.StatusOK, &n, nil)
+}
+
+// grantsEndedText names the agents whose access a password change ended
+// ("" for none), as a sentence followed by a space.
+func grantsEndedText(gs []api.EndedGrant) string {
+	if len(gs) == 0 {
+		return ""
+	}
+	names := make([]string, len(gs))
+	for i, g := range gs {
+		names[i] = g.Agent + " in " + g.Org
+	}
+	return "Ended the access of " + strings.Join(names, ", ") + ". "
 }
 
 // confirmRotateTOTP finishes the replacement with a code from the new

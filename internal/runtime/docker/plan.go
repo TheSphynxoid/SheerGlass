@@ -101,7 +101,7 @@ func nameConflicts(a *model.Assignment, cs []container.Summary, ns []network.Sum
 		case renamed:
 		case !isManaged(ex.Labels, selector):
 			msgs = append(msgs, fmt.Sprintf("container %s exists and is not managed by SheerGlass", c.Name))
-		case isRun(ex.Labels):
+		case isRunContainer(ex):
 			msgs = append(msgs, fmt.Sprintf("container %s exists and is a run container", c.Name))
 		}
 	}
@@ -127,11 +127,11 @@ func renameSource(c model.Container, byName map[string]container.Summary, select
 	if c.PriorName == "" || c.PriorName == c.Name {
 		return container.Summary{}, false
 	}
-	if ex, ok := byName[c.Name]; ok && isManaged(ex.Labels, selector) && !isRun(ex.Labels) {
+	if ex, ok := byName[c.Name]; ok && isManaged(ex.Labels, selector) && !isRunContainer(ex) {
 		return container.Summary{}, false
 	}
 	s, ok := byName[c.PriorName]
-	if !ok || !isManaged(s.Labels, selector) || isRun(s.Labels) {
+	if !ok || !isManaged(s.Labels, selector) || isRunContainer(s) {
 		return container.Summary{}, false
 	}
 	return s, true
@@ -164,7 +164,7 @@ func renameBlocked(c model.Container, s container.Summary, byName map[string]con
 		return "it is not the same service's container"
 	}
 	if ex, ok := byName[c.Name]; ok {
-		if isRun(ex.Labels) && isManaged(ex.Labels, selector) {
+		if isRunContainer(ex) && isManaged(ex.Labels, selector) {
 			return "a run container holds that name"
 		}
 		return "a container SheerGlass does not manage holds that name"
@@ -302,7 +302,7 @@ func stale(cs []container.Summary, want []model.Container, selector map[string]s
 	}
 	var out []container.Summary
 	for _, c := range cs {
-		if isManaged(c.Labels, selector) && !isRun(c.Labels) && !wanted[containerName(c)] && !skip[c.ID] {
+		if isManaged(c.Labels, selector) && !isRunContainer(c) && !wanted[containerName(c)] && !skip[c.ID] {
 			out = append(out, c)
 		}
 	}
@@ -384,7 +384,7 @@ func leftovers(all []container.Summary, want []model.Container, selector map[str
 		}
 		name := containerName(s)
 		present[name] = true
-		if isRun(s.Labels) {
+		if isRunContainer(s) {
 			continue
 		}
 		if x := s.Labels[resolve.LabelNextOf]; x != "" && name != x && strings.HasPrefix(name, x+"-next-") {
@@ -706,7 +706,7 @@ func unmanagedUsers(netName string, users []container.Summary, selector map[stri
 func runUsers(netName string, users []container.Summary) error {
 	var ids []string
 	for _, u := range users {
-		if isRun(u.Labels) {
+		if isRunContainer(u) {
 			ids = append(ids, u.Labels[resolve.LabelRun])
 		}
 	}

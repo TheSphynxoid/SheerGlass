@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -124,9 +125,8 @@ func fillBox(t *testing.T, f *uiFixture, nodes []boxNode) {
 			}
 			containers = append(containers, c)
 			rep.Containers = append(rep.Containers, api.ContainerState{Name: name, State: "running"})
-			_, err := db.ExecContext(ctx, `INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,?,?,'{}','d1',1)`,
-				ids[n.orgs[0]], fmt.Sprintf("canary-host-%d", i), reg.NodeID)
-			must(err)
+			must(storetest.Exec(ctx, f.st, `INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,?,?,'{}','d1',1)`,
+				ids[n.orgs[0]], fmt.Sprintf("canary-host-%d", i), reg.NodeID))
 		}
 		for i := range n.failed {
 			rep.Containers = append(rep.Containers, api.ContainerState{Name: fmt.Sprintf("canary-container-x%d", i), State: "exited", Error: "canary-value"})
@@ -603,4 +603,41 @@ func TestPlatformPageQuiet(t *testing.T) {
 	// A report that can't be read isn't one that never came.
 	o.Nodes[0] = api.PlatformNode{Name: "n1", Online: true, Unreadable: []string{api.UnreadableReport}}
 	wantWords(t, "an unreadable report", nodeCell(t, partsOf(t, o, boxLinks{}, now), "n1", "Data disk"), "Unknown", "Its report can't be read")
+}
+
+// Each thing left to do for the encryption is an item of its own, linked to
+// the encryption page, its backticks taken out.
+func TestEncryptionAttentionItems(t *testing.T) {
+	o := api.PlatformOverview{Attention: []api.PlatformAttention{
+		{Kind: api.AttentionEncryption, Severity: "warning", Message: "plain text is left: run `sudo sheerglassd scrub`"},
+		{Kind: api.AttentionEncryption, Severity: "warning", Message: "a rotation isn't finished"},
+	}}
+	items := attentionItems(o, boxLinks{}, time.Now())
+	if len(items) != 2 || items[0].ID == items[1].ID {
+		t.Fatalf("items = %+v", items)
+	}
+	for _, it := range items {
+		if it.Href != "/platform/encryption" || strings.Contains(it.Title, "`") {
+			t.Errorf("item = %+v", it)
+		}
+	}
+}
+
+// A node found polling over plain HTTP is an item of the Platform page,
+// with the fix, and a warning of its organisations' overview.
+func TestPlatformPageNodeOverPlainHTTP(t *testing.T) {
+	f := newBox(t, fiveNodes())
+	ctx := context.Background()
+	id, err := f.st.NodeIDByName(ctx, "west-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.SetNodePlainHTTP(ctx, id, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	page := okPage(t, f, "/platform")
+	wantWords(t, "the Platform page", page, "west-1 polls over plain HTTP, without a pinned key", "sheerglass join-token --replace west-1")
+	if strings.Contains(page, "`") {
+		t.Error("the Platform page shows a backtick")
+	}
 }

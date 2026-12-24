@@ -9,15 +9,17 @@ import (
 	"net/mail"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/robfig/cron/v3"
-
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/robfig/cron/v3"
 )
 
 // The per-key rules, the only copy: internal/config no longer validates
@@ -71,20 +73,48 @@ func decodeAs[T any](v any, desc string) (T, error) {
 	if isNull(b) {
 		return zero, errors.New("needs a value (null resets a setting to its default)")
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	// One reading of the value, the one the store keeps too: a key given
+	// twice, or a field's name in another case, is refused (jsonin).
 	var t T
-	if err := dec.Decode(&t); err != nil {
+	if err := jsonin.Decode(b, &t); err != nil {
 		var ute *json.UnmarshalTypeError
-		if errors.As(err, &ute) || errors.Is(err, io.EOF) {
+		var refused *jsonin.Error
+		switch {
+		case errors.As(err, &refused):
+			return zero, fmt.Errorf("must be %s (%s)", desc, refused.Error())
+		case errors.As(err, &ute) || errors.Is(err, io.EOF):
 			return zero, fmt.Errorf("must be %s", desc)
 		}
 		return zero, fmt.Errorf("must be %s (%s)", desc, strings.TrimPrefix(err.Error(), "json: "))
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return zero, fmt.Errorf("must be %s (extra data after the value)", desc)
-	}
 	return t, nil
+}
+
+// storedAs is a stored value b of a T as every reader reads it. A value a
+// save takes (jsonin) is b itself. One that a save refuses, a key in
+// another case than its field's or given twice, was stored before v0.20.0
+// read such keys: it is decoded as that release did (encoding/json: a
+// field's name in any case, the last of a repeated key) and written anew
+// from the T, so that no reader can take another of its keys. loose says
+// so. A value even that decode refuses is b, for Build to name.
+func storedAs[T any](b json.RawMessage) (json.RawMessage, bool) {
+	if isNull(b) || jsonin.Check(b, reflect.TypeFor[T]()) == nil {
+		return b, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var t T
+	if err := dec.Decode(&t); err != nil {
+		return b, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return b, false
+	}
+	out, err := json.Marshal(t)
+	if err != nil {
+		return b, false
+	}
+	return out, true
 }
 
 func isNull(b []byte) bool {
@@ -231,13 +261,39 @@ func validSchedule(s string) error {
 	if s == "" {
 		return errors.New("must be a cron schedule, like 0 3 * * *")
 	}
+	if _, err := spec.ParseBackupSchedule(s); err != nil {
+		return fmt.Errorf("%q: %w", s, err)
+	}
+	return nil
+}
+
+// cronSyntax is what a release before v0.20.0 took as a backup schedule: a
+// cron expression, whether or not it ever fires.
+func cronSyntax(s string) (err error) {
+	if s == "" {
+		return errors.New("must be a cron schedule, like 0 3 * * *")
+	}
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("%q is not a cron schedule", s)
+		}
+	}()
 	if _, err := cron.ParseStandard(s); err != nil {
 		return fmt.Errorf("%q: %w", s, err)
 	}
 	return nil
 }
 
-func validTargets(ts []config.TargetConf) error {
+// validTargets is what a save of backup.targets takes.
+func validTargets(ts []config.TargetConf) error { return checkTargets(ts, true) }
+
+// validStoredTargets is what a stored backup.targets is read as (keptIfStored):
+// as v0.19.1 took it, without the check of a repo URL's password, which reads
+// a port and an @ in the path (rest:http://host:8000/a@b/c) as a password
+// holding a /.
+func validStoredTargets(ts []config.TargetConf) error { return checkTargets(ts, false) }
+
+func checkTargets(ts []config.TargetConf, strict bool) error {
 	seen := map[string]bool{}
 	for _, t := range ts {
 		switch {
@@ -255,6 +311,10 @@ func validTargets(ts []config.TargetConf) error {
 			return fmt.Errorf("target %q: password_secret %q must be a secret name matching %s", t.Name, t.PasswordSecret, secretNameRe)
 		case t.PricePerGBMonth < 0:
 			return fmt.Errorf("target %q: price_per_gb_month must not be negative", t.Name)
+		case strict && unencodedPassword(t.Repo):
+			return fmt.Errorf("target %q: the password in its repo URL holds /, ? or # as they are; percent-encode them (%%2F, %%3F, %%23)", t.Name)
+		case t.RepoPasswordSecret != "":
+			return fmt.Errorf("target %q: repo_password_secret is SheerGlass's own: give the password in the repo URL", t.Name)
 		}
 		seen[t.Name] = true
 	}

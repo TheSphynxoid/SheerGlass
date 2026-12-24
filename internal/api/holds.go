@@ -12,12 +12,11 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -75,6 +74,9 @@ func (s *Service) mayBeRisky(ctx context.Context, org, method string) (bool, err
 		return true, nil
 	}
 	snap, err := s.snapshot(ctx, org)
+	if unreadable(err) {
+		return true, nil // assessRisk holds every action then
+	}
 	if err != nil {
 		return false, err
 	}
@@ -131,7 +133,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	// and binds the keys sorted, each with its last value, while a handler
 	// fills one field from all of them in the order sent.
 	if k, ok := repeatedKey(body); ok {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("the request body gives %q more than once in one object (upper and lower case are one key): give each key once", k))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("the request body gives %s more than once in one object (upper and lower case are one key): give each key once", jsonin.Shown(k)))
 		return nil, false
 	}
 	a := p.as(ctx)
@@ -139,6 +141,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	risk, err := s.assessRisk(ctx, a, method, req)
 	var refused *ServiceError
 	if errors.As(err, &refused) {
+		// The method would refuse it: nobody is asked to approve that.
 		if (method == "Deploy" || method == "Redeploy") && refused.Kind == KindInvalid { // what the method records too
 			if err := s.auditAgentRefusal(ctx, a, req.Path["app"], refused.Message); err != nil {
 				internalError(w, err)
@@ -210,6 +213,11 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		Summary: holdSummary(risk), RequestHash: hash, MaskedRequest: masked, TargetGen: gen, AppID: appID, State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(holdTTL)}
 	errCap := errors.New("too many pending holds")
+	audited, err := s.auditedSummary(ctx, hold)
+	if err != nil {
+		internalError(w, err)
+		return nil, false
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		ok, err := s.systemScope(p.org).In(tx).PutHoldCapped(ctx, hold, maxPendingHolds)
 		if err != nil {
@@ -219,7 +227,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 			return errCap
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.held", Target: id,
-			Data: map[string]any{"method": method, "summary": hold.Summary}})
+			Data: map[string]any{"method": method, "summary": audited}})
 		return err
 	})
 	if errors.Is(err, errCap) {
@@ -389,8 +397,12 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 		if _, err := tx.UseTicket(ctx, id, hash, now); err != nil {
 			return err
 		}
+		audited, err := s.auditedSummary(ctx, h)
+		if err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.used", Target: id,
-			Data: map[string]any{"method": method, "summary": h.Summary}})
+			Data: map[string]any{"method": method, "summary": audited}})
 		return err
 	})
 	if errors.Is(err, store.ErrTicketRefused) {
@@ -456,7 +468,7 @@ const (
 var (
 	errReauthNeeded = serviceErr(KindForbidden, "Enter a code from your authenticator first: approving needs one from the last 5 minutes.")
 	errReauthRefuse = serviceErr(KindForbidden, "That code was not accepted.")
-	errReauthLocked = serviceErr(KindForbidden, "Too many wrong codes. Try again in 15 minutes.")
+	errReauthLocked = serviceErr(KindForbidden, "Too many wrong codes in this session. Sign in again, or try again in 15 minutes.")
 	errHoldDecided  = serviceErr(KindConflict, "This request is no longer waiting for a decision: it was decided, or it ran out.")
 )
 
@@ -618,51 +630,80 @@ func decider(a Actor, method, sessionHash string) error {
 }
 
 // Reauthenticate proves the person at the session sessionHash holds their
-// authenticator: a current code, counted against the account's sign-in lock
-// as a sign-in's are, and never accepted twice. It records the time on the
-// session, which covers approving for reauthFor. The code reaches no log,
+// authenticator: a current code, counted toward the sign-in limits as a
+// sign-in's are (five failures refuse this session's codes for 15
+// minutes) and toward the account's wrong codes and their alert
+// (checkCode), and never accepted twice. It records the time on the session,
+// which covers approving for reauthFor. The code reaches no log,
 // error or audit entry.
 func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code string) error {
 	if err := decider(a, "Reauthenticate", sessionHash); err != nil {
 		return err
 	}
+	return s.reauthenticate(ctx, a, sessionHash, code, a.Org)
+}
+
+// ProveOperator is Reauthenticate for an operator's own web session on the
+// platform pages, which need no membership: the code proves the person
+// (needProof) and is audited in the platform log.
+func (s *Service) ProveOperator(ctx context.Context, a Actor, sessionHash, code string) error {
+	if err := refuseAgent(a, "ProveOperator"); err != nil {
+		return err
+	}
+	if err := needOperator(a); err != nil {
+		return err
+	}
+	if a.Account == "" || a.SessionHash == "" || a.SessionHash != sessionHash {
+		return serviceErr(KindForbidden, "forbidden: a code proves a person signed in to the web UI")
+	}
+	return s.reauthenticate(ctx, a, sessionHash, code, platformOrg)
+}
+
+// reauthenticate checks code for a's session sessionHash and records it,
+// auditing in org's log.
+func (s *Service) reauthenticate(ctx context.Context, a Actor, sessionHash, code, org string) error {
 	ctx = a.with(ctx)
 	acc, err := s.st.Account(ctx, a.Account)
 	if err != nil {
 		return fmt.Errorf("api: reauthenticate: %w", err)
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return err
 	}
 	refuse := func(reason string, e error) error {
-		if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth.refused", Target: a.Name,
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "approval.reauth.refused", Target: a.Name,
 			Data: map[string]any{"reason": reason}}); err != nil {
 			return fmt.Errorf("api: reauthenticate: %w", err)
 		}
 		return e
 	}
 	if !ok {
-		return refuse("locked", errReauthLocked)
+		return refuse("limited", errReauthLocked)
 	}
-	good := false
+	good, codesLimited := false, false
 	if acc.TOTP == totpConfirmed {
-		if good, err = s.useCode(ctx, acc, code, now); err != nil {
+		// The code counts as a sign-in's does toward the account's wrong
+		// codes and their alert (checkCode).
+		if good, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now, true); err != nil {
 			return err
 		}
+	}
+	if codesLimited {
+		return refuse("codes limited", errReauthLocked)
 	}
 	if !good {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return err
-		}
 		return refuse("code", errReauthRefuse)
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return fmt.Errorf("api: reauthenticate: %w", err)
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.SetReauth(ctx, sessionHash, now); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -691,6 +732,9 @@ func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id stri
 // longer allows (their role, or their binding on the hold's app, changed).
 var errHoldNotAllowed = serviceErr(KindForbidden, "forbidden: your access no longer allows this request, so it cannot be approved")
 
+// errHoldUnreadable refuses approving what nobody can read.
+var errHoldUnreadable = serviceErr(KindConflict, "what this request asks for can't be read, so it can't be approved: deny it, and have the agent ask again")
+
 // decide moves a's own hold id to state and audits action, with the
 // method and summary, never the request. Approving (a ticket) needs the
 // person's access, read again in the same transaction, to still allow the
@@ -712,6 +756,9 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 				return err
 			}
 		}
+		if ticket > 0 && h.Damaged {
+			return errHoldUnreadable
+		}
 		if ticket > 0 {
 			p, err := freshAccess(ctx, tx, a)
 			if notAMember(err) {
@@ -731,8 +778,12 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 		if err := sc.In(tx).DecideHold(ctx, id, state, until); err != nil {
 			return err
 		}
+		audited, err := s.auditedSummary(ctx, h)
+		if err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,
-			Data: map[string]any{"method": h.Method, "summary": h.Summary, "grant": h.GrantID}})
+			Data: map[string]any{"method": h.Method, "summary": audited, "grant": h.GrantID}})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -790,80 +841,12 @@ func (s *Server) handleApprovalState(w http.ResponseWriter, r *http.Request, p p
 	writeJSON(w, http.StatusOK, v)
 }
 
-// repeatedKey returns the first key that an object in body, at any depth,
-// gives more than once, compared as decoded ("a" and "\u0061" are one key)
-// and as encoding/json matches a struct's fields, without case ("a" and
-// "A" are one key too). Only directly inside the body's own "env", a map
-// of environment variables, do keys that differ in case stand apart:
-// http_proxy and HTTP_PROXY are two variables. It reads body's first JSON
-// value only, and reports nothing from where that is not JSON: a handler
-// refuses such a body.
-func repeatedKey(body []byte) (string, bool) {
-	type level struct {
-		keys   map[string]bool // nil for an array
-		isName bool            // an object's next token is a key
-		exact  bool            // keys that differ in case are two keys
-		last   string          // the key whose value is being read, folded
-	}
-	var open []level
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return "", false
-		}
-		if n := len(open); n > 0 && open[n-1].isName {
-			if key, ok := tok.(string); ok {
-				top := &open[n-1]
-				top.last = foldKey(key)
-				same := top.last
-				if top.exact {
-					same = key
-				}
-				if top.keys[same] {
-					return key, true
-				}
-				top.keys[same] = true
-				top.isName = false
-				continue
-			}
-		}
-		switch tok {
-		case json.Delim('{'):
-			exact := len(open) == 1 && open[0].keys != nil && open[0].last == foldKey("env")
-			open = append(open, level{keys: map[string]bool{}, isName: true, exact: exact})
-			continue
-		case json.Delim('['):
-			open = append(open, level{})
-			continue
-		case json.Delim('}'), json.Delim(']'):
-			open = open[:len(open)-1]
-		}
-		// A value ended: the object that holds it goes on with a key.
-		if len(open) == 0 {
-			return "", false
-		}
-		if top := &open[len(open)-1]; top.keys != nil {
-			top.isName = true
-		}
-	}
-}
+// repeatedKey is jsonin.RepeatedKey: the first key an object in body gives
+// more than once, in any case (but in the body's own env).
+func repeatedKey(body []byte) (string, bool) { return jsonin.RepeatedKey(body) }
 
-// foldKey maps every key that encoding/json takes for one struct field to
-// one string: each rune becomes the smallest of those it folds to, which
-// covers the letters strings.ToLower misses (U+017F for s, U+212A for k).
-func foldKey(key string) string {
-	return strings.Map(func(r rune) rune {
-		for {
-			next := unicode.SimpleFold(r)
-			if next <= r {
-				return next
-			}
-			r = next
-		}
-	}, key)
-}
+// foldKey is jsonin.Fold.
+func foldKey(key string) string { return jsonin.Fold(key) }
 
 // trailingJSON reports whether body starts with a JSON value and has more
 // than whitespace after it.

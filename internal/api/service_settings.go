@@ -22,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -67,6 +68,7 @@ const (
 	effectNoJobs     = "No node holds backup jobs to replan."
 	effectTunnel     = "Tunnel routes and DNS follow at the next deploy."
 	effectNoNode     = "No registered node runs these containers."
+	effectNoPreview  = "Replaces the stored token, which can't be read; what changes on the box can't be told before."
 )
 
 // effectNextBackup is the effect of a reschedule: the next run of the
@@ -107,11 +109,27 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// The dry run compares with the settings as they are now; a save
 	// compares with the snapshot it replaces, read under the save lock.
 	cur, err := s.snapshot(ctx, a.Org)
+	if unreadable(err) {
+		// The save that repairs it. The checks below take what can't be read
+		// for a change: a target or a login that is sent somewhere else.
+		var sc *store.Scoped
+		if sc, err = s.scope(ctx, a, authz.SettingsWrite); err == nil {
+			cur, _, err = s.ss.Repairing(ctx, sc)
+		}
+	}
 	if err != nil {
 		return SettingsResult{}, err
 	}
 	if err := s.checkSystemSave(ctx, a, req.Values, cur); err != nil {
 		return SettingsResult{}, err
+	}
+	if !dryRun && backupDestinationChanged(req.Values, cur) {
+		// Backups carry the apps' data, and the control plane's the state
+		// and its recovery key, to where the new destination says
+		// (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return SettingsResult{}, err
+		}
 	}
 	sc, err := s.scope(ctx, a, authz.SettingsWrite)
 	if err != nil {
@@ -154,6 +172,14 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	}
 	res := SettingsResult{Group: string(g), DryRun: dryRun}
 	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
+	if _, given := req.Values["public.dns01_token"]; given && unreadable(err) {
+		// The preview composes with the stored token, which this save replaces.
+		// Any other value that can't be read is named as itself.
+		e, _ := settings.Lookup("public.dns01_token")
+		if _, terr := s.vault.Resolve(ctx, sc, settings.PlatformApp, e.VaultName); unreadable(terr) {
+			out, err = applied{effects: []string{effectNoPreview}}, nil
+		}
+	}
 	if err != nil {
 		return SettingsResult{}, err
 	}
@@ -198,7 +224,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		}
 		return nil
 	}
-	_, _, err = s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
+	saved, _, err := s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
@@ -219,6 +245,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	})
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
+	}
+	if len(saved.Unread) > 0 {
+		res.Effects = []string{}
+		res.Warnings = append(res.Warnings, "saved, but it takes effect only once these settings, which can't be read, are saved again too: "+strings.Join(saved.Unread, ", "))
+		return res, nil
 	}
 	if !ran && g == settings.GroupPublic && proposed.Public.Mode != settings.PublicOff {
 		// Saving the same values changes nothing, so no apply ran; for the
@@ -296,8 +327,9 @@ func crossesBoundary(values map[string]json.RawMessage) bool {
 // to another organisation (assignedZoneDropped), or a public.hostname
 // assigned to another organisation (KindConflict, naming none); and an
 // ingress.node or telemetry.node naming a registered node none of
-// whose name is granted to the default organisation (KindConflict: the
-// box's platform runs under its grant). cur is the snapshot the save
+// whose name is granted to the default organisation, or whose grant to it
+// awaits an owner's approval of the node's key (KindConflict: the box's
+// platform runs under its approved grant). cur is the snapshot the save
 // replaces, proposed the one it makes.
 func (s *Service) settingsBoundary(ctx context.Context, org string, values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
 	def := s.settings.DefaultOrg()
@@ -355,6 +387,14 @@ func (s *Service) settingsBoundary(ctx context.Context, org string, values map[s
 			}
 		}
 		named := func(n store.Node) bool { return n.Name == k.node }
+		if i := slices.IndexFunc(granted, named); i >= 0 && granted[i].GrantHeld {
+			// The box's platform goes only where the grant is approved
+			// (platformGranted): saved now, it would leave the node it is
+			// on and run nowhere until the approval.
+			return serviceErr(KindConflict, "%s: node %s's grant to the default organisation awaits an owner's approval of its key; "+
+				"an owner of the default organisation approves it first (sheerglass nodes approve-key %s <key id>, or the Nodes page)",
+				k.key, k.node, k.node)
+		}
 		// A name no node has yet saves; it takes effect once a node of
 		// that name is granted to the default organisation (boxNodes).
 		if !slices.ContainsFunc(all, named) || slices.ContainsFunc(granted, named) {
@@ -387,7 +427,7 @@ func (s *Service) checkCloudflareOn(org string, values map[string]json.RawMessag
 		return nil
 	}
 	var on bool
-	if json.Unmarshal(raw, &on) == nil && on {
+	if jsonin.Decode(raw, &on) == nil && on {
 		return serviceErr(KindInvalid, "%s", cloudflareOnOutsideDefault)
 	}
 	return nil
@@ -426,10 +466,13 @@ func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[strin
 	if !ok {
 		return nil
 	}
+	// Read once, as the store will read it: a value the checks would read
+	// otherwise than the store (a key given twice, "repo" and "REPO") is
+	// refused here, not left to the store.
 	var saved []config.TargetConf
 	if string(rawTargets) != "null" {
-		if err := json.Unmarshal(rawTargets, &saved); err != nil {
-			return nil
+		if err := jsonin.Decode(rawTargets, &saved); err != nil {
+			return serviceErr(KindInvalid, "backup.targets: %s", strings.TrimPrefix(err.Error(), "json: "))
 		}
 	}
 	if a.Org == def {
@@ -452,6 +495,34 @@ func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[strin
 	return nil
 }
 
+// backupDestinationChanged reports whether values send backups somewhere
+// they did not go: a backup target that is new or has another repository
+// (one sent back masked, or as stored, is the same), or another
+// backup.self_target. A value that can't be read counts as a change.
+func backupDestinationChanged(values map[string]json.RawMessage, cur *settings.Snapshot) bool {
+	if raw, ok := values["backup.self_target"]; ok {
+		var v string
+		if json.Unmarshal(raw, &v) != nil || v != cur.Backup.SelfTarget {
+			return true
+		}
+	}
+	raw, ok := values["backup.targets"]
+	if !ok || string(raw) == "null" {
+		return false
+	}
+	var saved []config.TargetConf
+	if jsonin.Decode(raw, &saved) != nil {
+		return true
+	}
+	for _, t := range saved {
+		i := slices.IndexFunc(cur.Backup.Targets, func(o config.TargetConf) bool { return o.Name == t.Name })
+		if i < 0 || (t.Repo != cur.Backup.Targets[i].Repo && t.Repo != settings.MaskRepo(cur.Backup.Targets[i].Repo)) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkSelfTargetSave refuses, in the default organisation, a save of
 // backup.targets (saved) that changes the entry holding the control
 // plane's own backup: the one backup.self_target names now (cur) or in
@@ -463,7 +534,7 @@ func (s *Service) checkSelfTargetSave(saved []config.TargetConf, values map[stri
 	}
 	if raw, ok := values["backup.self_target"]; ok {
 		var n string
-		if string(raw) != "null" && json.Unmarshal(raw, &n) == nil && n != "" && !slices.Contains(names, n) {
+		if string(raw) != "null" && jsonin.Decode(raw, &n) == nil && n != "" && !slices.Contains(names, n) {
 			names = append(names, n)
 		}
 	}
@@ -617,11 +688,11 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		}
 		return s.applyBackups(ctx, org, cur, dryRun)
 	case settings.GroupIngress:
-		return s.applyRecompose(ctx, org, old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
+		return s.applyRecompose(ctx, org, "ingress.node", old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
 	case settings.GroupPublic:
 		return s.applyPublic(ctx, org, old, cur, dryRun)
 	case settings.GroupTelemetry:
-		return s.applyRecompose(ctx, org, old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
+		return s.applyRecompose(ctx, org, "telemetry.node", old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
 	}
 	return applied{}, fmt.Errorf("settings: no apply for group %q", g)
 }
@@ -631,7 +702,10 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 // with every organisation's apps on it and the box's platform. A dry run
 // composes under cur (org's settings) and rolls back. (A telemetry node that follows
 // the ingress node is the ingress node, so an Ingress save covers it.)
-func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *settings.Snapshot, nodes []string, dryRun bool) (applied, error) {
+// When it recreates or removes containers of other organisations' apps,
+// its effects say so, and a save tells each of those organisations in its
+// own log (tellOtherOrgs); key names the saved group's node setting.
+func (s *Service) applyRecompose(ctx context.Context, org, key string, old, cur *settings.Snapshot, nodes []string, dryRun bool) (applied, error) {
 	var names []string
 	for _, n := range nodes {
 		if n != "" && !slices.Contains(names, n) {
@@ -669,6 +743,12 @@ func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *sett
 	if len(nes) == 0 {
 		effects = append(effects, effectNoNode)
 	}
+	if line := othersEffect(org, nes); line != "" {
+		effects = append(effects, line)
+		if !dryRun {
+			s.tellOtherOrgs(ctx, org, key, nes)
+		}
+	}
 	if n := cur.Telemetry.Node; n != "" && n != old.Telemetry.Node {
 		effects = append(effects, fmt.Sprintf("Apps on %s get the telemetry env at their next deploy.", n))
 	}
@@ -676,6 +756,54 @@ func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *sett
 		effects = append(effects, effectTunnel)
 	}
 	return applied{effects: effects}, nil
+}
+
+// othersEffect is the effect line of a recompose, saved by org, that
+// recreates or removes containers of other organisations' apps (nes's
+// others), or "" when it touches none: how many, of how many
+// organisations, and that each is told in its log.
+func othersEffect(org string, nes []NodeEffect) string {
+	containers, orgs := 0, map[string]bool{}
+	for _, e := range nes {
+		for o, cs := range e.others {
+			if o != org {
+				containers += len(cs)
+				orgs[o] = true
+			}
+		}
+	}
+	if containers == 0 {
+		return ""
+	}
+	whose := "1 other organisation's apps"
+	if len(orgs) > 1 {
+		whose = fmt.Sprintf("%d other organisations' apps", len(orgs))
+	}
+	return fmt.Sprintf("This restarts %s of %s, once: each organisation is told in its audit log (node.platform_recompose).",
+		plural(containers, "container"), whose)
+}
+
+// tellOtherOrgs writes node.platform_recompose to the log of each
+// organisation other than org whose containers nes recreates or removes,
+// one entry per node, as the box (no person of another organisation is
+// named): the setting key that caused it, and that organisation's own
+// containers alone. The change is made: a failed append is logged.
+func (s *Service) tellOtherOrgs(ctx context.Context, org, key string, nes []NodeEffect) {
+	for _, e := range nes {
+		others := slices.Sorted(maps.Keys(e.others))
+		for _, o := range others {
+			if o == org {
+				continue
+			}
+			cs := slices.Clone(e.others[o])
+			slices.Sort(cs)
+			if _, err := s.log.Append(ctx, audit.Entry{OrgID: o, Actor: actorBox, Action: "node.platform_recompose", Target: e.Node,
+				Data: map[string]any{"setting": key, "containers": cs,
+					"why": "the box's settings (" + key + ") changed, and a node's containers are set as one, so these restart once"}}); err != nil {
+				log.Printf("sheerglassd: api: audit node.platform_recompose on %s: %v", e.Node, err)
+			}
+		}
+	}
 }
 
 // applyBackups restarts the control plane's backup on cur's schedule (the
@@ -703,7 +831,9 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 			if err != nil {
 				return applied{}, fmt.Errorf("backup schedule: %w", err)
 			}
-			out.effects = append(out.effects, effectNextBackup(sched.Next(time.Now())))
+			if next := sched.Next(time.Now()); !next.IsZero() {
+				out.effects = append(out.effects, effectNextBackup(next))
+			}
 		}
 	}
 	ids, err := s.fragmentNodes(ctx, org)
@@ -732,7 +862,7 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 // of its apps, by node name. Recomposing them recomposes every
 // organisation's apps on them too: a node's assignment is one.
 func (s *Service) fragmentNodes(ctx context.Context, org string) ([]string, error) {
-	frags, err := fragments(ctx, s.systemScope(org))
+	frags, err := fragmentRows(ctx, s.systemScope(org)) // their places only
 	if err != nil {
 		return nil, err
 	}
@@ -835,7 +965,7 @@ func (s *Service) settingViews(ctx context.Context, org string, operator bool, e
 		if d := loaded[o]; d != nil {
 			return d, nil
 		}
-		_, rows, err := s.ss.Load(ctx, s.systemScope(o))
+		_, rows, err := s.ss.Repairing(ctx, s.systemScope(o))
 		if err != nil {
 			return nil, err
 		}
@@ -880,6 +1010,9 @@ func (s *Service) settingViews(ctx context.Context, org string, operator bool, e
 			// A backup repository URL's password is shown masked; a save
 			// that sends it back masked keeps the stored one.
 			v.Value, v.Set, v.Source, v.UpdatedBy, v.UpdatedAt = settings.Mask(e.Key, r.Value), true, SettingSet, r.UpdatedBy, r.UpdatedAt
+			if r.Err != nil {
+				v.Value, v.Warning = def, "the stored value can't be read: save this setting again (the default is shown)"
+			}
 		}
 		if e.OperatorValue && !operator {
 			v.Value, v.Masked = json.RawMessage("null"), true

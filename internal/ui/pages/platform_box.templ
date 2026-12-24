@@ -11,6 +11,9 @@ import (
 // to (by slug), the apps it holds (of every organisation), when its agent
 // last polled, and the organisations it could be granted to.
 type PlatformNodeRow struct {
+	// Proved is set while the session's proof of its person lasts: a grant
+	// needs it (ProofField).
+	Proved    bool
 	Name      string
 	Orgs      []string
 	Apps      int
@@ -109,6 +112,7 @@ templ nodeActions(i int, n PlatformNodeRow, csrf string, own bool) {
 						}
 					</select>
 				</label>
+				@ProofField(n.Proved, true)
 				@components.DialogButtons(rowDialog("node", i, "grant")) {
 					<button id={ rowDialog("node", i, "grant-send") } type="submit" class="btn btn-primary">Grant</button>
 				}

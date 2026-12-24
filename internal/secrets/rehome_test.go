@@ -73,7 +73,7 @@ type secretRow struct {
 func secretRows(t *testing.T, f fixture) map[string]secretRow {
 	t.Helper()
 	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(),
-		`SELECT org_id, app, name, ciphertext, source, set_by, set_at FROM secrets`)
+		`SELECT org_id, app, name, value_enc, source, set_by, set_at FROM secrets`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func secretRows(t *testing.T, f fixture) map[string]secretRow {
 // dataKeys reads every organisation's wrapped data key.
 func dataKeys(t *testing.T, f fixture) map[string]string {
 	t.Helper()
-	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT org_id, wrapped FROM secret_data_keys`)
+	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT org_id, wrapped FROM data_keys WHERE purpose='vault'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,11 +367,11 @@ func corrupt(t *testing.T, f fixture, org, app, name string) []byte {
 	t.Helper()
 	q := store.Unscoped(f.st, "test")
 	var ct []byte
-	if err := q.QueryRowContext(context.Background(), `SELECT ciphertext FROM secrets WHERE org_id=? AND app=? AND name=?`, org, app, name).Scan(&ct); err != nil {
+	if err := q.QueryRowContext(context.Background(), `SELECT value_enc FROM secrets WHERE org_id=? AND app=? AND name=?`, org, app, name).Scan(&ct); err != nil {
 		t.Fatal(err)
 	}
 	ct[len(ct)-1] ^= 0xff
-	if _, err := q.ExecContext(context.Background(), `UPDATE secrets SET ciphertext=? WHERE org_id=? AND app=? AND name=?`, ct, org, app, name); err != nil {
+	if _, err := q.ExecContext(context.Background(), `UPDATE secrets SET value_enc=? WHERE org_id=? AND app=? AND name=?`, ct, org, app, name); err != nil {
 		t.Fatal(err)
 	}
 	return ct

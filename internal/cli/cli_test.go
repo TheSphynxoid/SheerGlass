@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -659,6 +660,37 @@ func TestAuditVerifyBrokenChainFails(t *testing.T) {
 	}
 }
 
+// The chain is checked whatever the list does, and a damaged entry is
+// marked in the table.
+func TestAuditVerifiesWhenTheListFails(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		writeJSON(w, api.ErrorBody{Error: "list-failed"})
+	})
+	h.mux.HandleFunc("GET /v1/audit/verify", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AuditVerifyResponse{Verified: false, FirstBad: 4})
+	})
+	if code := h.run("audit", "--verify"); code == 0 || !strings.Contains(h.stderr.String(), "seq 4") || !strings.Contains(h.stderr.String(), "list-failed") {
+		t.Errorf("exit %d, stderr = %q", code, h.stderr)
+	}
+}
+
+func TestAuditMarksADamagedEntry(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AuditResponse{Entries: []api.AuditEntry{{Seq: 1, Actor: "owner", Action: "deploy.start", Target: "shop", Unreadable: true},
+			{Seq: 2, Actor: "owner", Action: "deploy.done", Target: "shop"}}})
+	})
+	if code := h.run("audit"); code != 0 {
+		t.Fatalf("exit %d, stderr = %q", code, h.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(h.stdout.String()), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[1], "can't be opened") || strings.Contains(lines[2], "can't be opened") {
+		t.Errorf("stdout = %q", h.stdout)
+	}
+}
+
 func TestAuditVerifyCLIUsesEndpoint(t *testing.T) {
 	h := newHarness(t)
 	h.mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
@@ -822,5 +854,78 @@ func TestDeployOutsideGitSendsNoCommit(t *testing.T) {
 	}
 	if strings.Contains(h.stdout.String(), "deployed shop at") {
 		t.Errorf("stdout = %q", h.stdout)
+	}
+}
+
+// A server that takes the connection and never answers (a server that can't
+// start, behind its socket) doesn't hold status up: after a bounded wait it
+// says so plainly, and where to look.
+func TestStatusDoesntWaitForever(t *testing.T) {
+	was := statusWait
+	statusWait = 50 * time.Millisecond
+	t.Cleanup(func() { statusWait = was })
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	done := make(chan int)
+	go func() { done <- h.run("status") }()
+	select {
+	case code := <-done:
+		if code == 0 || !strings.Contains(h.stderr.String(), "didn't answer") || !strings.Contains(h.stderr.String(), "systemctl status sheerglassd") {
+			t.Errorf("exit %d: %s", code, h.stderr)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("status still waits")
+	}
+}
+
+// status waits statusWait in all: the audit log's comparison runs within what
+// is left of the status's own deadline, not one more of its own. Here the
+// deadline is a cancel the proof's handler pulls: status then ends, as the
+// comparison's request ends with it.
+func TestStatusHasOneDeadline(t *testing.T) {
+	was, wasWait := statusDeadline, statusWait
+	statusWait = time.Hour
+	var end context.CancelCauseFunc
+	var made atomic.Int32
+	statusDeadline = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		made.Add(1)
+		ctx, cancel := context.WithCancelCause(ctx)
+		end = cancel
+		return ctx, func() { cancel(nil) }
+	}
+	t.Cleanup(func() { statusDeadline, statusWait = was, wasWait })
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	h.mux.HandleFunc("GET /v1/audit/proof", func(w http.ResponseWriter, r *http.Request) {
+		end(errNoAnswer)
+		<-r.Context().Done()
+	})
+	done := make(chan int)
+	go func() { done <- h.run("status") }()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the comparison of the audit log outlived the status's deadline")
+	}
+	if made.Load() != 1 {
+		t.Errorf("%d deadlines", made.Load())
+	}
+}
+
+// A deployment that waits says why, once, while the CLI waits for it.
+func TestDeploySaysWhyItWaits(t *testing.T) {
+	h := newHarness(t)
+	var got api.DeployRequest
+	why := "sg-shop-web: Not applied yet. The node is pulling registry.test/me/shop-web@sha256:1; the deploy goes on once it has it."
+	h.serveDeploy(t, &got, nil,
+		api.DeploymentStatus{ID: "d-1", App: "shop", State: "running", Error: why},
+		api.DeploymentStatus{ID: "d-1", App: "shop", State: "running", Error: why},
+		api.DeploymentStatus{ID: "d-1", App: "shop", State: "done"})
+	dir := writeSpec(t, shopSpec)
+	if code := h.run("deploy", "--dir", dir, "--image", "web=registry.test/me/shop-web@sha256:1", "--image", "api=r/a@sha256:2"); code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, h.stderr)
+	}
+	if n := strings.Count(h.stderr.String(), "deployment d-1: "+why+"\n"); n != 1 {
+		t.Errorf("stderr says why %d times:\n%s", n, h.stderr)
 	}
 }

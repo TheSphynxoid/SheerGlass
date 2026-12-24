@@ -232,10 +232,10 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	if n, err := scopeAll(s, o.ID).AppCount(ctx); err != nil || n != 0 {
 		t.Errorf("apps = %d, %v", n, err)
 	}
-	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("x"), "d"); err != nil {
+	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("y"), "e"); err != nil {
+	if _, err := scopeAll(s, o.ID).PutSpec(ctx, "web", []byte("y")); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := scopeAll(s, o.ID).AppCount(ctx); err != nil || n != 1 {
@@ -259,21 +259,25 @@ func TestRenameAndDeleteOrg(t *testing.T) {
 	}
 	for _, q := range []string{
 		`INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"x"', 1, 'a')`,
-		`INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?, x'00', 1)`,
 		`INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at) VALUES(?, 'web', 'K', x'00', 'cli', 'a', 1)`,
 	} {
-		if _, err := s.q.ExecContext(ctx, q, o.ID); err != nil {
+		if err := execPlain(s, q, o.ID); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
 	if err := s.DeleteOrg(ctx, o.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"settings", "secrets", "secret_data_keys", "sessions"} {
+	for _, table := range []string{"settings", "secrets", "sessions"} {
 		var n int
 		if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s rows left = %d, %v", table, n, err)
 		}
+	}
+	// The specs of its deleted app are still there, and so is their key.
+	var keys string
+	if err := s.q.QueryRowContext(ctx, `SELECT group_concat(purpose) FROM data_keys WHERE org_id=?`, o.ID).Scan(&keys); err != nil || keys != "records" {
+		t.Errorf("keys left = %q, %v; want the records key alone", keys, err)
 	}
 	if _, err := s.Org(ctx, o.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("org stays: %v", err)
@@ -561,7 +565,7 @@ func TestInviteAppsNeverLoadAsEveryApp(t *testing.T) {
 func TestPrefixNeverMatchesALegacyName(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := scopeAll(s, "default").PutSpec(ctx, "abc123-x", []byte("a"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "abc123-x", []byte("a")); err != nil {
 		t.Fatal(err)
 	}
 	old := newPrefix

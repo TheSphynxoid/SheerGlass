@@ -107,6 +107,9 @@ var methodTable = map[string]methodDecl{
 	// no organisation may use them).
 	"RotateTOTP":        {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
 	"ConfirmRotateTOTP": {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
+	// The account's own password, proved by the current one and a code, by
+	// the account's own sign-in: no organisation or permission.
+	"ChangePassword": {check: noCheck(), risk: always("change the account's password"), notForAgents: "change a password"},
 	// The account's own email address: read and changed by the account's
 	// own sign-in only (a change proved by an authenticator code), never by
 	// an agent; the prompt to add one is the UI card's own state.
@@ -208,9 +211,11 @@ var methodTable = map[string]methodDecl{
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
-	"RevealSecret": {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
-	"CopyOut":      {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
-	"SetSecret":    {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	"RevealSecret":  {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
+	"ExportSecrets": {check: appCheck(authz.SecretsRead), risk: exportRule, member: true},
+	"DBQuery":       {check: appCheck(authz.SecretsRead), risk: dbQueryRule, member: true},
+	"CopyOut":       {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
+	"SetSecret":     {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	// What a secret's deletion does, and the deletion, which names that plan.
 	"PlanDeleteSecret":       {check: appCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
 	"DeleteSecret":           {check: appCheck(authz.SecretsWrite), risk: deleteSecretRule},
@@ -245,6 +250,9 @@ var methodTable = map[string]methodDecl{
 	"MoveApp":  {check: orgCheck(authz.AppMove), risk: always("move an app to another organisation"), notForAgents: "move apps between organisations"},
 	// An invite is at most the inviter's own access.
 	"CreateInvite": {check: orgCheck(authz.MembersInvite), risk: always("invite someone to the organisation"), notForAgents: "create invitations"},
+	// Who may invite lists and revokes the open invites.
+	"Invites":      {check: orgCheck(authz.MembersInvite), risk: notRisky, reads: true, notForAgents: "list invitations"},
+	"RevokeInvite": {check: orgCheck(authz.MembersInvite), risk: always("revoke an invitation"), notForAgents: "revoke invitations"},
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: settings.write comes only with write and secrets together.
 	"SaveSettings": {check: orgCheck(authz.SettingsWrite), risk: saveSettingsRule},
@@ -277,20 +285,31 @@ var methodTable = map[string]methodDecl{
 	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: asks(setMemberAccessAsk)},
 	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: asks(removeMemberAccessAsk)},
 	"RemoveMember":       {check: orgCheck(authz.MembersManage), risk: asks(removeMemberAsk)},
-	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: asks(deleteOrgAsk)},
+	// Consent to sealing the organisation's secrets to a node's new key: the
+	// person's, never an agent's.
+	"ApproveNodeKey": {check: orgCheck(authz.MembersManage), risk: always("approve a node's new key"), member: true, notForAgents: "approve a node's key"},
+	"DeleteOrg":      {check: orgCheck(authz.OrgDelete), risk: asks(deleteOrgAsk)},
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},
 	// Operators see organisations' names, not their content, and manage
 	// accounts; each account write needs a reason.
-	"BoxSecurity":    {check: operatorCheck(), risk: notRisky, reads: true},
-	"Accounts":       {check: operatorCheck(), risk: notRisky, reads: true},
-	"PlatformAudit":  {check: operatorCheck(), risk: notRisky, reads: true},
-	"PlatformOrgs":   {check: operatorCheck(), risk: notRisky, reads: true},
-	"PendingInvites": {check: operatorCheck(), risk: notRisky, reads: true},
-	"ResetTOTP":      {check: operatorCheck(), risk: always("reset an account's authenticator")},
-	"SetOperator":    {check: operatorCheck(), risk: always("change who operates the box")},
-	"UnlockAccount":  {check: operatorCheck(), risk: always("unlock an account")},
+	"BoxSecurity":   {check: operatorCheck(), risk: notRisky, reads: true},
+	"Accounts":      {check: operatorCheck(), risk: notRisky, reads: true},
+	"PlatformAudit": {check: operatorCheck(), risk: notRisky, reads: true},
+	// The audit logs' check and their proofs: numbers, hashes and fixed
+	// sentences; the proof of an organisation's log has its entries.
+	"AuditProof":          {check: orgCheck(authz.AuditRead), risk: notRisky, reads: true, member: true},
+	"PlatformAuditProof":  {check: operatorCheck(), risk: notRisky, reads: true},
+	"PlatformAuditVerify": {check: operatorCheck(), risk: notRisky, reads: true},
+	"LastPlatformAudit":   {check: operatorCheck(), risk: notRisky, reads: true},
+	"AcceptAuditBreak":    {check: operatorCheck(), risk: always("accept a break in the audit log"), notForAgents: "accept a break in the audit log"},
+	"CheckAudit":          {check: operatorCheck(), risk: notRisky}, // sheerglassd's loop: checks and raises
+	"PlatformOrgs":        {check: operatorCheck(), risk: notRisky, reads: true},
+	"PendingInvites":      {check: operatorCheck(), risk: notRisky, reads: true},
+	"ResetTOTP":           {check: operatorCheck(), risk: always("reset an account's authenticator")},
+	"SetOperator":         {check: operatorCheck(), risk: always("change who operates the box")},
+	"UnlockAccount":       {check: operatorCheck(), risk: always("unlock an account")},
 	// The box's nodes: which organisations use each.
 	"PlatformNodes":   {check: operatorCheck(), risk: notRisky, reads: true},
 	"GrantNode":       {check: operatorCheck(), risk: always("let an organisation use a node"), notForAgents: "grant nodes"},
@@ -304,6 +323,8 @@ var methodTable = map[string]methodDecl{
 	"UnassignHost":  {check: operatorCheck(), risk: always("take a hostname from an organisation"), notForAgents: "unassign hostnames"},
 	// The box's containers of every organisation.
 	"PlatformPS": {check: operatorCheck(), risk: notRisky, reads: true},
+	// Encryption at rest: its state, the operators'.
+	"Encryption": {check: operatorCheck(), risk: notRisky, reads: true},
 
 	// Image cleanup on the nodes: the operators'.
 	"CleanupStatus":  {check: operatorCheck(), risk: notRisky, reads: true},
@@ -325,6 +346,11 @@ var methodTable = map[string]methodDecl{
 	"DeletePlatformSecret":     {check: operatorCheck(), risk: always("delete a platform secret")},
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": {check: operatorCheck(), risk: always("invite someone to the box"), notForAgents: "create platform invitations"},
+	// An operator's code on the platform pages, which need no membership:
+	// it proves the person (needProof), as Reauthenticate does a member's.
+	"ProveOperator":        {check: operatorCheck(), risk: always("confirm a person with their authenticator"), notForAgents: "confirm a person with their authenticator"},
+	"PlatformInvites":      {check: operatorCheck(), risk: notRisky, reads: true, notForAgents: "list platform invitations"},
+	"RevokePlatformInvite": {check: operatorCheck(), risk: always("revoke a platform invitation"), notForAgents: "revoke platform invitations"},
 	"JobTick":              {check: operatorCheck(), risk: notRisky},
 	// The box's one-time prefix rename pass (sheerglassd's loop).
 	"RenamePrefixes": {check: operatorCheck(), risk: notRisky},

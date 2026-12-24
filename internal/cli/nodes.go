@@ -38,3 +38,27 @@ func (c *CLI) joinToken(ctx context.Context, args []string) error {
 		api.JoinTokenValidity, what, tok)
 	return nil
 }
+
+// nodes runs `nodes approve-key`.
+func (c *CLI) nodes(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "approve-key" {
+		return unknownSub(args, c.newFlags("nodes approve-key", "nodes approve-key <node> <key-id>").usageError())
+	}
+	f := c.newFlags("nodes approve-key", "nodes approve-key <node> <key-id>")
+	pos, err := f.parse(args[1:])
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	if err := cl.ApproveNodeKey(ctx, pos[0], pos[1]); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "Approved key %s of node %s for this organisation. Once every organisation on the node has approved it, its secrets are sealed to it and the node is served again.\n", pos[1], pos[0])
+	return nil
+}

@@ -48,7 +48,7 @@ type imagesUsed struct{ ids, refs map[string]bool }
 // is then unknown, and no image may be taken for unused.
 func (d *Driver) imagesInUse(ctx context.Context) (imagesUsed, error) {
 	u := imagesUsed{ids: map[string]bool{}, refs: map[string]bool{}}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return u, fmt.Errorf("list containers: %w", err)
 	}
@@ -106,6 +106,15 @@ func splitRefs(repoTags, repoDigests []string) (tags, digests []string) {
 func (d *Driver) UntagImage(ctx context.Context, id, ref string) (deleted bool, err error) {
 	kept := func(why string) (bool, error) {
 		return false, fmt.Errorf("untag %s: %s: %w", ref, why, runtime.ErrImageKept)
+	}
+	// A pull beside the apply (imagejobs.go) may move a tag of the
+	// repository: kept while one is under way, or its image not yet
+	// reported. No job starts while this holds the jobs' lock.
+	j := d.jobs()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.pullUnderWay(ref) {
+		return kept("an image of its repository is being pulled")
 	}
 	r, err := d.cli.ImageInspect(ctx, ref)
 	if cerrdefs.IsNotFound(err) {

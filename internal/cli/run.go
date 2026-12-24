@@ -537,20 +537,29 @@ func (c *CLI) runsShow(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printJSON(c.Stdout, r)
 	}
+	// Every text from the server is shown escaped (termLine): a command, an
+	// actor or an error can hold what a terminal acts on.
 	w := c.Stdout
-	fmt.Fprintf(w, "run:      %s\napp:      %s\nservice:  %s\n", r.ID, r.App, r.Service)
+	fmt.Fprintf(w, "run:      %s\napp:      %s\nservice:  %s\n", termLine(r.ID), termLine(r.App), termLine(r.Service))
 	if r.Job != "" {
-		fmt.Fprintf(w, "job:      %s\n", r.Job)
+		fmt.Fprintf(w, "job:      %s\n", termLine(r.Job))
 	}
-	fmt.Fprintf(w, "trigger:  %s (%s)\nstate:    %s\n", r.Trigger, orDash(r.Actor), r.State)
+	fmt.Fprintf(w, "trigger:  %s (%s)\nstate:    %s\n", termLine(r.Trigger), termLine(orDash(r.Actor)), termLine(r.State))
 	if r.ExitCode != nil {
 		fmt.Fprintf(w, "exit:     %d\n", *r.ExitCode)
 	}
 	if r.Error != "" {
-		fmt.Fprintf(w, "error:    %s\n", r.Error)
+		fmt.Fprintf(w, "error:    %s\n", termLine(r.Error))
 	}
-	fmt.Fprintf(w, "image:    %s\ncommand:  %s\n", r.Image, strings.Join(r.Command, " "))
-	fmt.Fprintf(w, "env:      %s\nsecrets:  %s\n", orDash(strings.Join(r.EnvNames, ", ")), orDash(strings.Join(r.SecretNames, ", ")))
+	if r.Query {
+		fp := "(needs secrets.read)"
+		if r.QueryFingerprint != "" {
+			fp = r.QueryFingerprint
+		}
+		fmt.Fprintf(w, "query:    SQL fingerprint %s\n", termLine(fp))
+	}
+	fmt.Fprintf(w, "image:    %s\ncommand:  %s\n", termLine(r.Image), termLine(strings.Join(r.Command, " ")))
+	fmt.Fprintf(w, "env:      %s\nsecrets:  %s\n", termLine(orDash(strings.Join(r.EnvNames, ", "))), termLine(orDash(strings.Join(r.SecretNames, ", "))))
 	for _, t := range []struct {
 		name string
 		at   *time.Time

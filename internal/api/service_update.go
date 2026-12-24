@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -37,6 +38,11 @@ type UpdatePaths struct {
 	ReleaseConfig string
 	// Lock is the lock file whoever upgrades the box holds.
 	Lock string
+	// OldBackups is the root side's count of older upgrade backups that wait
+	// for the recovery key to be checked (upgrade.OldBackupsNote).
+	OldBackups string
+	// WentBack is root's copy of audit.went-back.json (audit.ReadWentBackOf).
+	WentBack string
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box
@@ -61,6 +67,10 @@ type UpdateInfo struct {
 	// AutoPatchPaused says why automatic updates install nothing although
 	// AutoPatch is on, and what to do; "" when nothing keeps them.
 	AutoPatchPaused string `json:"auto_patch_paused,omitempty"`
+	// OldBackups says that older upgrade backups on the box still hold the
+	// state database as plain text with a copy of the master key, and what to
+	// run; "" when none do.
+	OldBackups string `json:"old_backups,omitempty"`
 	// Security is whether the running version has a known security problem;
 	// null for whoever may not see it.
 	Security *SecurityState `json:"security"`
@@ -172,6 +182,7 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 		return nil, err
 	}
 	out.AutoPatchPaused = s.autoPatchPaused(org, out.AutoPatch)
+	out.OldBackups = s.oldBackups(org)
 	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
 	out.Last = s.lastUpgrade(s.now())
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
@@ -459,6 +470,24 @@ func (s *Service) PatchAvailable(org string) string {
 
 // updateWarning is Status's warnings when the box saw a release newer than
 // the running one, and a patch of the running minor beside it.
+// oldBackups is UpdateInfo.OldBackups for org: only the default
+// organisation's, as the box's updates are.
+func (s *Service) oldBackups(org string) string {
+	if !s.UpdatesOrg(org) || s.updatePaths.OldBackups == "" {
+		return ""
+	}
+	n, err := upgrade.ReadOldBackupsNote(s.updatePaths.OldBackups)
+	if err != nil {
+		logOnce("sheerglassd: update: " + s.updatePaths.OldBackups + " is unreadable and ignored")
+		return ""
+	}
+	if n.Waiting <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d older upgrade backups on the box still hold the state database as plain text, with a copy of the master key. "+
+		"With the recovery key at hand, run `sudo sheerglassd check-recovery-key` on the box: it encrypts them and removes those copies", n.Waiting)
+}
+
 func (s *Service) updateWarning(org string) []Warning {
 	v := s.UpdateAvailable(org)
 	if v == "" {

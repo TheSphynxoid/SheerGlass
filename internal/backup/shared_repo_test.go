@@ -146,7 +146,7 @@ func TestBackupSizeMeasuredWeeklyAndAddedBetween(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "backups/restic") || strings.Contains(string(b), "s3:") {
+	if strings.Contains(string(b), "backups/restic") || strings.Contains(string(b), "rest:") {
 		t.Errorf("state file names a repository: %s", b)
 	}
 	var st map[string]jobState
@@ -384,7 +384,7 @@ func TestPruneFailureIsLoggedNotReported(t *testing.T) {
 
 func TestSelfPrunesWeekly(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: testMaster})
 	if err != nil {
 		t.Fatal(err)
 	}

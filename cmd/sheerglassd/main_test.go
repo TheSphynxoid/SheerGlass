@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/ui"
 )
 
@@ -47,13 +49,13 @@ func defaultHolder() *settings.Holder {
 // its password generated once in the vault.
 func TestDataDriverIsPostgres(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, stateDB))
+	st, err := storetest.Open(t, filepath.Join(dir, stateDB))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	log := audit.New(st)
-	vault := secrets.New(log, make([]byte, secrets.KeySize))
+	vault := secrets.New(log)
 	ctx := context.Background()
 	sizes := config.DefaultSizes()
 	if _, err := allApps(st, "default").EnsureApp(ctx, "a"); err != nil {
@@ -76,12 +78,12 @@ func TestDataDriverIsPostgres(t *testing.T) {
 // A sizes setting without small (validation requires it, so only a
 // holder serving such a snapshot) is a clear error, not unlimited limits.
 func TestDataDriverNeedsSmallSize(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), stateDB))
+	st, err := storetest.Open(t, filepath.Join(t.TempDir(), stateDB))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	vault := secrets.New(audit.New(st), make([]byte, secrets.KeySize))
+	vault := secrets.New(audit.New(st))
 	h := settings.NewHolder("default", func(context.Context, string) (*settings.Snapshot, error) {
 		return &settings.Snapshot{Sizes: map[string]config.Size{"medium": {CPUs: 1, MemoryMB: 1024}}}, nil
 	})
@@ -118,7 +120,7 @@ func TestJoinTokenCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
+	st, err := openBoxState(t, cfg.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +190,7 @@ func TestInitWithBootstrapOnlyConfig(t *testing.T) {
 	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(dir, "state", stateDB))
+	st, err := openBoxState(t, filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +307,7 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 			t.Errorf("error lacks %q: %v", w, err)
 		}
 	}
-	st, err := store.Open(filepath.Join(dir, "state", stateDB))
+	st, err := openBoxState(t, filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +315,58 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 	var n int
 	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE key<>?`, autoPatchKey).Scan(&n); err != nil || n != 0 {
 		t.Errorf("settings rows beside init's = %d, %v", n, err)
+	}
+}
+
+// With a key that isn't the database's, serve and every command on the box
+// stop, say what to do, and change nothing.
+func TestAnotherMasterKeyIsRefused(t *testing.T) {
+	b := newBox(t)
+	if err := b.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadServer(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath, dbPath := filepath.Join(cfg.StateDir, masterKeyFile), filepath.Join(cfg.StateDir, stateDB)
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.InitMasterKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := b.readFile(t, b.boxToken)
+	asRoot(t, true)
+	for _, args := range [][]string{
+		{"serve", "-config", b.cfg},
+		{"box-token", "-config", b.cfg, "-box-token-file", b.boxToken},
+		{"revoke-legacy-tokens", "-config", b.cfg, "-box-token-file", b.boxToken},
+		{"join-token", "-config", b.cfg},
+	} {
+		err := run(args, &bytes.Buffer{})
+		if !errors.Is(err, store.ErrWrongMasterKey) {
+			t.Errorf("%s with another key: %v", args[0], err)
+			continue
+		}
+		for _, want := range []string{keyPath, "nothing was changed", "The master key is missing"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the error lacks %q: %v", args[0], want, err)
+			}
+		}
+	}
+	if after, err := os.ReadFile(dbPath); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the database changed (%v)", err)
+	}
+	if fi, err := os.Stat(dbPath + "-wal"); err == nil && fi.Size() > 0 {
+		t.Error("something was written to the write-ahead log")
+	}
+	if b.readFile(t, b.boxToken) != box {
+		t.Error("box.token changed")
 	}
 }
 
@@ -449,10 +503,10 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 		`INSERT INTO nodes(id, name, arch, location, availability, cpus, memory_mb, disks, gpus, last_seen)
 			VALUES('n-1', 'box', 'amd64', 'datacenter', 'always-on', 4, 8192, '[]', '[]', 0)`,
 		`INSERT INTO node_grants(node_id, org_id, created_at, created_by) VALUES('n-1', 'default', 0, 'test')`,
-		`INSERT INTO specs(org_id, app, version, raw, digest, created_at) VALUES('default', 'blog', 1, 'name: [broken', 'x', 0)`,
+		`INSERT INTO specs(org_id, app, version, raw, created_at) VALUES('default', 'blog', 1, 'name: [broken', 0)`,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation) VALUES('default', 'blog', 'n-1', '{}', 'd-1', 1)`,
 	} {
-		if _, err := store.Unscoped(s.st, "test").ExecContext(ctx, q); err != nil {
+		if err := storetest.Exec(ctx, s.st, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -474,6 +528,34 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("warnings = %+v, want a setting-apply warning", st.Warnings)
+	}
+}
+
+// A damaged audit entry is reported by audit --verify; it doesn't stop the
+// server from starting.
+func TestServeStartsWithADamagedAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := legacyConfig(t, dir, "") // its import looks for its marker in the log
+	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	start := func() error {
+		s, err := openServer(ctx, cfgPath, &bytes.Buffer{})
+		if err != nil {
+			return err
+		}
+		defer s.st.Close()
+		if _, _, err = s.start(ctx, &bytes.Buffer{}); err != nil {
+			return err
+		}
+		_, err = store.Unscoped(s.st, "damage the log").ExecContext(ctx, `UPDATE audit SET data_enc=old_hashes_enc`)
+		return err
+	}
+	for i := range 2 {
+		if err := start(); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
 	}
 }
 

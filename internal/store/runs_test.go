@@ -3,9 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -71,7 +71,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	var isNull bool
-	if err := s.db.QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r1'`).Scan(&isNull); err != nil || !isNull {
+	if err := s.db.QueryRow(`SELECT pending_env_enc IS NULL FROM runs WHERE id='r1'`).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("pending_env not NULL: %v %v", isNull, err)
 	}
 	// A run with no pending env stores NULL too.
@@ -80,7 +80,7 @@ func TestRunPendingEnvClearedOnFetch(t *testing.T) {
 	if err := scopeAll(s, "default").InsertRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.QueryRow(`SELECT pending_env IS NULL FROM runs WHERE id='r2'`).Scan(&isNull); err != nil || !isNull {
+	if err := s.db.QueryRow(`SELECT pending_env_enc IS NULL FROM runs WHERE id='r2'`).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("empty pending_env not NULL")
 	}
 	// A run never fetched cannot start.
@@ -141,9 +141,8 @@ func TestAppendRunOutputKeepsTailAndRejectsWrongOffset(t *testing.T) {
 		}
 		off = end
 	}
-	var stored int
-	if err := s.db.QueryRow(`SELECT length(output) FROM runs WHERE id='r1'`).Scan(&stored); err != nil || stored != MaxRunOutput {
-		t.Fatalf("stored = %d %v", stored, err)
+	if stored := plainOf(t, s, "runs", "output", `id='r1'`); len(stored) != 1 || len(stored[0]) != MaxRunOutput {
+		t.Fatalf("stored = %d values", len(stored))
 	}
 	data, start, tot, err := scopeAll(s, "default").RunOutput(ctx, "r1", 0)
 	if err != nil || tot != int64(total) || start != int64(total-MaxRunOutput) || !bytes.Equal(data, all[total-MaxRunOutput:]) {
@@ -397,26 +396,11 @@ func TestJobState(t *testing.T) {
 }
 
 func TestMigration0015OnExistingDB(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scopeAll(s, "default").PutSpec(context.Background(), "a", []byte("x"), "d"); err != nil {
-		t.Fatal(err)
-	}
-	// Rewind to the state before 0015: no tables, migration forgotten.
-	for _, q := range []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version=15`} {
-		if _, err := s.db.Exec(q); err != nil {
+	s := openAtVersion(t, 14, func(db *sql.DB) {
+		if _, err := db.Exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES('default','a',1,'x','d',1)`); err != nil {
 			t.Fatal(err)
 		}
-	}
-	s.Close()
-	s, err = Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	})
 	if _, v, err := scopeAll(s, "default").LatestSpec(context.Background(), "a"); err != nil || v != 1 {
 		t.Fatalf("existing data lost: %d %v", v, err)
 	}

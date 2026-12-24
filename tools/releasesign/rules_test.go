@@ -664,59 +664,82 @@ func TestNoticeRuleWarnsOfSize(t *testing.T) {
 	r.warns("notice-rule", "v0.19.0", "500 fixes")
 }
 
-func TestBranchRule(t *testing.T) {
+func TestBranchRule(t *testing.T) { // from v1.0 on, where an older minor gets patches
 	t.Parallel()
 	r := newTestRepo(t)
-	r.release("v0.18.0")
+	r.release("v1.18.0")
 	r.push("main")
-	r.passes("branch-rule", "v0.18.0")
-	r.release("v0.18.3")
-	r.release("v0.18.4")
-	r.refuses("branch-rule", "v0.18.4", "main") // not pushed there
+	r.passes("branch-rule", "v1.18.0")
+	r.release("v1.18.3")
+	r.release("v1.18.4")
+	r.refuses("branch-rule", "v1.18.4", "main") // not pushed there
 	r.push("main")
-	r.passes("branch-rule", "v0.18.4")
-	r.release("v0.19.0")
-	r.release("v0.19.1")
+	r.passes("branch-rule", "v1.18.4")
+	r.release("v1.19.0")
+	r.release("v1.19.1")
 	r.push("main")
-	r.passes("branch-rule", "v0.19.0")
-	r.passes("branch-rule", "v0.19.1")
+	r.passes("branch-rule", "v1.19.0")
+	r.passes("branch-rule", "v1.19.1")
 
 	// The fix for the older minor, before and after its branch is pushed.
-	r.branch("release/v0.18", "v0.18.4")
-	r.release("v0.18.5")
-	r.refuses("branch-rule", "v0.18.5", "release/v0.18")
+	r.branch("release/v1.18", "v1.18.4")
+	r.release("v1.18.5")
+	r.refuses("branch-rule", "v1.18.5", "release/v1.18")
 	r.push("other")
-	r.push("release/v0.17")
-	r.refuses("branch-rule", "v0.18.5", "release/v0.18")
-	r.push("release/v0.18")
-	r.passes("branch-rule", "v0.18.5")
+	r.push("release/v1.17")
+	r.refuses("branch-rule", "v1.18.5", "release/v1.18")
+	r.push("release/v1.18")
+	r.passes("branch-rule", "v1.18.5")
 
 	// Without the release before it.
-	r.branch("short", "v0.18.3")
-	r.release("v0.18.6")
-	r.push("release/v0.18")
-	r.refuses("branch-rule", "v0.18.6", "v0.18.5")
+	r.branch("short", "v1.18.3")
+	r.release("v1.18.6")
+	r.push("release/v1.18")
+	r.refuses("branch-rule", "v1.18.6", "v1.18.5")
 
 	// The newest minor is released from main only.
-	r.branch("release/v0.19", "v0.19.1")
-	r.release("v0.19.2")
-	r.push("release/v0.19")
-	r.refuses("branch-rule", "v0.19.2", "main")
+	r.branch("release/v1.19", "v1.19.1")
+	r.release("v1.19.2")
+	r.push("release/v1.19")
+	r.refuses("branch-rule", "v1.19.2", "main")
 
 	// A maintenance branch that took in main holds a newer release.
-	r.checkout("release/v0.18")
+	r.checkout("release/v1.18")
 	gitIn(t, r.dir, "merge", "-q", "-X", "ours", "-m", "merge", "main")
-	r.release("v0.18.7")
-	r.push("release/v0.18")
-	r.refuses("branch-rule", "v0.18.7", "v0.19.")
+	r.release("v1.18.7")
+	r.push("release/v1.18")
+	r.refuses("branch-rule", "v1.18.7", "v1.19.")
 
-	r.refuses("branch-rule", "v0.18", "not a release tag")
-	r.refuses("branch-rule", "v0.18.9", "v0.18.9") // no such tag
+	r.refuses("branch-rule", "v1.18", "not a release tag")
+	r.refuses("branch-rule", "v1.18.9", "v1.18.9") // no such tag
 }
 
-// SECURITY.md promises fixes for two minors, the older one for 30 days.
-// More is allowed, but whoever approves the release is told.
+// From v1.0 on, SECURITY.md promises fixes for two minors, the older one for
+// 30 days. More is allowed, but whoever approves the release is told.
 func TestBranchRuleWarnsPastThePromise(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.release("v1.18.0")
+	r.release("v1.19.0")
+	r.push("main")
+	r.branch("release/v1.18", "v1.18.0")
+	r.release("v1.18.1")
+	r.push("release/v1.18")
+	for days, want := range map[int]int{29: 0, 31: 1} {
+		w, err := branchRule(r.dir, "v1.18.1", time.Now().AddDate(0, 0, days))
+		if err != nil || len(w) != want {
+			t.Errorf("after %d days: %v, %v; want %d warnings", days, w, err, want)
+		}
+	}
+	r.checkout("main")
+	r.release("v1.20.0")
+	r.push("main")
+	r.warns("branch-rule", "v1.18.1", "v1.20")
+}
+
+// Before v1.0, SECURITY.md promises fixes for the newest minor alone: a patch
+// of an older one is told at once, whatever the days.
+func TestBranchRuleBeforeOneTellsOfAnOlderMinor(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
 	r.release("v0.18.0")
@@ -725,16 +748,12 @@ func TestBranchRuleWarnsPastThePromise(t *testing.T) {
 	r.branch("release/v0.18", "v0.18.0")
 	r.release("v0.18.1")
 	r.push("release/v0.18")
-	for days, want := range map[int]int{29: 0, 31: 1} {
+	for _, days := range []int{0, 29, 31} {
 		w, err := branchRule(r.dir, "v0.18.1", time.Now().AddDate(0, 0, days))
-		if err != nil || len(w) != want {
-			t.Errorf("after %d days: %v, %v; want %d warnings", days, w, err, want)
+		if err != nil || len(w) != 1 || !strings.Contains(w[0], "v1.0") {
+			t.Errorf("after %d days: %v, %v; want one warning naming v1.0", days, w, err)
 		}
 	}
-	r.checkout("main")
-	r.release("v0.20.0")
-	r.push("main")
-	r.warns("branch-rule", "v0.18.1", "v0.20")
 }
 
 func TestPatchRuleOnAMaintenanceBranch(t *testing.T) {
@@ -874,4 +893,28 @@ func quoted(v string) string {
 		return ""
 	}
 	return strconv.Quote(v)
+}
+
+// The origins file begins with what it is, and the form of a harmless copy
+// right after the sentence that introduces it.
+func TestOriginsHeaderReadsInOrder(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "release", "security-origins.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(l, "#") {
+			break
+		}
+		head = append(head, l)
+	}
+	if len(head) == 0 || !strings.HasPrefix(head[0], "# The commit that brought each flaw") {
+		t.Fatalf("the file begins %q", head)
+	}
+	for i, l := range head {
+		if strings.HasPrefix(l, "#   <id> <copy> harmless") && (i == 0 || !strings.HasSuffix(head[i-1], "A copy that did no harm:")) {
+			t.Errorf("the form of a harmless copy is line %d, not right after the sentence that introduces it: %q", i+1, head)
+		}
+	}
 }

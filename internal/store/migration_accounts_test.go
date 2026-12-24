@@ -41,7 +41,7 @@ func openAt0015(t *testing.T, fn func(db *sql.DB)) *Store {
 	}
 	fn(raw)
 	raw.Close()
-	s, err := Open(p)
+	s, err := Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestMigration0016CarriesOwnerTokens(t *testing.T) {
 func TestPrefixAvoidsAppNames(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
-	if _, err := scopeAll(s, "default").PutSpec(ctx, "galeri", []byte("a"), "d"); err != nil {
+	if _, err := scopeAll(s, "default").PutSpec(ctx, "galeri", []byte("a")); err != nil {
 		t.Fatal(err)
 	}
 	old := newPrefix

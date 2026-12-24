@@ -124,7 +124,9 @@ func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignIn
 			}
 		}
 	}
-	cookie, err := u.sessions.Create(r.Context(), org, res.AccountID, name)
+	// Only while the password is still the one checked: a change that
+	// committed meanwhile ended every other sign-in.
+	cookie, err := u.sessions.SignedIn(r.Context(), org, res.AccountID, name, res.StillValid)
 	if err != nil {
 		return err
 	}
@@ -157,6 +159,10 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, _ *request) {
 		return
 	}
 	switch err := u.startSession(w, r, res, req.Account, p.Next); {
+	case api.IsUnauthenticated(err):
+		log.Printf("sheerglassd: ui: refused a sign-in from %s: the password changed meanwhile", remoteIP(r))
+		p.Refused = true
+		render(w, r, http.StatusUnauthorized, pages.SignInPage(p))
 	case errors.Is(err, errNoOrganisation):
 		p.Message = err.Error()
 		render(w, r, http.StatusForbidden, pages.SignInPage(p))

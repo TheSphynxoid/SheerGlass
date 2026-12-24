@@ -30,6 +30,8 @@ func (c *CLI) secret(ctx context.Context, args []string) error {
 			return c.secretList(ctx, args[1:])
 		case "reveal":
 			return c.secretReveal(ctx, args[1:])
+		case "export":
+			return c.secretExport(ctx, args[1:])
 		case "delete":
 			return c.secretDelete(ctx, args[1:], "secret delete", "<app> <NAME>", 2,
 				func(cl *api.Client, p []string) (*api.SecretDeletePlan, error) {
@@ -38,7 +40,7 @@ func (c *CLI) secret(ctx context.Context, args []string) error {
 				func(cl *api.Client, p []string, plan string) error { return cl.DeleteSecret(ctx, p[0], p[1], plan) })
 		}
 	}
-	return unknownSub(args, errors.New("usage: sheerglass secret set|fill|reveal|list|delete <app> [<NAME>]"))
+	return unknownSub(args, errors.New("usage: sheerglass secret set|fill|reveal|export|list|delete <app> [<NAME>]"))
 }
 
 // secretDelete is "<what> <args>" (n of them, the secret's name last): it
@@ -278,6 +280,29 @@ func (c *CLI) secretReveal(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(c.Stdout, value)
 	return nil
+}
+
+// secretExport prints every secret of an app as a .env file on stdout, and
+// nothing else there: `sheerglass secret export shop > .env`.
+func (c *CLI) secretExport(ctx context.Context, args []string) error {
+	f := c.newFlags("secret export", "secret export <app>")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	out, err := cl.ExportSecrets(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(c.Stdout, out.Env)
+	return err
 }
 
 // secretList prints an app's secret names and when each was last set;

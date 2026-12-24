@@ -50,6 +50,10 @@ type TargetInfo struct {
 	Name            string
 	Offbox          bool
 	PricePerGBMonth float64 // 0 = unknown
+	// NoKeys says that the environment restic runs in for it lacks its
+	// repository's access keys (NoKeysReason), "" when it has them or needs
+	// none. It is shown until a backup to the target succeeds.
+	NoKeys string
 }
 
 // Status is one resource's backup state. Resource is "<app>/<resource>".
@@ -74,6 +78,10 @@ type Status struct {
 	// is the latest of them.
 	PreMoveSnapshots int       `json:"pre_move_snapshots,omitempty"`
 	PreMoveLastOK    time.Time `json:"pre_move_last_ok,omitzero"`
+	// NoKeys says that a target's repository needs access keys that the
+	// environment restic runs in lacks, and which drop-in gives them; shown
+	// until a backup there succeeds. It names variables, never a value.
+	NoKeys string `json:"no_keys,omitempty"`
 }
 
 // Compute derives a resource's status from its runs on its current
@@ -133,6 +141,11 @@ func Compute(resource string, off bool, targets []TargetInfo, runs []Result, now
 			if st.LastError == "" {
 				st.LastError = r.Kind + " on " + r.Target + " failed"
 			}
+		}
+	}
+	for _, t := range targets {
+		if l, ok := latest[key{t.Name, KindBackup}]; t.NoKeys != "" && st.NoKeys == "" && (!ok || !l.OK) {
+			st.NoKeys = t.NoKeys
 		}
 	}
 	var cost float64

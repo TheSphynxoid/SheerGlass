@@ -57,8 +57,8 @@ func adminToken(t *testing.T, f *fixture, o, name string) string {
 }
 
 var selfConf = config.BackupConf{Schedule: "0 3 * * *", SelfTarget: "offsite", Targets: []config.TargetConf{
-	{Name: "offsite", Repo: "s3:https://s3.example.com/self", PasswordSecret: "OFFSITE_PW", Offbox: true},
-	{Name: "b2", Repo: "s3:https://s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
+	{Name: "offsite", Repo: "rest:https://backup.example.com/self", PasswordSecret: "OFFSITE_PW", Offbox: true},
+	{Name: "b2", Repo: "rest:https://backup.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
 }}
 
 func TestBoxSecretNeedsOperator(t *testing.T) {
@@ -291,7 +291,7 @@ func TestSettingsVaultNamesOnlyThroughSettings(t *testing.T) {
 // when the off-box self target's password secret is that name.
 func TestLocalPasswordNotReplacedAsBoxSecret(t *testing.T) {
 	conf := config.BackupConf{Schedule: "0 3 * * *", SelfTarget: "offsite", Targets: []config.TargetConf{
-		{Name: "offsite", Repo: "s3:https://s3.example.com/self", PasswordSecret: backup.LocalPasswordSecret, Offbox: true},
+		{Name: "offsite", Repo: "rest:https://backup.example.com/self", PasswordSecret: backup.LocalPasswordSecret, Offbox: true},
 	}}
 	f := newBackupFixture(t, conf)
 	ctx := context.Background()
@@ -316,9 +316,33 @@ func TestLocalPasswordNotReplacedAsBoxSecret(t *testing.T) {
 // from the old apps route).
 func TestPlatformRouteRefusalWording(t *testing.T) {
 	f := newBackupFixture(t, selfConf)
-	err := f.srv.Service().SetPlatformSecret(context.Background(), adminOf(org), "B2_RESTIC_PASSWORD", "v")
+	_, err := f.srv.Service().SetPlatformSecret(context.Background(), adminOf(org), "B2_RESTIC_PASSWORD", "v")
 	wantForbidden(t, "admin", err, "setting a box secret needs an operator")
 	if err != nil && strings.Contains(err.Error(), "B2_RESTIC_PASSWORD is a box secret") {
 		t.Errorf("the refusal calls B2_RESTIC_PASSWORD a box secret: %v", err)
+	}
+}
+
+// The answer to a new local restic password says what the old one is still
+// needed for, when the old one couldn't be read and so wasn't compared.
+func TestReplacingAnUnreadablePasswordSaysWhatNeedsTheOldOne(t *testing.T) {
+	for _, path := range []string{"/v1/backups/secrets/", "/v1/apps/_platform/secrets/"} {
+		f := newFixture(t, time.Second)
+		ctx := context.Background()
+		path += backup.LocalPasswordSecret
+		if code, notice, _ := putSecret(t, f, path, f.owner.Token, "the-first-one"); code != http.StatusNoContent || strings.Contains(notice, "old password") {
+			t.Errorf("%s, with none before: %d %q", path, code, notice)
+		}
+		damageCell(t, f, "secrets", "value_enc", "org_id=? AND app=? AND name=?", org, backup.PlatformApp, backup.LocalPasswordSecret)
+		code, notice, _ := putSecret(t, f, path, f.owner.Token, "another-one")
+		if code != http.StatusNoContent || !strings.Contains(notice, "Backups made with the old password still need the old password") || strings.Contains(notice, "another-one") {
+			t.Errorf("%s, over one that can't be read: %d %q", path, code, notice)
+		}
+		if code, _, _ := putSecret(t, f, path, f.owner.Token, "a-third"); code != http.StatusConflict {
+			t.Errorf("%s, over one that can be read: %d, want 409", path, code)
+		}
+		if got, err := f.vault.Resolve(ctx, allApps(f.st, org), backup.PlatformApp, backup.LocalPasswordSecret); err != nil || got != "another-one" {
+			t.Errorf("%s: the password was not kept: %v", path, err)
+		}
 	}
 }

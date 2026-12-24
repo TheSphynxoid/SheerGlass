@@ -33,6 +33,10 @@ type NodeEffect struct {
 	// raised: the recompose stored a new assignment (its generation
 	// raised).
 	raised bool
+	// others is the recreated and removed containers of apps (never the
+	// box's platform), by the organisation their sheerglass.org label
+	// names: a settings save tells each organisation but its own.
+	others map[string][]string
 }
 
 // Text describes e in one line: "Recreates sg-caddy on box.", "Starts
@@ -58,6 +62,19 @@ func (e NodeEffect) Text() string {
 		return fmt.Sprintf("No containers change on %s.", e.Node)
 	}
 	return strings.Join(parts, " ")
+}
+
+// noteOther adds c to e.others under its organisation, unless it is one of
+// the box's platform containers or names none.
+func (e *NodeEffect) noteOther(c model.Container) {
+	o := c.Labels[resolve.LabelOrg]
+	if o == "" || c.Labels[resolve.LabelApp] == resolve.PlatformApp {
+		return
+	}
+	if e.others == nil {
+		e.others = map[string][]string{}
+	}
+	e.others[o] = append(e.others[o], c.Name)
 }
 
 // joinAnd joins words as "a, b and c".
@@ -144,12 +161,12 @@ func (s *Service) recomposeIn(ctx context.Context, tx *store.Store, nodeIDs []st
 			}
 		}
 		node := tx.ForNode(id)
-		a, err := s.compose(ctx, tx, id, in)
+		a, kept, err := s.compose(ctx, tx, id, in)
 		if err != nil {
 			return nil, nil, err
 		}
 		// Config hashes are set (of plaintext); now seal.
-		if _, err := sealAssignment(ctx, node, a); err != nil {
+		if _, err := sealAssignment(ctx, tx, node, a, kept); err != nil {
 			return nil, nil, err
 		}
 		keepDeployments(old, a)
@@ -273,11 +290,13 @@ func diffAssignments(node string, old, a *model.Assignment) (NodeEffect, error) 
 			e.Started = append(e.Started, c.Name)
 		case h != c.ConfigHash:
 			e.Recreated = append(e.Recreated, c.Name)
+			e.noteOther(c)
 		}
 	}
 	for _, c := range old.Containers {
 		if !seen[c.Name] {
 			e.Removed = append(e.Removed, c.Name)
+			e.noteOther(c)
 		}
 	}
 	for _, p := range []struct {
@@ -316,10 +335,18 @@ func sameJSON(a, b any) (bool, error) {
 }
 
 // sameAssignment reports whether a has old's body: the same JSON once
-// both are encoded the same way (generation aside).
+// both are encoded the same way (generation aside, and the containers' app
+// ids: an assignment stored before they were sent is not made again for
+// them; the node knows those containers' apps by their labels until the
+// next change).
 func sameAssignment(old, a *model.Assignment) (bool, error) {
 	o, n := plainView(old), plainView(a)
 	o.Generation, n.Generation = 0, 0
+	for _, cs := range [][]model.Container{o.Containers, n.Containers} {
+		for i := range cs {
+			cs[i].AppID = ""
+		}
+	}
 	ob, err := json.Marshal(o)
 	if err != nil {
 		return false, err
@@ -376,6 +403,9 @@ func (s *Service) recomposeAll(ctx context.Context) ([]NodeEffect, error) {
 	var errs []error
 	for _, n := range nodes {
 		es, err := s.recompose(ctx, []string{n.ID}, nil, false)
+		if errors.Is(err, store.ErrKeyHeld) {
+			continue // its key awaits an approval; Status says so, and the approval recomposes it
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
 			continue

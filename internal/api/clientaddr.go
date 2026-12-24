@@ -42,9 +42,12 @@ func ClientAddr(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// limitAddr is addr as a key for per-address limits. On the public
-// listener an IPv6 address counts per /64, since a client controls its
-// whole /64 and a limit per /128 would be none. Audit entries keep the
+// limitAddr is addr as a key for the per-address limits that refuse. On
+// the public listener an IPv6 address counts per /64, since a client
+// controls its whole /64 and a limit per /128 would be none; not wider, as
+// a mobile carrier gives each of its subscribers a /64 of one shared /48,
+// and one of them must not get the others refused. What only slows, or
+// shares the codes from new places out, counts per /48 (slowAddr). Audit entries keep the
 // full address; the private listener keeps every address as it is (a
 // tailnet's IPv6 addresses share a /64 but belong to different machines).
 func limitAddr(ctx context.Context, addr string) string {
@@ -62,6 +65,21 @@ func limitAddr(ctx context.Context, addr string) string {
 	p, err := a.Prefix(64)
 	if err != nil {
 		return addr
+	}
+	return p.String()
+}
+
+// slowAddr is addr as a key for what only slows, or shares out: on the
+// public listener an IPv6 address counts per /48, which a client easily
+// holds whole (a tunnel broker gives one away); otherwise as limitAddr.
+func slowAddr(ctx context.Context, addr string) string {
+	a, err := netip.ParseAddr(addr)
+	if !IsPublic(ctx) || err != nil || !a.Unmap().Is6() {
+		return limitAddr(ctx, addr)
+	}
+	p, err := a.Unmap().Prefix(48)
+	if err != nil {
+		return limitAddr(ctx, addr)
 	}
 	return p.String()
 }

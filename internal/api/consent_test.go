@@ -93,11 +93,16 @@ func consentClient(t *testing.T, r *scopedReads, resources ...string) AuthorizeR
 }
 
 // consentActor is account's web session in org, as the consent pages
-// call the service.
+// call the service; the session is stored.
 func consentActor(t *testing.T, r *scopedReads, name, account string) Actor {
 	t.Helper()
 	access, err := r.svc.loadAccess(context.Background(), org, account)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The session lives: a consent is saved only while it does.
+	if _, err := store.Unscoped(r.f.st, "test").ExecContext(context.Background(), `INSERT OR IGNORE INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh-"+name, 1, 1, account); err != nil {
 		t.Fatal(err)
 	}
 	return Actor{Org: org, Name: name, Account: account, SessionHash: "sh-" + name, Source: "ui", Access: access}
@@ -122,7 +127,7 @@ func TestConsentAppOutsideScopeSameAsUnknown(t *testing.T) {
 	} else {
 		shopID = o.ID
 	}
-	if _, err := allApps(f.st, shopID).PutSpec(ctx, "z", []byte(scopedSpec("z", "z.example.net")), "d"); err != nil {
+	if _, err := allApps(f.st, shopID).PutSpec(ctx, "z", []byte(scopedSpec("z", "z.example.net"))); err != nil {
 		t.Fatal(err)
 	}
 	dee := consentActor(t, r, "dee", r.dee.Account)

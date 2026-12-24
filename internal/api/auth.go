@@ -220,6 +220,15 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 			return fmt.Errorf("%w: no node named %q is registered", errNoSuchNode, node)
 		}
 		id := nodes[i].ID
+		// Re-registering takes the node's key as org's: only once org
+		// approved the key its grant awaits.
+		holds, err := tx.NodeGrantHolds(ctx, id)
+		if err != nil {
+			return err
+		}
+		if h, held := holds[org]; held {
+			return grantHeldError{node: node, hold: h}
+		}
 		if err := tx.PutJoinToken(ctx, org, hashToken(tok), time.Now(), node); err != nil {
 			return err
 		}
@@ -231,6 +240,20 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 		return "", fmt.Errorf("api: create join token: %w", err)
 	}
 	return tok, nil
+}
+
+// grantHeldError refuses a replace token for a node whose grant to the
+// organisation awaits its approval of the node's key (hold: the key id,
+// or store.NoKeyHold).
+type grantHeldError struct{ node, hold string }
+
+func (e grantHeldError) Error() string {
+	if e.hold == store.NoKeyHold {
+		return fmt.Sprintf("node %q is granted to this organisation but awaits an owner's approval: "+
+			"approve it first with `sheerglass nodes approve-key %s %s`, then mint the token", e.node, e.node, e.hold)
+	}
+	return fmt.Sprintf("node %q is granted to this organisation but its key awaits an owner's approval: "+
+		"approve it first with `sheerglass nodes approve-key %s %s`, then mint the token", e.node, e.node, e.hold)
 }
 
 // createJoinToken issues a join token for org that re-binds no node.
@@ -495,12 +518,42 @@ func (s *Service) AuditRefusal(ctx context.Context, a Actor, route, permission, 
 	return s.auditRefusal(a.with(ctx), a.Org, a.Name, route, permission, app)
 }
 
+// maxRefusedApp is the most of an app's name, as a refused request names it,
+// that its auth.refuse entry keeps.
+const maxRefusedApp = 128
+
+// maxRefusedKeysPerCaller bounds the auth.refuse entries one caller writes
+// in a window with an app of its own: past it, one per route and permission.
+const maxRefusedKeysPerCaller = 64
+
 func (s *Service) auditRefusal(ctx context.Context, org, actor, route, permission, app string) error {
 	if org == "" {
 		return errors.New("api: audit refusal: org required")
 	}
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route,
-		Data: map[string]any{"permission": permission, "app": app}})
+	if len(app) > maxRefusedApp {
+		// It is what the caller sent: a refused request writes little.
+		app = cutAt(app, maxRefusedApp)
+	}
+	// Once per caller, route, permission and app in a window; a caller's
+	// keys past maxRefusedKeysPerCaller are one per route and permission.
+	key := refusalKey{log: org, group: org + "\x00" + actor, addr: route, name: app, reason: permission}
+	coarse := key
+	coarse.name = "*"
+	write, counted, summary := s.refusedWrites.take(time.Now(), key, coarse)
+	if summary > 0 {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "auth.refuse.counted", Target: "(window)",
+			Data: map[string]any{"counted": summary}}); err != nil {
+			return fmt.Errorf("api: audit refusal: %w", err)
+		}
+	}
+	if !write {
+		return nil
+	}
+	data := map[string]any{"permission": permission, "app": app}
+	if counted > 0 {
+		data["counted"] = counted
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route, Data: data})
 	if err != nil {
 		return fmt.Errorf("api: audit refusal: %w", err)
 	}

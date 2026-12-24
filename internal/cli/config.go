@@ -15,8 +15,12 @@ import (
 
 // Config is the CLI's config file.
 type Config struct {
-	// Server is the control plane URL, e.g. "http://100.64.0.1:7700".
+	// Server is the control plane URL, e.g. "https://100.64.0.1:7700".
 	Server string `yaml:"server"`
+	// InsecureHTTP is --insecure-http: plain http:// to an address that is
+	// not this machine's, with a warning. Never read from or saved to the
+	// file: it is asked for on each command.
+	InsecureHTTP bool `yaml:"-"`
 	// TokenFile holds the API token: one `sheerglass login` writes, or
 	// an owner or integration token.
 	TokenFile string `yaml:"token_file"`

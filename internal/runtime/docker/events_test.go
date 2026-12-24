@@ -36,7 +36,7 @@ func TestEventsFilter(t *testing.T) {
 			w.Write(append(b, '\n'))
 		}
 		managed := map[string]string{resolve.LabelManaged: "true", "name": "sg-a-web"}
-		run := map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-1", "name": "sg-a-web_run_1"}
+		run := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "a-web", resolve.LabelRun: "rn-1", "name": "sg-a-web_run_1"}
 		ev("die", managed)                       // counted
 		ev("health_status: unhealthy", managed)  // counted
 		ev("die", run)                           // a run container: skipped

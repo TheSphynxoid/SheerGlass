@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
 
 // The implicit default target: a repository on each node, under its data
@@ -140,10 +141,11 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) error {
 	if len(msg) > stderrTail {
 		msg = "..." + msg[len(msg)-stderrTail:]
 	}
+	// The exit status is wrapped, for its code (wrongPassword).
 	if msg == "" {
-		return fmt.Errorf("%s %s: %v", name, c.Args[0], err)
+		return fmt.Errorf("%s %s: %w", name, c.Args[0], err)
 	}
-	return fmt.Errorf("%s %s: %v: %s", name, c.Args[0], err, msg)
+	return fmt.Errorf("%s %s: %w: %s", name, c.Args[0], err, msg)
 }
 
 // Restic runs restic against targets: it creates a repository on first
@@ -156,9 +158,24 @@ type Restic struct {
 	// (DefaultRetryLock when 0; negative never waits). It is passed only
 	// to a restic that has the flag (see Version).
 	RetryLock time.Duration
+	// Names names repositories in the state file (RepoNamer); nil: a key of
+	// this process only.
+	Names *Namer
+	// Unit is what runs restic, as a failure for want of access keys names
+	// it: ServerUnit, AgentUnit, or Shell for a person's command.
+	Unit string
+	// Getenv reads restic's environment (os.Getenv when nil); tests replace
+	// it.
+	Getenv func(string) string
+	// Allow, when set, is asked before every restic command whether it may
+	// reach the repository repo: an error refuses the command, and nothing,
+	// the password least of all, is sent (the agent's: no repository inside
+	// a range an app's network pins).
+	Allow func(ctx context.Context, repo string) error
 
-	mu    sync.Mutex
-	ready map[string]bool // repositories known to exist
+	namesOnce sync.Once
+	mu        sync.Mutex
+	ready     map[string]bool // repositories known to exist
 
 	versionOnce sync.Once
 	version     [2]int // major, minor; zero when unknown
@@ -255,6 +272,9 @@ func (r *Restic) Repo(t model.BackupTarget) (string, error) {
 	return filepath.Join(r.DataRoot, filepath.FromSlash(t.Repo)), nil
 }
 
+// osGetenv is os.Getenv.
+var osGetenv = os.Getenv
+
 // isURL reports whether repo names a restic backend ("s3:...", "sftp:...",
 // "rest:https://..."), as opposed to a local path.
 func isURL(repo string) bool {
@@ -270,6 +290,53 @@ func isURL(repo string) bool {
 	return true
 }
 
+// probeWrite reports whether this process can write in dir: it makes a file
+// there and removes it. Tests replace it.
+var probeWrite = func(dir string) error {
+	f, err := os.CreateTemp(dir, ".sheerglass-write-")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
+}
+
+// CheckWritable refuses at once a repository in a local folder that this
+// process can't write: restic retries each write that fails for minutes
+// before it gives up, so a backup would seem to hang. A systemd unit writes
+// only the folders it names (the server its state folder), which is the usual
+// cause. It probes the folder restic writes first: the repository's locks, or
+// the nearest folder that is there. A repository that isn't a local folder
+// passes.
+func (r *Restic) CheckWritable(t model.BackupTarget) error {
+	repo, err := r.Repo(t)
+	if err != nil || isURL(repo) {
+		return err
+	}
+	dir := filepath.Join(repo, "locks")
+	for {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+	if err := probeWrite(dir); err != nil {
+		why := err.Error()
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			why = pe.Err.Error()
+		}
+		return fmt.Errorf("target %s: this process can't write the folder %s (%s), so restic could only retry. "+
+			"A systemd unit writes only the folders it names: give it this one with a drop-in (see \"Backup targets\" in docs/install.md)", t.Name, dir, why)
+	}
+	return nil
+}
+
 // Run runs restic args against t, creating its repository first if needed.
 func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
 	if err := r.Ensure(ctx, t); err != nil {
@@ -278,10 +345,18 @@ func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, s
 	return r.run(ctx, t, args, stdin, stdout)
 }
 
+// run runs restic once. A failure where the environment lacks the keys of
+// the repository's backend says that first (noKeys): it is the likeliest
+// cause. Restic runs all the same: it may find the keys another way.
 func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
 	repo, err := r.Repo(t)
 	if err != nil {
 		return err
+	}
+	if r.Allow != nil {
+		if err := r.Allow(ctx, repo); err != nil {
+			return fmt.Errorf("target %s: %w", t.Name, err)
+		}
 	}
 	if extra := r.lockArgs(ctx); len(extra) > 0 {
 		args = append(append([]string(nil), args...), extra...)
@@ -291,7 +366,11 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 	if err == nil {
 		return nil
 	}
-	return scrub(err, t.Password, repoSecret(repo))
+	err = scrub(err, t.Password, repoSecret(repo))
+	if why := r.noKeys(t.Name, repo); why != "" {
+		return &scrubbed{msg: why + " (restic: " + err.Error() + ")", err: errors.Unwrap(err)}
+	}
+	return err
 }
 
 // Ensure creates t's repository unless `restic cat config` finds it.
@@ -308,6 +387,9 @@ func (r *Restic) Ensure(ctx context.Context, t model.BackupTarget) error {
 	}
 	if err := r.run(ctx, t, []string{"cat", "config"}, nil, io.Discard); err != nil {
 		if ierr := r.run(ctx, t, []string{"init"}, nil, nil); ierr != nil {
+			if r.noKeys(t.Name, repo) != "" {
+				return ierr // it says why first; the read failed for the same
+			}
 			return fmt.Errorf("target %s: repository not readable (%v) and not created (%v)", t.Name, err, ierr)
 		}
 	}
@@ -338,6 +420,9 @@ func (r *Restic) Prune(ctx context.Context, t model.BackupTarget) error {
 // file name, and the tags) and returns the bytes it added to the
 // repository, read from restic's JSON summary (0 when restic printed none).
 func (r *Restic) Backup(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader) (int64, error) {
+	if err := r.CheckWritable(t); err != nil {
+		return 0, err
+	}
 	var sum summaryWriter
 	full := append([]string{"backup", "--json", "--quiet"}, args...)
 	if err := r.Run(ctx, t, full, stdin, &sum); err != nil {
@@ -446,12 +531,8 @@ type scrubbed struct {
 func (e *scrubbed) Error() string { return e.msg }
 func (e *scrubbed) Unwrap() error { return e.err }
 
+// scrub is err without any of secrets, in every form a tool may write one in
+// (redact.Secrets: a password URL-encoded in a repository URL among them).
 func scrub(err error, secrets ...string) error {
-	msg := err.Error()
-	for _, s := range secrets {
-		if s != "" {
-			msg = strings.ReplaceAll(msg, s, "[redacted]")
-		}
-	}
-	return &scrubbed{msg: msg, err: errors.Unwrap(err)}
+	return &scrubbed{msg: redact.Secrets(err.Error(), secrets...), err: errors.Unwrap(err)}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -99,6 +100,18 @@ const (
 	// its reports are read as usual. The agent itself stops saying that it
 	// applies after as long; this bound does not rely on it.
 	applyHoldMax = 2 * time.Hour
+	// applyStuckAfter is how long a node may be at work without a break
+	// before node.apply_stuck is raised: past what an apply takes, a pull
+	// of up to an hour included (runtime/docker's DefaultPullMax), while a
+	// pull the registry stops sending is given up after 5 minutes
+	// (DefaultPullStall). The
+	// node polls meanwhile, so it is not down; its organisations' deploys,
+	// runs and backups there wait.
+	applyStuckAfter = 90 * time.Minute
+	// applyStuckBreak is the break between two applies that ends a streak
+	// of work: shorter ones do not, so a node whose every apply ends, but
+	// that applies again soon after for long, is found stuck too.
+	applyStuckBreak = 15 * time.Minute
 	// failedHoldMax is how long after it failed a deployment holds back its
 	// down containers' service.down. It is deploy.failed's window: a second
 	// failure within it is not sent, so what it took down must be.
@@ -165,6 +178,7 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 	for _, n := range nodes {
 		if !nodeOnline(n, now) {
 			delete(s.watch.applying, n.ID)
+			delete(s.watch.busy, n.ID)
 			continue // offline: node.down speaks for it
 		}
 		// On every pass, whatever its report is good for: it counts how long
@@ -191,6 +205,12 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		}
 		if err := s.watchDisks(ctx, n, rep, now); err != nil {
 			errs = append(errs, fmt.Errorf("node %s: disks: %w", n.ID, err))
+		}
+		if err := s.watchNetworkConflicts(ctx, n, rep, now); err != nil {
+			errs = append(errs, fmt.Errorf("node %s: networks: %w", n.ID, err))
+		}
+		if err := s.watchGivenUpPulls(ctx, n, rep, now); err != nil {
+			errs = append(errs, fmt.Errorf("node %s: pulls: %w", n.ID, err))
 		}
 		if rep.ContainersUnknown {
 			continue // no information about its containers
@@ -235,8 +255,10 @@ func (s *Service) nodeApplies(ctx context.Context, n store.Node, now time.Time) 
 	}
 	if _, applying := s.follow.alive(nodeKey(n.ID)); !works && !applying {
 		delete(s.watch.applying, n.ID)
+		s.noteWork(n.ID, false, now)
 		return false, nil
 	}
+	s.noteWork(n.ID, true, now)
 	since, ok := s.watch.applying[n.ID]
 	if !ok || since.After(now) {
 		if s.watch.applying == nil {
@@ -246,6 +268,59 @@ func (s *Service) nodeApplies(ctx context.Context, n store.Node, now time.Time) 
 		s.watch.applying[n.ID] = since
 	}
 	return now.Sub(since) < applyHoldMax, nil
+}
+
+// workStreak is a node's work with no break of applyStuckBreak: how long
+// the passes found it at work, the last pass that did, and whether the
+// last pass did.
+type workStreak struct {
+	work     time.Duration
+	lastWork time.Time
+	lastPass time.Time
+	working  bool
+}
+
+// noteWork notes a pass at now that found node nodeID at work or not.
+func (s *Service) noteWork(nodeID string, working bool, now time.Time) {
+	st := s.watch.busy[nodeID]
+	if !working {
+		if st == nil {
+			return
+		}
+		if now.Sub(st.lastWork) >= applyStuckBreak {
+			delete(s.watch.busy, nodeID)
+			return
+		}
+		st.working, st.lastPass = false, now
+		return
+	}
+	// Two passes that found it at work count the time between them, however
+	// long: no pass found a break there.
+	if st == nil || now.Before(st.lastPass) || !st.working && now.Sub(st.lastWork) >= applyStuckBreak {
+		st = &workStreak{}
+		if s.watch.busy == nil {
+			s.watch.busy = map[string]*workStreak{}
+		}
+		s.watch.busy[nodeID] = st
+	} else if st.working {
+		st.work += now.Sub(st.lastPass)
+	}
+	st.working, st.lastWork, st.lastPass = true, now, now
+}
+
+// applyStuck reports whether node nodeID, as the last service watch found
+// it, has been at work for applyStuckAfter at now, its applies' short
+// breaks aside (noteWork).
+func (s *Service) applyStuck(nodeID string, now time.Time) bool {
+	st := s.watch.busy[nodeID]
+	if st == nil {
+		return false
+	}
+	work := st.work
+	if st.working && now.After(st.lastPass) {
+		work += now.Sub(st.lastPass) // it is at work still, as last found
+	}
+	return work >= applyStuckAfter
 }
 
 // serviceIncidents are the kinds closeGoneServices closes.
@@ -275,7 +350,7 @@ func (s *Service) closeGoneServices(ctx context.Context) error {
 // fragment that does not parse holds what it held: nothing of its app is
 // closed or dropped.
 func closeGoneServicesOf(ctx context.Context, sc *store.Scoped) error {
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // a damaged one does not parse below
 	if err != nil {
 		return err
 	}
@@ -390,6 +465,215 @@ func (s *Service) watchDisks(ctx context.Context, n store.Node, rep Report, now 
 	return errors.Join(errs...)
 }
 
+// watchNetworkConflicts raises node.network_conflict for each network n
+// reports in conflict (Report.NetworkConflicts), to the operators, naming
+// the app whose network it is and the range. The node keeps the network as
+// it is; the app's next deploy that pins the same range is refused
+// (checkPinConflicts).
+func (s *Service) watchNetworkConflicts(ctx context.Context, n store.Node, rep Report, now time.Time) error {
+	if len(rep.NetworkConflicts) == 0 {
+		return nil
+	}
+	whose, err := s.networkApps(ctx, n.ID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, c := range rep.NetworkConflicts {
+		// A spec that pins nothing: Docker chose the range (a network made
+		// before v0.20.0); nobody pinned it.
+		w, ok := whose[c.Network]
+		verb := " holds "
+		if ok && w.pins {
+			verb = " pins "
+		}
+		subject := "network " + c.Network + verb + c.Range
+		if ok {
+			subject = "app " + w.app + " of organisation " + w.org + ": network " + w.network + verb + c.Range
+		}
+		way := "with another free range pinned, or with none where it pins one now"
+		if !ok || !w.pins {
+			way = "with a free range pinned"
+		}
+		e := notify.Event{Kind: notify.NodeNetworkConflict, Box: true, Node: n.ID, NodeName: n.Name, Subject: subject, Link: "/platform",
+			Body: "The node keeps the network as it is, so nothing stops, and sends no login or backup into its range; " +
+				"the app's next deploy that pins the same range is refused. To free the range, the app's owner deploys it " +
+				way + ": that deploy makes the network again, " +
+				"which restarts the app's containers on it once (see \"A pinned range the node uses\" in docs/install.md)."}
+		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// pullGivenUpBody is node.pull_given_up's text.
+const pullGivenUpBody = "The node gave up having an image of this app: its registry sent too little of it, or did not answer, " +
+	"for too long. The node's other work went on meanwhile; the app's deploy failed, and the app runs as it was. " +
+	"The node " + pullRetryWhen + " If it keeps doing so, ask the app's owner to name an image their registry serves."
+
+// imageWaitMax bounds the quiet of an app that waits for its image: a
+// pull's own hour (runtime/docker's DefaultPullMax), and as long again for
+// its turn among the node's pulls. After it the usual alerts apply, what
+// the node says notwithstanding.
+const imageWaitMax = 2 * time.Hour
+
+// waitsQuietly reports whether a container of app whose reason is reason
+// waits for its image (waitsForImage) under a deployment of app that
+// started less than imageWaitMax before now: its being down is no
+// incident yet.
+func (s *Service) waitsQuietly(ctx context.Context, sc *store.Scoped, app, reason string, now time.Time) (bool, error) {
+	if !waitsForImage(reason) {
+		return false, nil
+	}
+	ds, err := sc.Deployments(ctx, app)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range ds {
+		if d.State == DeployRunning && now.Sub(d.StartedAt) < imageWaitMax {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// gaveUpImage reports whether reason, a container's in SheerGlass's words,
+// is an image the node gave up just now.
+func gaveUpImage(reason string) bool {
+	for _, r := range []string{reasonPullGivenUp, reasonCheckGivenUp} {
+		if _, end, ok := strings.Cut(r, "%s"); ok && strings.HasSuffix(reason, end) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitsForImage reports whether reason, a container's in SheerGlass's
+// words, says its app waits for an image the node is pulling: its deploy
+// is under way, and its containers being down is no incident (the pull is
+// bounded: runtime/docker's pull.go).
+func waitsForImage(reason string) bool {
+	rest, ok := strings.CutPrefix(reason, notAppliedYet)
+	if !ok {
+		return false
+	}
+	start, end, _ := strings.Cut(reasonPulling, "%s")
+	return (strings.HasPrefix(rest, start) && strings.HasSuffix(rest, end)) || rest == reasonAppWaits || rest == reasonNetworkWaits
+}
+
+// watchGivenUpPulls raises node.pull_given_up to the operators, once a day
+// per node and app, for each app whose containers n reports with a pull
+// given up, naming the app and its organisation.
+func (s *Service) watchGivenUpPulls(ctx context.Context, n store.Node, rep Report, now time.Time) error {
+	var names []string
+	for _, c := range rep.Containers {
+		if gaveUpImage(c.Error) {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	whose, err := s.containerApps(ctx, n.ID)
+	if err != nil {
+		return err
+	}
+	seen := map[networkOwner]bool{}
+	var errs []error
+	for _, name := range names {
+		w, ok := whose[name]
+		if !ok || seen[w] {
+			continue
+		}
+		seen[w] = true
+		e := notify.Event{Kind: notify.NodePullGivenUp, Box: true, Node: n.ID, NodeName: n.Name,
+			Subject: "app " + w.app + " of organisation " + w.org, Link: "/platform", Body: pullGivenUpBody}
+		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// containerApps is, by name on node nodeID, whose each container of an app
+// is (its organisation's slug and app), read as networkApps reads networks.
+func (s *Service) containerApps(ctx context.Context, nodeID string) (map[string]networkOwner, error) {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]networkOwner{}
+	for _, org := range orgs {
+		o, err := s.st.Org(ctx, org)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := nodeFragmentRows(ctx, s.watchScope(org), nodeID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			var f fragmentContainers
+			if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil {
+				continue
+			}
+			for _, c := range f.Containers {
+				for _, name := range []string{c.Name, c.PriorName} {
+					if name != "" {
+						out[name] = networkOwner{org: o.Slug, app: r.app}
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// networkOwner is whose a network on a node is: the organisation's slug,
+// the app, the network's name in its spec and whether its spec pins a
+// range (networkApps only).
+type networkOwner struct {
+	org, app, network string
+	pins              bool
+}
+
+// networkApps is, by name on node nodeID, whose each network of an app is,
+// read from every granted organisation's fragments there. A fragment that
+// can't be opened names none of its networks.
+func (s *Service) networkApps(ctx context.Context, nodeID string) (map[string]networkOwner, error) {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]networkOwner{}
+	for _, org := range orgs {
+		o, err := s.st.Org(ctx, org)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := nodeFragmentRows(ctx, s.watchScope(org), nodeID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			var f model.Assignment
+			if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil {
+				continue
+			}
+			for _, nw := range f.Networks {
+				short := nw.Labels[resolve.LabelNetwork]
+				if short == "" {
+					short = nw.Name
+				}
+				out[nw.Name] = networkOwner{org: o.Slug, app: r.app, network: short,
+					pins: nw.IPv4Subnet != "" || nw.IPv6Subnet != ""}
+			}
+		}
+	}
+	return out, nil
+}
+
 // fragmentContainers is what the service watch reads of a stored
 // fragment: its containers' names and labels (never their env, which may
 // hold sealed values).
@@ -407,7 +691,7 @@ type fragmentContainers struct {
 // that n is applying, so rep is how it was before.
 func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current, applying bool, now time.Time) error {
 	sc := s.watchScope(org)
-	frags, err := nodeFragments(ctx, sc, n.ID)
+	frags, err := nodeFragmentRows(ctx, sc, n.ID)
 	if err != nil {
 		return err
 	}
@@ -418,6 +702,10 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 	var errs []error
 	for _, fr := range frags {
 		if fr.app == resolve.PlatformApp {
+			continue
+		}
+		if fr.damaged != nil {
+			s.logDamaged(org, fr)
 			continue
 		}
 		var frag fragmentContainers
@@ -448,9 +736,14 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			if !present && c.PriorName != "" {
 				cs, present = states[c.PriorName]
 			}
+			waiting, err := s.waitsQuietly(ctx, sc, fr.app, cs.Error, now)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
 			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
 				state: cs, present: present, current: current, countsKnown: len(rep.Disks) > 0,
-				onPurpose: onPurpose, applying: applying, failedDeploy: failed}
+				onPurpose: onPurpose || waiting, applying: applying, failedDeploy: failed}
 			if err := s.watchContainer(ctx, sc, w, now); err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
 			}

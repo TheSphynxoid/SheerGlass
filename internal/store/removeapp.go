@@ -54,7 +54,8 @@ var removeOtherwise = map[string]string{
 	"notify_state":      "keys that name the app's id are deleted",
 
 	"volume_usage":     "by a recorded volume's name: without objects there is none",
-	"secret_data_keys": "the organisation's",
+	"data_keys":        "the organisation's (its vault and records keys) and the box's",
+	"audit_heads":      "the organisation's: the head of its audit log, which keeps the app's entries",
 	"settings":         "the organisation's",
 	"members":          "the organisation's; the caller removes those DropAppAccess leaves with no role",
 	"roles":            "the organisation's",

@@ -317,7 +317,7 @@ func TestPinNeverSentAsCredentialNorLogged(t *testing.T) {
 			t.Errorf("Authorization = %q, want the whole join token", h)
 		}
 	}
-	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT COALESCE(data,'') FROM audit`)
+	rows, err := storetest.Read(t, f.st).QueryContext(context.Background(), `SELECT COALESCE(data,'') FROM audit`)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {

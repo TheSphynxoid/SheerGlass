@@ -32,6 +32,7 @@ import (
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/versions"
 
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -70,15 +71,52 @@ type Driver struct {
 	// login's access to an image the node already has before using it.
 	// Nil, or an error for a pull of the box's own, fall back to AuthFile.
 	PullLogin func(ctx context.Context, ref, org string) (l *model.RegistryAuth, own bool, err error)
+	// HostNets reads what the node uses (its addresses and routes), live,
+	// before a network with a pinned subnet is made (pinned.go). New sets
+	// ReadHostNets; nil (tests) checks none.
+	HostNets func(ctx context.Context) ([]HostNet, error)
+	// ControlPlane is the control plane's addresses, which no pinned subnet
+	// may hold. Nil: none is known.
+	ControlPlane func(ctx context.Context) ([]netip.Addr, error)
+	// Resolvers reads the node's DNS resolvers, and LookupHost resolves a
+	// host the node reaches (a backup target's, a registry's), each at
+	// every pin check (reached.go); Getenv is the environment a backup
+	// target's endpoint may come from (os.Getenv when nil). New sets
+	// ReadResolvers and LookupHost; nil (tests) reads none.
+	Resolvers  func(ctx context.Context) ([]netip.Addr, error)
+	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	Getenv     func(string) string
+	// PullStall and PullMax are a pull's deadlines, of progress and in all
+	// (pull.go; DefaultPullStall and DefaultPullMax when 0), kept by Clock
+	// (clock.Real when nil).
+	PullStall, PullMax time.Duration
+	Clock              clock.Clock
 
 	// accessMu guards ownOrgs (organisations the control plane said own
 	// the node's login) and checked (org and image pairs whose access was
 	// shown, by a pull or a registry check with that organisation's login).
 	accessMu sync.Mutex
 	ownOrgs  map[string]bool
-	checked  map[string]bool
+	// imageJobs is the pulls and access checks made beside the apply
+	// (imagejobs.go), made once (jobsOnce).
+	imageJobs *imageJobs
+	jobsOnce  sync.Once
+	checked   map[string]bool
 
 	probe *http.Client
+
+	// pinsMu guards oldPins: whether each network made before labelPinned
+	// pins a range, by its spec at the last plan (sendguard.go).
+	pinsMu  sync.Mutex
+	oldPins map[string]bool
+
+	// failMu guards failMemo: the containers that failed in their app's
+	// turn, by name (appturns.go).
+	failMu   sync.Mutex
+	failMemo map[string]failNote
+	// crashHook, when set (tests), stops a stop-first update at the step
+	// it names (setaside.go), as an agent that died there.
+	crashHook func(step string) bool
 
 	// applyMu keeps StartRun and RemoveRun out of an Apply: between
 	// dropNetwork's check of a network's users and its removal, no run
@@ -92,6 +130,18 @@ type Driver struct {
 	mu      sync.Mutex
 	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
 	volumes map[string]string    // volume -> directory, from the last Apply
+	// RecordFile is where the driver keeps what it made and was told
+	// (ownRecord); empty keeps it in memory only. Logf, when set, reports a
+	// failure to read or write it.
+	RecordFile string
+	Logf       func(format string, args ...any)
+	own        recordState
+
+	// imageLabels is the labels of an image id (inspectImageLabels; tests
+	// set their own), remembered in imageLabelCache under labelMu.
+	imageLabels     func(ctx context.Context, id string) (map[string]string, error)
+	labelMu         sync.Mutex
+	imageLabelCache map[string]map[string]string
 }
 
 // httpCheck is an HTTP health check the agent probes itself.
@@ -113,14 +163,22 @@ func New(dataRoot string) (*Driver, error) {
 	}
 	d := newDriver(cli, dataRoot)
 	d.AuthFile = DefaultRegistryAuthFile
+	d.HostNets = ReadHostNets
+	d.Resolvers = ReadResolvers
+	d.LookupHost = LookupHost
 	return d, nil
 }
 
 func newDriver(cli *client.Client, dataRoot string) *Driver {
-	return &Driver{
+	d := &Driver{
 		cli: cli, DataRoot: dataRoot, HealthWait: DefaultHealthWait, PollEvery: 500 * time.Millisecond,
 		probe: probeClient(), checks: map[string]httpCheck{}, volumes: map[string]string{},
 	}
+	d.imageLabels = d.inspectImageLabels
+	if fakeImageLabels != nil {
+		d.imageLabels = fakeImageLabels
+	}
+	return d
 }
 
 // Close releases the client's connections.
@@ -140,6 +198,16 @@ type netPlan struct {
 	spec     model.NetworkSpec
 	existing *network.Summary // managed network of that name, if any
 	recreate bool
+	// conflict is the pinned range of an existing network, kept as it is,
+	// that overlaps what the node uses now (pinOverlap); invalid when none.
+	conflict netip.Prefix
+	// unread: the network pins a range, and what the node uses could not be
+	// read, so whether it conflicts is not known.
+	unread bool
+	// refused is why the network, new or to be made again with a pin, is
+	// not made (its pin overlaps what the node uses, or that can't be
+	// read): it and the apps whose containers join it are left as they are.
+	refused error
 }
 
 // Apply makes the managed objects match a. Every check that can refuse the
@@ -154,18 +222,27 @@ func (d *Driver) Apply(ctx context.Context, a *model.Assignment) (runtime.Report
 	return rep, err
 }
 
-func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Report) error {
+func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Report) (err error) {
 	event := func(format string, args ...any) { rep.Events = append(rep.Events, fmt.Sprintf(format, args...)) }
 
 	cs, err := order(a.Containers)
 	if err != nil {
 		return err
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	// What the assignment names is SheerGlass's, under the app it gives:
+	// recorded before anything is listed.
+	d.noteAssignment(cs)
+	// A stop-first update an agent died in is settled first (setaside.go).
+	d.recoverAside(ctx, cs, event)
+	// An update still under way (its new container not confirmed): its app
+	// waits as it is, and its deploy stays open.
+	pendingAside := d.asideNames()
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
 	}
 	all := list.Items
+	d.pruneRecord(all, cs)
 	nets, err := d.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return fmt.Errorf("list networks: %w", err)
@@ -175,7 +252,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	managed := map[string]container.Summary{}
 	for _, c := range all {
-		if isManaged(c.Labels, d.Selector) && !isRun(c.Labels) { // runs are outside reconcile
+		if isManaged(c.Labels, d.Selector) && !isRunContainer(c) { // runs are outside reconcile
 			managed[containerName(c)] = c
 		}
 	}
@@ -193,10 +270,34 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 
-	plans, err := d.planNetworks(ctx, a.Networks, nets.Items)
+	plans, err := d.planNetworksFor(ctx, a, nets.Items)
 	if err != nil {
 		return err
 	}
+	d.notePins(plans)
+	rep.NetworkConflicts = planConflicts(plans)
+	// The apps held back by a network the node refused (heldApps).
+	hold := heldApps{}
+	for _, p := range plans {
+		if p.refused == nil {
+			continue
+		}
+		for _, c := range a.Containers {
+			// The platform (Caddy) is not held for an app's network: it
+			// stays on the one there is, or joins none (heldroutes.go).
+			if slices.Contains(c.Networks, p.spec.Name) && !(isPlatform(c) && !isPlatformNet(p.spec)) {
+				hold.add(c, p.refused.Error())
+			}
+		}
+	}
+	for _, c := range cs {
+		// Under its prior name too: a rename waits for the update, so the
+		// replacement is never renamed before it is confirmed.
+		if pendingAside[c.Name] || (c.PriorName != "" && pendingAside[c.PriorName]) {
+			hold.wait(c, asidePending)
+		}
+	}
+	cs = platformOffRefused(cs, plans, nets.Items)
 	dirs, err := d.planVolumes(a.Volumes)
 	if err != nil {
 		return err
@@ -236,22 +337,54 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkStaticIPs(cs, a.Networks); err != nil {
 		return err
 	}
+	// The assignment is sound. Should the apply fail from here on (another
+	// container's image or port, a create), the containers of an app it no
+	// longer has anything of go all the same, as stale would have it at the
+	// end: one container that can't be applied never keeps a removed or
+	// moved app's old container, and the secrets in its env, on the node.
+	// An app that stays keeps every container until an apply gets through:
+	// its replacements may not exist yet.
+	defer func() {
+		if err != nil {
+			d.retireAfterFailure(ctx, all, cs, event)
+		}
+	}()
 	if err := checkPorts(ctx, all, portsToCheck(cs, holders)); err != nil {
 		return err
 	}
 	// Each organisation's use of an image is checked on its own: one
-	// organisation's access never stands for another's.
-	images, err := d.ensureImages(ctx, cs)
+	// organisation's access never stands for another's. One the node has
+	// not yet waits for a job beside the apply (imagejobs.go), its app held
+	// back as it was; one that can't be had holds back its app alone.
+	images, failed, waits := d.imagesFor(ctx, cs)
 	// What the node has is reported even when another image failed: the
 	// agent records it (imagerecord.go).
 	rep.Images = imageUses(cs, images)
-	if err != nil {
-		return err
+	for _, c := range cs {
+		if err := failed[c.Name]; err != nil {
+			hold.add(c, err.Error())
+		} else if why, ok := waits[c.Name]; ok {
+			hold.wait(c, why)
+		}
 	}
+	hold.close(cs)
+	// A network a held app's running container is on is not made again:
+	// the others that join it are held with it (holdNetworksOfHeld).
+	keptForHeld := d.holdNetworksOfHeld(plans, cs, managed, &hold)
+	// Caddy keeps the routes it has to a held app (heldroutes.go).
+	d.keepHeldRoutes(ctx, cs, managed, files, hold, event)
 
 	// Changes start here.
 	forced := map[string]bool{} // networks recreated: their containers are too
+	exists := map[string]bool{} // the networks there are once they are made
+	for _, n := range nets.Items {
+		exists[n.Name] = true
+	}
 	for _, p := range plans {
+		if p.refused != nil || hold.joins(cs, p.spec.Name) || keptForHeld[p.spec.Name] {
+			// Not made, nor made again: what a held app has stays as it is.
+			continue
+		}
 		if p.recreate {
 			if err := d.dropNetwork(ctx, p.existing, managed, event); err != nil {
 				return err
@@ -262,6 +395,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			if err := d.createNetwork(ctx, p.spec); err != nil {
 				return err
 			}
+			exists[p.spec.Name] = true
 			if p.recreate {
 				event("recreated network %s (subnet changed)", p.spec.Name)
 			} else {
@@ -279,12 +413,20 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	checks := map[string]httpCheck{}
+	d.mu.Lock()
 	for _, c := range cs {
+		// A held app's containers run as they were: so are their checks.
+		if _, ok := hold.why(c); ok {
+			if chk, ok := d.checks[c.Name]; ok {
+				checks[c.Name] = chk
+			}
+			continue
+		}
 		if h := c.Health; h != nil && h.HTTPPath != "" && len(h.Cmd) == 0 && len(c.Networks) > 0 {
 			checks[c.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
 		}
 	}
-	d.mu.Lock()
+	prevChecks := d.checks
 	d.checks = checks
 	d.mu.Unlock()
 
@@ -305,18 +447,22 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// container that has the old name now.
 	after := map[string]container.Summary{}
 	for _, c := range all {
-		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
+		if !isManaged(c.Labels, d.Selector) || isRunContainer(c) {
 			after[containerName(c)] = c
 		}
 	}
 	maps.Copy(after, managed)
 	renames := map[string]container.Summary{} // wanted name -> its container now
 	for _, c := range cs {
+		if c.PriorName != "" && pendingAside[c.PriorName] {
+			// Its update under the old name settles first (held above).
+			continue
+		}
 		if s, ok := renameSource(c, after, d.Selector); ok {
 			renames[c.Name] = s
 		} else if c.PriorName != "" && c.PriorName != c.Name {
 			_, have := managed[c.Name]
-			if old, ok := managed[c.PriorName]; have && ok && !isRun(old.Labels) {
+			if old, ok := managed[c.PriorName]; have && ok && !isRunContainer(old) {
 				event("container %s is kept under its old name beside %s while the assignment names it as %s's old name",
 					c.PriorName, c.Name, c.Name)
 			}
@@ -338,6 +484,28 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		d.mu.Unlock()
 	}
 
+	// A held app's containers are left as they are: none is created,
+	// changed, started or removed, its old ones included, and each is
+	// reported with why (Report.Held).
+	for _, c := range cs {
+		if _, ok := hold.why(c); !ok {
+			continue
+		}
+		if _, ok := held[c.Name]; ok {
+			continue
+		}
+		held[c.Name] = ""
+		if _, ok := managed[c.Name]; ok {
+			held[c.Name] = c.Name
+		}
+	}
+	for _, s := range all {
+		if id, ok := d.recordedApp(containerName(s)); ok && hold.has(id) {
+			skip[s.ID] = true
+		}
+	}
+	rep.Held = hold.reasons(cs)
+
 	// The networks a kept container may leave: the managed ones, every
 	// one of which still exists (stale ones go only after the containers).
 	managedNets := maps.Clone(wantNet)
@@ -355,6 +523,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for i, c := range cs {
 		if _, ok := held[c.Name]; ok {
 			steps[i] = step{act: actKeep, held: true}
+			if s, ok := managed[c.Name]; ok {
+				steps[i].ex = &s
+			}
 			continue
 		}
 		var ex *container.Summary
@@ -389,16 +560,22 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 		steps[i] = st
 	}
+	// What Caddy runs now, for an app held in its turn (keepRoutesAfter).
+	liveBefore := d.liveRoutes(ctx, cs, managed, files)
 	// Files are written before containers start; a changed Reload file of a
 	// kept container is picked up by the program watching it, in the
 	// directory it mounts. A rolled container's are written by the roll, to
 	// a directory of the new container's own, so the old one never sees
-	// them.
+	// them; so are those of a stop-first update of a running container,
+	// whose old one may be started again (replaceStopFirst).
 	for i, c := range cs {
 		fset, ok := files[c.Name]
 		st := steps[i]
-		if !ok || st.roll || st.held {
+		if !ok || st.roll || setsAside(st) || st.held && !keepsServing(c, st) {
 			continue
+		}
+		if st.held {
+			c = reloadOnly(c) // what it reads where it runs, nothing else
 		}
 		if st.act == actKeep || st.act == actStart {
 			ms, err := d.createdMounts(ctx, st.ex.ID)
@@ -415,65 +592,81 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			event("wrote file %s of container %s", p, c.Name)
 		}
 	}
-	for i, c := range cs {
-		act, why, ex := steps[i].act, steps[i].why, steps[i].ex
-		if steps[i].held {
-			continue
-		}
-		if act == actKeep || act == actStart {
-			if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
-				return err
-			}
-		}
-		if act == actKeep {
-			continue
-		}
-		var deps []string
-		for _, dep := range c.DependsOn {
-			if prior, ok := held[dep]; ok {
-				if prior == "" {
-					continue // there is none to wait for: it was not created
+	// Each app in its own turn, beside the others (appturns.go): one that
+	// fails is held back as it is, and the others go on.
+	var evMu sync.Mutex
+	turnEvent := func(format string, args ...any) {
+		evMu.Lock()
+		defer evMu.Unlock()
+		event(format, args...)
+	}
+	d.pruneFailures(cs)
+	var late lateHolds
+	turns := appTurns(cs)
+	errs := make([]error, len(turns))
+	var wg sync.WaitGroup
+	for t, turn := range turns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// A container skipped as what it depends on failed.
+			skipped := map[string]bool{}
+			for _, i := range turn {
+				c := cs[i]
+				if late.has(identityOf(c)) || slices.ContainsFunc(c.DependsOn, func(dep string) bool { return skipped[dep] }) {
+					skipped[c.Name] = true
+					continue
 				}
-				dep = prior // it runs under its old name
-			} else if !inAssignment[dep] {
+				err := d.applyStep(ctx, c, steps[i], held, inAssignment, dirs, files, managedNets, exists, turnEvent)
+				if err == nil {
+					continue
+				}
+				if ctx.Err() != nil {
+					errs[t] = err
+					return
+				}
+				late.add(c, containerWhy(err))
+				skipped[c.Name] = true
+			}
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if len(late.cs) > 0 {
+		before := maps.Clone(hold.apps)
+		for _, c := range late.cs {
+			hold.add(c, late.own[c.Name])
+		}
+		hold.close(cs)
+		// What a held app ran with stays its: its checks, its stale
+		// containers, Caddy's routes to it.
+		d.mu.Lock()
+		for _, c := range cs {
+			if _, ok := hold.why(c); !ok || before[identityOf(c)] {
 				continue
 			}
-			deps = append(deps, dep)
+			if chk, ok := prevChecks[c.Name]; ok {
+				d.checks[c.Name] = chk
+			} else {
+				delete(d.checks, c.Name)
+			}
 		}
-		if err := d.waitReady(ctx, c.Name, deps); err != nil {
-			return &containerErr{c.Name, err}
+		d.mu.Unlock()
+		for _, s := range all {
+			if id, ok := d.recordedApp(containerName(s)); ok && hold.has(id) {
+				skip[s.ID] = true
+			}
 		}
-		switch act {
-		case actStart:
-			if _, err := d.cli.ContainerStart(ctx, ex.ID, client.ContainerStartOptions{}); err != nil {
-				return &containerErr{c.Name, fmt.Errorf("start: %w", err)}
-			}
-			event("started container %s (was %s)", c.Name, ex.State)
-		case actRecreate:
-			if steps[i].roll {
-				if err := d.roll(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
-				return &containerErr{c.Name, err}
-			}
-			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
-				return &containerErr{c.Name, err}
-			}
-			event("recreated container %s stop-first (%s; %s)", c.Name, why, steps[i].mode)
-		case actCreate:
-			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
-				return &containerErr{c.Name, err}
-			}
-			event("created container %s", c.Name)
-		}
+		d.keepRoutesAfter(ctx, cs, liveBefore, files, heldHosts(cs, managed, hold, d.recordedApp), event)
+		rep.Held = hold.reasons(cs)
 	}
 
 	// The new containers are up: retire what the assignment no longer has.
 	// A roll's old container left by a crash drains with its service's
 	// stop_grace (staleGrace).
+	maps.Copy(skip, d.asideIDs())
 	for _, s := range stale(all, cs, d.Selector, skip) {
 		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
 			if cerrdefs.IsNotFound(err) {
@@ -502,6 +695,132 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	d.volumes = dirs
 	d.mu.Unlock()
 	return nil
+}
+
+// applyStep does step st with c, in its app's turn (apply). An error is
+// c's: its app is held back.
+func (d *Driver) applyStep(ctx context.Context, c model.Container, st step, held map[string]string, inAssignment map[string]bool,
+	dirs map[string]string, files map[string]fileSet, managedNets, exists map[string]bool, event func(string, ...any)) error {
+	act, why, ex := st.act, st.why, st.ex
+	if st.held {
+		if keepsServing(c, st) {
+			// The networks of the apps it serves that there are.
+			c.Networks = slices.DeleteFunc(slices.Clone(c.Networks), func(n string) bool { return !exists[n] })
+			return d.syncNetworks(ctx, c, *ex, managedNets, event)
+		}
+		return nil
+	}
+	if act != actKeep {
+		// A failure remembered for this config and deployment holds the
+		// app at once: nothing is tried, nor waited for.
+		if why, ok := d.failedBefore(ctx, c); ok {
+			return &containerErr{c.Name, errors.New(why)}
+		}
+	}
+	stopped := false
+	var waited []string
+	err := d.doStep(ctx, c, act, why, st, ex, held, inAssignment, dirs, files, managedNets, &stopped, &waited, event)
+	if err != nil && ctx.Err() == nil {
+		d.noteFailure(c, containerWhy(err), stopped, waited)
+	} else if err == nil && act != actKeep {
+		d.forgetFailure(c.Name)
+	}
+	return err
+}
+
+func (d *Driver) doStep(ctx context.Context, c model.Container, act action, why string, st step, ex *container.Summary, held map[string]string, inAssignment map[string]bool,
+	dirs map[string]string, files map[string]fileSet, managedNets map[string]bool, stopped *bool, waited *[]string, event func(string, ...any)) error {
+	if act == actKeep || act == actStart {
+		if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
+			return err
+		}
+	}
+	if act == actKeep {
+		return nil
+	}
+	var deps []string
+	for _, dep := range c.DependsOn {
+		if prior, ok := held[dep]; ok {
+			if prior == "" {
+				continue // there is none to wait for: it was not created
+			}
+			dep = prior // it runs under its old name
+		} else if !inAssignment[dep] {
+			continue
+		}
+		deps = append(deps, dep)
+	}
+	if err := d.waitReady(ctx, c.Name, deps); err != nil {
+		*waited = deps
+		return &containerErr{c.Name, err}
+	}
+	switch act {
+	case actStart:
+		if _, err := d.cli.ContainerStart(ctx, ex.ID, client.ContainerStartOptions{}); err != nil {
+			return &containerErr{c.Name, fmt.Errorf("start: %w", err)}
+		}
+		event("started container %s (was %s)", c.Name, ex.State)
+	case actRecreate:
+		if st.roll {
+			return d.roll(ctx, c, *ex, dirs, files[c.Name], event)
+		}
+		// Tried again only by a new deploy, should it fail: each try
+		// stops what runs for a moment.
+		*stopped = ex.State == container.StateRunning
+		if err := d.replaceStopFirst(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
+			return err
+		}
+		event("recreated container %s stop-first (%s; %s)", c.Name, why, st.mode)
+	case actCreate:
+		id, err := d.create(ctx, c, dirs, files[c.Name], 0)
+		if err != nil {
+			if id != "" {
+				// A new container that can't start is not kept: its app
+				// has nothing of it.
+				uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				d.removeContainer(uctx, id)
+				cancel()
+			}
+			return &containerErr{c.Name, err}
+		}
+		event("created container %s", c.Name)
+	}
+	return nil
+}
+
+// retireAfterFailure removes, after an apply that failed, the managed
+// containers of all (as listed before it) of the apps the assignment cs has
+// nothing of any more (staleAfterFailure). One already gone is passed over;
+// one that can't be removed now is tried again by the next apply.
+func (d *Driver) retireAfterFailure(ctx context.Context, all []container.Summary, cs []model.Container, event func(string, ...any)) {
+	for _, s := range d.staleAfterFailure(all, cs) {
+		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
+			continue
+		}
+		event("removed container %s (not in the assignment)", containerName(s))
+	}
+}
+
+// staleAfterFailure is what retireAfterFailure removes of all: of what
+// stale lists, the containers of an app that has no container in cs (one
+// removed, or moved elsewhere), the app being the one the driver's record
+// gives the container's name (recordedApp: the control plane's, from the
+// newest assignment that named it, followed through renames and moves),
+// never its running labels. A container of an app that cs still has stays
+// whatever its name (the failed apply may have been about to replace it,
+// under a new name, and the replacement does not exist), and so does one
+// the record does not know.
+func (d *Driver) staleAfterFailure(all []container.Summary, cs []model.Container) []container.Summary {
+	kept := map[appIdentity]bool{}
+	for _, c := range cs {
+		kept[identityOf(c)] = true
+		// And as a control plane that sends no app id gave it.
+		kept[appIdentity{Org: c.Labels[resolve.LabelOrg], App: c.Labels[resolve.LabelApp]}] = true
+	}
+	return slices.DeleteFunc(stale(all, cs, d.Selector, d.asideIDs()), func(s container.Summary) bool {
+		id, ok := d.recordedApp(containerName(s))
+		return !ok || kept[id]
+	})
 }
 
 // step is what apply does with one container: act (why), rolled
@@ -728,8 +1047,51 @@ func (d *Driver) adoptable(ctx context.Context, id string, c model.Container) (b
 // planNetworks decides which wanted networks to create or recreate. A
 // managed network is recreated only when its pinned subnets or IPv6 setting
 // differ, and never while a container SheerGlass does not manage uses it.
+//
+// A network that pins a subnet is made only over a range the node does not
+// use (checkPin, against what the node uses read now). A network whose pin
+// was taken away is made again (pinsDropped, takesNodeLink). One that pins a
+// range and is kept is checked the same way at every apply: a pin made
+// before the check existed, or a range the node took since, is a conflict
+// (netPlan.conflict), reported and kept as it is. Removing it would stop
+// its containers by surprise; the app's next deploy is refused until its
+// pin changes. When what the node uses can't be read, the apply's
+// conflicts are unknown (planConflicts), never none.
+//
+// planNetworks returns the first network refused (netPlan.refused) as an
+// error; Apply plans with planNetworksFor, which holds back only the apps
+// whose network was refused.
 func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, nets []network.Summary) ([]netPlan, error) {
+	plans, err := d.planNetworksFor(ctx, &model.Assignment{Networks: specs}, nets)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range plans {
+		if p.refused != nil {
+			return nil, p.refused
+		}
+	}
+	return plans, nil
+}
+
+// planNetworksFor is planNetworks for the networks of a, the assignment
+// being applied: what the node reaches is read for it. A network whose pin
+// the node refuses, or whose pin is checked against what can't be read, is
+// not made: netPlan.refused says why, and Apply holds back the apps whose
+// containers join it (heldApps). Every other error is the apply's.
+func (d *Driver) planNetworksFor(ctx context.Context, a *model.Assignment, nets []network.Summary) ([]netPlan, error) {
+	specs := a.Networks
 	var out []netPlan
+	var uses *nodeUses
+	var usesErr error
+	read := false
+	readUses := func() (*nodeUses, error) {
+		if !read {
+			uses, usesErr = d.readNodeUses(ctx, nets, a)
+			read = true
+		}
+		return uses, usesErr
+	}
 	for _, spec := range specs {
 		for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
 			if s == "" {
@@ -752,8 +1114,45 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 				p.existing = &nets[i]
 			}
 		}
-		if p.existing != nil && !networkMatches(spec, p.existing.Network) {
-			p.recreate = true
+		if p.existing != nil {
+			ex := p.existing.Network
+			p.recreate = !networkMatches(spec, ex) || pinsDropped(spec, ex)
+			if _, labelled := ex.Labels[labelPinned]; !p.recreate && !labelled && spec.IPv4Subnet == "" && spec.IPv6Subnet == "" {
+				// Made before the label: kept as it runs, never made again
+				// by itself; over what the node uses, a conflict. Its uses
+				// unread, not known: never "no conflict".
+				if u, err := readUses(); err == nil {
+					p.conflict = takesNodeLink(ex, u)
+				} else {
+					p.unread = true
+				}
+			}
+		}
+		pins := spec.IPv4Subnet != "" || spec.IPv6Subnet != ""
+		if (p.existing == nil || p.recreate) && pins {
+			u, err := readUses()
+			if err == nil {
+				err = u.unknownFor(spec)
+			}
+			if err != nil {
+				p.refused = fmt.Errorf("network %s: pinned range %s: %w", spec.Name, strings.Trim(pinnedLabel(spec), ","), err)
+				p.unread = true
+			} else if r, err := pinOverlap(spec, nets, u); err != nil {
+				p.refused, p.conflict = err, r
+			}
+			if p.refused != nil {
+				// Not made: what it holds stays as it is.
+				out = append(out, p)
+				continue
+			}
+		} else if pins {
+			if u, err := readUses(); err != nil || u.unknownFor(spec) != nil {
+				p.unread = true
+			} else if r, err := pinOverlap(spec, nets, u); err != nil {
+				p.conflict = r
+			}
+		}
+		if p.recreate {
 			users, err := d.networkUsers(ctx, p.existing)
 			if err != nil {
 				return nil, err
@@ -770,6 +1169,24 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 	return out, nil
 }
 
+// planConflicts is what an apply reports of plans' networks
+// (runtime.Report.NetworkConflicts): those in conflict, an empty list when
+// none is; nil, unknown, when what the node uses could not be read for a
+// kept pinned network. A failed read never says "no conflict": that would
+// lift the server's alert and its refusal of the app's deploy.
+func planConflicts(plans []netPlan) []runtime.NetworkConflict {
+	out := []runtime.NetworkConflict{}
+	for _, p := range plans {
+		if p.unread {
+			return nil
+		}
+		if p.conflict.IsValid() {
+			out = append(out, runtime.NetworkConflict{Network: p.spec.Name, Range: p.conflict.String()})
+		}
+	}
+	return out
+}
+
 // networkUsers lists, as of now, the containers attached to n (running) or
 // configured to join it (any state). It lists containers itself rather than
 // trusting an earlier list, and an attached endpoint it cannot match to a
@@ -779,7 +1196,7 @@ func (d *Driver) networkUsers(ctx context.Context, n *network.Summary) ([]contai
 	if err != nil {
 		return nil, fmt.Errorf("inspect network %s: %w", n.Name, err)
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
@@ -821,7 +1238,7 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 		return err
 	}
 	for _, u := range users {
-		if isRun(u.Labels) {
+		if isRunContainer(u) {
 			continue // refused above; never removed here
 		}
 		if err := d.remove(ctx, u.ID, 0); err != nil {
@@ -837,7 +1254,9 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 }
 
 func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) error {
-	opts := client.NetworkCreateOptions{Driver: "bridge", Labels: withLabels(spec.Labels, d.Selector)}
+	labels := withLabels(spec.Labels, d.Selector)
+	labels[labelPinned] = pinnedLabel(spec)
+	opts := client.NetworkCreateOptions{Driver: "bridge", Labels: labels}
 	ipam := &network.IPAM{}
 	for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
 		if s != "" {
@@ -916,69 +1335,6 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 	return created, nil
 }
 
-// PullParallel is how many images an apply pulls at once.
-const PullParallel = 3
-
-// ensureImages returns every image cs runs (its local id, digests and
-// whether it was pulled), by ref, with the organisations each was ensured
-// for, pulling the missing ones, PullParallel images at a time. On failure
-// it still returns the images it has. The organisations that run one image
-// are taken in turn, in cs's order, as one after another, so an image's
-// checks for each organisation see what the one before did. A failure
-// names the first container (in cs's order) whose organisation could not
-// have its image.
-func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (ensuredImages, error) {
-	type use = imageOrg
-	var refs []string
-	orgs := map[string][]string{}
-	seen := map[use]bool{}
-	for _, c := range cs {
-		u := use{c.Image, c.Labels[resolve.LabelOrg]}
-		if seen[u] {
-			continue
-		}
-		seen[u] = true
-		if orgs[u.ref] == nil {
-			refs = append(refs, u.ref)
-		}
-		orgs[u.ref] = append(orgs[u.ref], u.org)
-	}
-	found := make([]imageFound, len(refs))
-	okOrgs := make([][]string, len(refs)) // the organisations each ref passed for
-	var mu sync.Mutex
-	failed := map[use]error{}
-	each(len(refs), PullParallel, func(i int) {
-		for _, org := range orgs[refs[i]] {
-			f, err := d.ensureImage(ctx, refs[i], org)
-			if err != nil {
-				mu.Lock()
-				failed[use{refs[i], org}] = err
-				mu.Unlock()
-				return
-			}
-			// Pulled by any organisation's turn is pulled.
-			f.Pulled = f.Pulled || found[i].Pulled
-			found[i] = f
-			okOrgs[i] = append(okOrgs[i], org)
-		}
-	})
-	images := ensuredImages{byRef: map[string]imageFound{}, ok: map[imageOrg]bool{}}
-	for i, ref := range refs {
-		if found[i].ID != "" {
-			images.byRef[ref] = found[i]
-		}
-		for _, org := range okOrgs[i] {
-			images.ok[imageOrg{ref, org}] = true
-		}
-	}
-	for _, c := range cs {
-		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
-			return images, &containerErr{c.Name, err}
-		}
-	}
-	return images, nil
-}
-
 // each calls fn(0..n-1), at most limit at a time, and returns when all
 // have returned.
 func each(n, limit int, fn func(i int)) {
@@ -1032,20 +1388,38 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 			return foundFrom(r, false), nil
 		}
 		if lerr != nil {
-			return imageFound{}, fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
+			return imageFound{}, fmt.Errorf("image %s: %w: %w", ref, errCannotCheck, lerr)
 		}
-		if _, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served}); err != nil {
-			return imageFound{}, fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
+		if err := d.registryOK(ctx, ref); err != nil {
+			return imageFound{}, fmt.Errorf("image %s: %w", ref, err)
+		}
+		// Asked within a pull's stall, and given up as a pull is
+		// (pullmemo.go remembers it).
+		stall, _, _ := d.pullDeadlines()
+		if err := d.within(ctx, stall, func(ctx context.Context) error {
+			_, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served})
+			return err
+		}); givenUp(err) {
+			return imageFound{}, fmt.Errorf("pull image %s: %w", ref, err)
+		} else if err != nil {
+			return imageFound{}, fmt.Errorf("image %s is on this node, but %w", ref, errNoAccess)
 		}
 		d.markChecked(org, ref)
 		return foundFrom(r, false), nil
+	}
+	// Nothing goes to a registry inside a range an app's network pins
+	// (sendguard.go), the logins least of all.
+	if err := d.registryOK(ctx, ref); err != nil {
+		return imageFound{}, fmt.Errorf("pull image %s: %w", ref, err)
 	}
 	switch {
 	case served != "":
 		// The node's own login is read only if the control plane's fails,
 		// so a broken auth file does not stop a pull that needs none; and
 		// only for the box's own pulls.
-		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil && own {
+		// A pull given up (pull.go) is not tried again: the registry is the
+		// same, and so would be the wait.
+		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil && own && !givenUp(err) {
 			if fileAuth, ferr := registryAuth(d.AuthFile, ref); ferr == nil && fileAuth != served && d.pull(ctx, ref, fileAuth) == nil {
 				err = nil
 			}
@@ -1107,17 +1481,6 @@ func (d *Driver) wasChecked(org, ref string) bool {
 	return d.checked[org+"\x00"+ref]
 }
 
-// pull pulls ref with the X-Registry-Auth value auth ("" is anonymous).
-func (d *Driver) pull(ctx context.Context, ref, auth string) error {
-	resp, err := d.cli.ImagePull(ctx, ref, client.ImagePullOptions{RegistryAuth: auth})
-	if err != nil {
-		return err
-	}
-	err = resp.Wait(ctx)
-	resp.Close()
-	return err
-}
-
 // create creates and starts c, mounting its files directory (if it has
 // files) read-only, and returns its id (also when only the start failed).
 // startPeriod is its Docker health check's start period (0: none; only a
@@ -1127,6 +1490,7 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	if h := wantHash(c); h != "" {
 		labels[resolve.LabelConfigHash] = h
 	}
+	withOwnLabels(labels)
 	cfg := &container.Config{
 		Image: c.Image, Cmd: c.Cmd, Env: envList(c.Env), Labels: labels,
 		Healthcheck: healthConfig(c.Health, startPeriod), ExposedPorts: network.PortSet{},
@@ -1188,6 +1552,7 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 		}
 		return "", fmt.Errorf("create: %w", err)
 	}
+	d.noteCreated(r.ID)
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
 		return r.ID, fmt.Errorf("start: %w", err)
 	}
@@ -1374,7 +1739,7 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 			if err != nil {
 				return err
 			}
-			if r.Container.Config == nil || !isManaged(r.Container.Config.Labels, d.Selector) ||
+			if r.Container.Config == nil || !isManaged(d.ownLabels(uctx, r.Container.ID, n.Name, r.Container.Image, r.Container.Config.Labels), d.Selector) ||
 				r.Container.Config.Labels[resolve.LabelNextOf] != c.Name {
 				return fmt.Errorf("container %s is not this update's", n.Name)
 			}
@@ -1387,7 +1752,7 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 			dropped = true
 			return nil
 		}
-		if _, err := d.cli.ContainerRemove(uctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		if _, err := d.removeContainer(uctx, id); err != nil && !cerrdefs.IsNotFound(err) {
 			return err
 		}
 		dropped = true
@@ -1699,13 +2064,24 @@ func (d *Driver) remove(ctx context.Context, id string, grace time.Duration) err
 	if _, err := d.cli.ContainerStop(ctx, id, opts); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("stop: %w", err)
 	}
-	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
+	if _, err := d.removeContainer(ctx, id); err != nil {
 		if cerrdefs.IsNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("remove: %w", err)
 	}
 	return nil
+}
+
+// removeContainer removes container id, killing it if it runs, with its
+// anonymous volumes: those Docker made for the VOLUMEs of its image that
+// nothing mounts by name (Docker's RemoveVolumes, docker rm -v). Otherwise
+// each is left behind at every recreate, unlabelled, outside the data root
+// and never cleaned. A named volume is never removed with a container, so
+// SheerGlass's data and whatever is mounted by name stay. Every removal of
+// a container goes through here (TestEveryRemovalTakesAnonymousVolumes).
+func (d *Driver) removeContainer(ctx context.Context, id string) (client.ContainerRemoveResult, error) {
+	return d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 }
 
 // waitReady waits, up to HealthWait, until each dependency is running and,
@@ -1719,7 +2095,8 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
-	deadline := time.Now().Add(wait)
+	clk := d.clk()
+	deadline := clk.Now().Add(wait)
 	for _, dep := range deps {
 		for {
 			ok, state, err := d.ready(ctx, dep)
@@ -1729,13 +2106,15 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 			if ok {
 				break
 			}
-			if time.Now().After(deadline) {
+			if clk.Now().After(deadline) {
 				return fmt.Errorf("dependency %s not ready after %v (%s)", dep, wait, state)
 			}
+			t := clk.NewTimer(poll)
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				return ctx.Err()
-			case <-time.After(poll):
+			case <-t.C():
 			}
 		}
 	}
@@ -1792,7 +2171,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	for k, v := range d.Selector {
 		f.Add("label", k+"="+v)
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
@@ -1804,7 +2183,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 		work []func() // each container's inspect and probe, run ObserveParallel at a time
 	)
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
+		if !isManaged(c.Labels, d.Selector) || isRunContainer(c) {
 			continue
 		}
 		out = append(out, runtime.Observed{
@@ -1903,6 +2282,15 @@ func (d *Driver) observe(ctx context.Context, rep *runtime.Report, err error) {
 	if lerr == nil {
 		rep.Containers = obs
 	}
+	// A held app's containers say why, the one that runs on too.
+	for _, name := range slices.Sorted(maps.Keys(rep.Held)) {
+		i := slices.IndexFunc(rep.Containers, func(o runtime.Observed) bool { return o.Name == name })
+		if i < 0 {
+			rep.Containers = append(rep.Containers, runtime.Observed{Name: name, Error: rep.Held[name]})
+		} else if rep.Containers[i].Error == "" {
+			rep.Containers[i].Error = rep.Held[name]
+		}
+	}
 	var ce *containerErr
 	if !errors.As(err, &ce) {
 		return
@@ -1940,7 +2328,8 @@ func (d *Driver) exec(ctx context.Context, name string, cmd []string, stdin io.R
 	if err != nil {
 		return fmt.Errorf("exec in %s: %w", name, err)
 	}
-	if r.Container.Config == nil || !isManaged(r.Container.Config.Labels, d.Selector) {
+	if r.Container.Config == nil || !isManaged(d.ownLabels(ctx, r.Container.ID, strings.TrimPrefix(r.Container.Name, "/"), r.Container.Image,
+		r.Container.Config.Labels), d.Selector) {
 		return fmt.Errorf("exec in %s: container is not managed by SheerGlass", name)
 	}
 	return d.run(ctx, r.Container.ID, name, cmd, nil, stdin, stdout)

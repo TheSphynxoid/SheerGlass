@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -71,6 +72,11 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 // systemScopeCallers are the functions that call systemScope, each with
 // why it acts on every app of the organisation.
 var systemScopeCallers = map[string]string{
+	"Service.PlatformAuditProof": "an operator reads what continues the platform's log, which has no apps and no members",
+	// A node keeps the heads of the logs of the organisations it is granted:
+	// numbers and hashes of whole logs, never an entry.
+	"Service.auditWitness": "a node reads what continues each log of the organisations it is granted (and the platform's), which covers the whole log",
+	"Service.witnessAlert": "the alert of what a node claims goes to the organisation whose log it is, or to the operators",
 	// Membership itself: who is a member is read or written before any
 	// access exists to scope it.
 	"Service.CreateOrg":            "the new organisation's first owner is written before anyone holds access in it",
@@ -78,7 +84,7 @@ var systemScopeCallers = map[string]string{
 	"Service.JoinOrg":              "an existing account joins the invite's organisation: no access of theirs exists there yet",
 	"Service.signInToken":          "sign-in reads the account's membership to build its access",
 	"Service.SwitchOrg":            "a switch writes the new sign-in in an organisation of the account's and revokes the old one in its own",
-	"Service.ownSignIn":            "a switch reads the token's own organisation's log for the sign-in that made it",
+	"Service.signInTokenIDs":       "a switch, a password change or an authenticator rotation reads a token's own organisation's log (or the platform log) for the sign-ins that made tokens",
 	"Service.requireMember":        "reads whether the caller is a member, the check that admits them",
 	"Service.PlatformOrgs":         "the operator's list of every organisation and its members (an operator route)",
 	"Service.platformNode":         "the operator's reads of the nodes count the apps of each organisation a node is granted to (operator routes)",
@@ -139,6 +145,7 @@ var systemScopeCallers = map[string]string{
 	// The platform's own secrets: the vault's pseudo-apps (_platform,
 	// _accounts) are not apps, and only an all-apps handle reaches them.
 	"Service.backupTargets":       "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
+	"Service.readNodeInputs":      "a node is composed with the backup targets of every organisation it serves, by the server",
 	"Service.SelfBackupTarget":    "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
 	"Service.RecordSelfBackup":    "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
 	"Service.directEntry":         "the DNS challenge token is a _platform secret, read for the box's own ingress",
@@ -204,12 +211,92 @@ func specApps(ctx context.Context, sc *store.Scoped) ([]string, error) {
 // fragmentRow is one stored fragment: an app's part on a node.
 type fragmentRow struct {
 	app, node, fragment string
+	generation          int64
+	// damaged is why the fragment can't be opened: fragment is then "", and
+	// only the lists that say so return such a row.
+	damaged error
+	carried bool // fragment is from the node's stored assignment (damaged.go)
 }
 
-// fragments lists sc's apps' stored fragments, by app then node.
-func fragments(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+// fragmentRows lists sc's apps' stored fragments, damaged ones too, by app
+// then node.
+func fragmentRows(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
+	return scanFragments(ctx, sc, rows, err)
+}
+
+// undamaged is rows, or the error of the first damaged one.
+func undamaged(rows []fragmentRow, err error) ([]fragmentRow, error) {
+	for _, r := range rows {
+		if r.damaged != nil {
+			return nil, r.damaged
+		}
+	}
+	return rows, err
+}
+
+// sealFragment encrypts fragment for app's row on nodeID, through sc (a
+// handle in a transaction).
+func sealFragment(ctx context.Context, sc *store.Scoped, app, nodeID string, fragment []byte) (atrest.Sealed, error) {
+	row, err := store.RowKey(app, nodeID)
+	if err != nil {
+		return atrest.Sealed{}, err
+	}
+	return sc.Seal(ctx, "app_fragments", "fragment_enc", row, fragment)
+}
+
+// openFragment reverses sealFragment.
+func openFragment(ctx context.Context, sc *store.Scoped, app, nodeID string, v atrest.Sealed) (string, error) {
+	row, err := store.RowKey(app, nodeID)
+	if err != nil {
+		return "", err
+	}
+	b, err := sc.Unseal(ctx, "app_fragments", "fragment_enc", row, v)
+	return string(b), err
+}
+
+// openFragmentCell is openFragment for a cell as it is stored: damaged says
+// that it can't be opened, as against a database that can't be read now.
+func openFragmentCell(ctx context.Context, sc *store.Scoped, app, nodeID string, cell []byte) (raw string, damaged bool, err error) {
+	var v atrest.Sealed
+	if err := v.Scan(cell); err != nil {
+		return "", true, err
+	}
+	raw, err = openFragment(ctx, sc, app, nodeID, v)
+	return raw, unreadable(err), err
+}
+
+// appFragments is appFragmentRows, refusing a damaged one.
+func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
+	return undamaged(appFragmentRows(ctx, sc, app))
+}
+
+// appFragmentRows lists app's stored fragments through sc, damaged ones too,
+// by node: none for an app outside sc's apps.
+func appFragmentRows(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY node_id`, sql.Named("app", app))
+	return scanFragments(ctx, sc, rows, err)
+}
+
+// nodeFragments is nodeFragmentRows, refusing a damaged one.
+func nodeFragments(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
+	return undamaged(nodeFragmentRows(ctx, sc, nodeID))
+}
+
+// nodeFragmentRows lists the stored fragments of sc's apps on nodeID, damaged
+// ones too, by app. Composition reads them through a handle on every app (a
+// node's assignment carries every app placed on it).
+func nodeFragmentRows(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node
+		ORDER BY app`, sql.Named("node", nodeID))
+	return scanFragments(ctx, sc, rows, err)
+}
+
+func scanFragments(ctx context.Context, sc *store.Scoped, rows *sql.Rows, err error) ([]fragmentRow, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -217,40 +304,14 @@ func fragments(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
 	var out []fragmentRow
 	for rows.Next() {
 		var f fragmentRow
-		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
+		var cell []byte
+		if err := rows.Scan(&f.app, &f.node, &f.generation, &cell); err != nil {
 			return nil, err
 		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
-
-// appFragments lists app's stored fragments through sc, by node: none
-// for an app outside sc's apps.
-func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
-	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
-		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
-		ORDER BY node_id`, sql.Named("app", app)))
-}
-
-// nodeFragments lists the stored fragments of sc's apps on nodeID, by
-// app. Composition reads them through a handle on every app (a node's
-// assignment carries every app placed on it).
-func nodeFragments(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
-	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
-		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node
-		ORDER BY app`, sql.Named("node", nodeID)))
-}
-
-func scanFragments(rows *sql.Rows, err error) ([]fragmentRow, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []fragmentRow
-	for rows.Next() {
-		var f fragmentRow
-		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
+		var damaged bool
+		if f.fragment, damaged, err = openFragmentCell(ctx, sc, f.app, f.node, cell); damaged {
+			f.fragment, f.damaged = "", err
+		} else if err != nil {
 			return nil, err
 		}
 		out = append(out, f)

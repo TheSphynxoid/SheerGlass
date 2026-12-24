@@ -58,6 +58,10 @@ func Title(e Event) string {
 		t = "node " + node + " is not responding"
 	case NodeRecovered:
 		t = "node " + node + " is back"
+	case NodeApplyStuck:
+		t = "node " + node + " has been applying its assignment for too long"
+	case NodePullGivenUp:
+		t = "node " + node + " gave up pulling an image of " + s
 	case DiskLow:
 		t = fmt.Sprintf("node %s: %s is %d%% full", node, s, e.Percent)
 	case CleanupFailed:
@@ -77,6 +81,39 @@ func Title(e Event) string {
 		}
 	case SecurityFixed:
 		t = "security problem " + s + " is fixed"
+	case AuditBroken:
+		if t = "the audit log does not check out"; e.severity() == Warning {
+			t = "part of the audit log can't be checked"
+		}
+		if node != "" {
+			// A node's word, which may be wrong itself.
+			t = "node " + node + " says the audit log does not check out"
+		}
+	case AuditBoxBroken:
+		if t = "the server's audit logs do not check out"; e.severity() == Warning {
+			t = "part of the server's audit logs can't be checked"
+		}
+		if node != "" {
+			t = "node " + node + " says the server's audit logs do not check out"
+		}
+	case AuditAccepted:
+		t = "the problem with the audit log is over"
+	case AuditBoxAccepted:
+		t = "the problem with the server's audit logs is over"
+	case ScrubPending:
+		t = "the state database still holds plain text from before v0.20.0"
+	case CodesGuessed:
+		t = "someone who knows the password of account " + s + " is guessing its authenticator codes"
+	case NodeInsecure:
+		t = "node " + node + " polls the control plane over plain HTTP"
+	case NodeNetworkConflict:
+		t = "node " + node + ": " + s + ", which overlaps what the node uses"
+	case PlainBackups:
+		t = "older upgrade backups hold the state database as plain text"
+	case NodeKeyChanged:
+		if t = "node " + node + "'s key changed"; e.severity() == Critical {
+			t = "node " + node + " has a new key to approve"
+		}
 	default:
 		t = string(e.Kind) + ": " + s
 	}

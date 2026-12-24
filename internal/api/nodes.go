@@ -48,7 +48,7 @@ func toStoreNode(id string, n NodeInfo, seen time.Time) store.Node {
 func fromStoreNode(n store.Node) NodeStatus {
 	out := NodeStatus{ID: n.ID, LastSeen: n.LastSeen, NodeInfo: NodeInfo{Name: n.Name, Arch: n.Arch,
 		Location: n.Location, Availability: n.Availability, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
-		Disks: []Disk{}, GPUs: []GPU{}}, Sealing: n.PublicKey != ""}
+		Disks: []Disk{}, GPUs: []GPU{}}, Sealing: n.PublicKey != "", PlainHTTP: plainHTTPOf(n)}
 	for _, d := range n.Disks {
 		out.Disks = append(out.Disks, Disk{Mount: d.Mount, SizeBytes: d.SizeBytes, FreeBytes: d.FreeBytes})
 	}
@@ -67,8 +67,14 @@ func fromStoreNode(n store.Node) NodeStatus {
 // organisation sharing the node.
 func (s *Service) nodeStatuses(ctx context.Context, org, registry string, nodes []store.Node) ([]NodeStatus, error) {
 	out := make([]NodeStatus, 0, len(nodes))
+	holds, err := s.st.OrgNodeKeyHolds(ctx, org)
+	if err != nil {
+		return nil, err
+	}
 	for _, n := range nodes {
-		out = append(out, fromStoreNode(n))
+		ns := fromStoreNode(n)
+		ns.KeyApproval = holds[n.ID]
+		out = append(out, ns)
 	}
 	if registry == "" || len(out) == 0 {
 		return out, nil
@@ -167,6 +173,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 			if !slices.Contains(grants, org) {
 				return errNameTaken{fmt.Sprintf("this join token may not re-register node %q", req.Node.Name)}
 			}
+			// Nor one whose grant to it awaits its approval of the node's
+			// key (held again since the token was minted).
+			holds, err := tx.NodeGrantHolds(ctx, id)
+			if err != nil {
+				return err
+			}
+			if _, held := holds[org]; held {
+				return errNameTaken{fmt.Sprintf("this join token may not re-register node %q: its organisation has not approved the node's key", req.Node.Name)}
+			}
 		case errors.Is(err, store.ErrNotFound):
 			id, fresh = newID, true
 		case err != nil:
@@ -185,12 +200,66 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 				return err
 			}
 		}
-		// A registration is a new machine: it replaces any earlier key (and
-		// clears it when this one sent none).
+		// A registration is a new machine: it replaces any earlier key. A
+		// node that had one never goes back to none: it would be sent
+		// plaintext.
+		oldKey, oldKeyID := "", ""
+		if !fresh {
+			if oldKey, oldKeyID, err = tx.NodeKey(ctx, id); err != nil {
+				return err
+			}
+			if oldKey != "" && req.PublicKey == "" {
+				return errNameTaken{fmt.Sprintf("node %q has a sealing key: it re-registers only with a key of its own "+
+					"(an agent of v0.11.0 or later makes one)", req.Node.Name)}
+			}
+		}
 		if _, _, err := tx.SetNodeKey(ctx, id, req.PublicKey, keyID, time.Now()); err != nil {
 			return err
 		}
+		// The token's organisation registered the key: a later grant of
+		// the node to it is not held (grantHold).
+		if err := tx.SetNodeKeyOrg(ctx, id, org); err != nil {
+			return err
+		}
 		s.challenges.forget(nodeKey(id))
+		// A new key that nothing proves is the token's organisation's to
+		// trust, and every other organisation granted the node must approve
+		// it before anything of theirs, or anything at all, is sealed to it
+		// or sent to it (nodekeyhold.go). The same key again changes nothing.
+		if !fresh && (keyID == "" || keyID != oldKeyID) {
+			hold := keyID
+			if hold == "" {
+				hold = store.NoKeyHold
+			}
+			held, err := tx.HoldNodeKey(ctx, id, org, hold)
+			if err != nil {
+				return err
+			}
+			if err := s.noteKeyChange(ctx, tx, keyChange{nodeID: id, nodeName: req.Node.Name, actor: "node:" + req.Node.Name,
+				action: "node.key_replace", oldKeyID: oldKeyID, newKeyID: keyID, tokenOrg: org, held: held}); err != nil {
+				return err
+			}
+		} else if !fresh && keyID != "" {
+			// The token's organisation consents to the key it re-registered.
+			if err := tx.ApproveNodeKey(ctx, id, org, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			// The same key, but a new token, in the token's organisation's
+			// name: every other organisation on the node reads it.
+			grants, err := tx.NodeGrants(ctx, id)
+			if err != nil {
+				return err
+			}
+			for _, g := range grants {
+				if g == org {
+					continue
+				}
+				if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: g, Actor: "node:" + req.Node.Name, Action: "node.reregister", Target: id,
+					Data: map[string]any{"node": req.Node.Name, "key_id": keyID, "by": "another organisation's join token"}}); err != nil {
+					return err
+				}
+			}
+		}
 		tok, err := putNodeToken(ctx, tx, id)
 		if err != nil {
 			return err
@@ -224,7 +293,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 	// A re-registration changes the node's key (or clears it): what is stored
 	// for it is sealed again. A failure is not the node's to see; the
 	// assignment route seals again before it serves anything.
-	if err := s.resealNode(ctx, resp.NodeID); err != nil {
+	if err := s.resealNode(ctx, resp.NodeID); err != nil && !errors.Is(err, store.ErrKeyHeld) {
 		log.Printf("sheerglassd: node %s: reseal after registration failed", resp.NodeID)
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -272,6 +341,11 @@ func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image
 	if err != nil {
 		return nil, false, err
 	}
+	// An organisation whose approval of the node's key is awaited is no
+	// organisation of the node's here: no login of its goes to it.
+	if granted, _, err = s.unheldOrgs(ctx, nodeID, granted); err != nil {
+		return nil, false, err
+	}
 	def := s.settings.DefaultOrg()
 	if org != "" && !slices.Contains(granted, org) {
 		return nil, false, nil
@@ -291,7 +365,7 @@ func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image
 		if (o == def && platform) || slices.ContainsFunc(runs, func(r store.Run) bool { return r.Org == o && r.Image == image }) {
 			return true, nil
 		}
-		return fragmentsUse(ctx, s.systemScope(o), nodeID, image)
+		return fragmentsUse(ctx, s.st, s.systemScope(o), nodeID, image)
 	}
 	if org == "" {
 		// A platform pull: the default organisation's, unless another
@@ -320,8 +394,8 @@ func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image
 
 // fragmentsUse reports whether a fragment of all's apps on nodeID has a
 // container of image.
-func fragmentsUse(ctx context.Context, all *store.Scoped, nodeID, image string) (bool, error) {
-	rows, err := nodeFragments(ctx, all, nodeID)
+func fragmentsUse(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, image string) (bool, error) {
+	rows, err := readableRows(carriedNodeFragments(ctx, st, all, nodeID))
 	if err != nil {
 		return false, err
 	}
@@ -459,6 +533,10 @@ func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p p
 	}
 	if l != nil {
 		pub, keyed, err := nodePublicKey(r.Context(), s.st, p.nodeID)
+		if errors.Is(err, store.ErrKeyHeld) {
+			serviceError(w, err)
+			return
+		}
 		if err != nil {
 			internalError(w, err)
 			return
@@ -505,6 +583,19 @@ func (s *Server) settling(ctx context.Context, p principal) bool {
 // agent fetches the request now instead of at the end of the poll.
 // ?version is the agent's version; either answer may ask the agent to
 // follow the server's (TargetVersionHeader, follow.go).
+// assignmentError answers a node's request for its assignment that failed
+// with err: a key that awaits an organisation's approval (store.ErrKeyHeld,
+// wherever it came from: a recompose its capabilities asked for, or the
+// seal) is the same 409 with its plain reason, so the node keeps what it
+// runs and is told why; anything else is internal.
+func assignmentError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrKeyHeld) {
+		serviceError(w, err)
+		return
+	}
+	internalError(w, err)
+}
+
 func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
 	var after int64
@@ -519,24 +610,35 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	if !s.requireSealCapability(w, r, p.nodeID) {
 		return
 	}
+	s.repairAssignment(ctx, p.nodeID)
+	// The node is heard from before anything its poll asks for can fail: a
+	// held key's 409 below does not make it look down.
+	if err := s.touch(ctx, p.nodeID); err != nil {
+		internalError(w, err)
+		return
+	}
+	s.notePlainHTTP(ctx, p.nodeID, r)
+	key := nodeKey(p.nodeID)
+	s.follow.seen(key, r.URL.Query().Get("version"), r.URL.Query().Get(aliveMark), time.Now())
 	// A change of the agent's rolling capability recomposes the node; the
 	// raised generation answers this poll.
 	if err := s.noteRolling(ctx, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
-		internalError(w, err)
+		assignmentError(w, err)
 		return
 	}
 	// So does a change of its rename capability: a node that cannot rename
 	// is sent no rename (keepOldNames).
 	if err := s.noteRenames(ctx, p.nodeID, p.actor(), r.URL.Query().Get(renameCapability) == "1"); err != nil {
-		internalError(w, err)
+		assignmentError(w, err)
 		return
 	}
-	if err := s.touch(ctx, p.nodeID); err != nil {
-		internalError(w, err)
-		return
+	// And of its stats capability: the telemetry node's sg-otel loses the
+	// Docker socket once its agent measures the containers itself. A failed
+	// recompose is logged and tried again at the next poll (the flag was put
+	// back): the poll goes on, so the node is not taken for down.
+	if err := s.noteStats(ctx, p.nodeID, p.actor(), r.URL.Query().Get(statsCapability) == "1"); err != nil {
+		log.Printf("sheerglassd: api: node %s: the change of its stats capability is tried again at its next poll: %v", p.nodeID, err)
 	}
-	key := nodeKey(p.nodeID)
-	s.follow.seen(key, r.URL.Query().Get("version"), r.URL.Query().Get(aliveMark), time.Now())
 	answered := func() {
 		s.setTarget(w, key)
 		s.setChallenge(w, r, p.nodeID)
@@ -553,13 +655,13 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		changed := s.wake.wait(key)
 		a, err := s.assignment(ctx, p.nodeID)
 		if err != nil {
-			internalError(w, err)
+			assignmentError(w, err)
 			return
 		}
 		if a != nil {
 			// Never serve what is not sealed to the node's key now.
 			if a, err = s.sealedAssignment(ctx, p.nodeID, a); err != nil {
-				internalError(w, err)
+				assignmentError(w, err)
 				return
 			}
 		}
@@ -591,6 +693,18 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 // report cannot bring the counter near overflow (2^63 / 2^20 reports).
 const maxGenerationRaise = 1 << 20
 
+// maxReportWordings is how many times a report is worded before it is
+// refused, when its node's assignment changes each time meanwhile.
+const maxReportWordings = 3
+
+// errWordsStale ends a report's transaction whose words were made from
+// another generation of its node's assignment than the stored one.
+var errWordsStale = errors.New("api: the node's assignment changed while its report was read")
+
+// maxReportEvents is the most events a report's intake takes: the most an
+// agent keeps to send (internal/agent's maxPending).
+const maxReportEvents = 100
+
 // handleReport stores the node's actual state and volume usage, audits its
 // events and advances the deployments it completes or fails. What its
 // engine says is replaced first (takeReport).
@@ -599,6 +713,12 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	var rep reportIn
 	if !readJSON(w, r, &rep) {
 		return
+	}
+	// Each event is audited inside the report's transaction, which holds
+	// every organisation's writes: no more are taken than an agent keeps.
+	if n := len(rep.Events) - maxReportEvents; n > 0 {
+		log.Printf("sheerglassd: node %s: its report carried %d events; the last %d are kept", p.nodeID, len(rep.Events), maxReportEvents)
+		rep.Events = rep.Events[n:]
 	}
 	// A self-upgrade's outcome is audited, not stored with the report. One
 	// that does not check out is dropped: refusing the report for it would
@@ -642,88 +762,137 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			return
 		}
 	}
+	s.repairAssignment(ctx, p.nodeID)
 	keyChanged := false
+	// The report is put in SheerGlass's words before the transaction, which
+	// holds every organisation's writes: no text of a node is read inside it
+	// (TestNoWordingInTheReportTransaction). The words name what the node's
+	// assignment names; when its generation changed meanwhile, the
+	// transaction ends and the report is worded again, a few times at most.
+	failed := failedAt(rep)
+	gen, seen := rep.Generation, rep.Seen
 	var told Report // the report in SheerGlass's words: all that is kept of it
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		// A node may raise its counter (a control plane restored from an
-		// old backup meets an agent that is ahead), but only by a bounded
-		// step per report: a node token cannot push the counter to the
-		// int64 limit, where the next assignment would overflow. The
-		// clamped values are what is stored, audited and tracked.
-		stored, err := tx.AssignmentGeneration(ctx, p.nodeID)
-		if err != nil {
-			return err
-		}
-		ceiling := stored + maxGenerationRaise
-		rep.Generation = min(rep.Generation, ceiling)
-		rep.Seen = min(rep.Seen, ceiling)
-		told = s.takeReport(ctx, tx, p.nodeID, rep)
-		body, err := json.Marshal(told)
-		if err != nil {
-			return err
-		}
-		now := time.Now()
-		if err := tx.TouchNode(ctx, p.nodeID, now); err != nil {
-			return err
-		}
-		if err := tx.PutNodeReport(ctx, p.nodeID, string(body), now); err != nil {
-			return err
-		}
-		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
-			return err
-		}
-		log := s.log.In(tx)
-		top := max(rep.Generation, rep.Seen)
-		if haveKey {
-			_, oldID, err := tx.NodeKey(ctx, p.nodeID)
+	var err error
+	for try := 1; ; try++ {
+		rep.Generation, rep.Seen = gen, seen
+		early, earlyGen := s.takeReportOf(ctx, s.st, p.nodeID, rep)
+		err = s.st.Tx(ctx, func(tx *store.Store) error {
+			// A node may raise its counter (a control plane restored from an
+			// old backup meets an agent that is ahead), but only by a bounded
+			// step per report: a node token cannot push the counter to the
+			// int64 limit, where the next assignment would overflow. The
+			// clamped values are what is stored, audited and tracked.
+			stored, err := tx.AssignmentGeneration(ctx, p.nodeID)
 			if err != nil {
 				return err
 			}
-			// The key the proof was checked against is still the node's.
-			if oldID != approvedOld {
-				return errKeyMoved
+			if earlyGen >= 0 && earlyGen != stored {
+				return errWordsStale
 			}
-			changed, rotated, err := tx.SetNodeKey(ctx, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
+			ceiling := stored + maxGenerationRaise
+			rep.Generation = min(rep.Generation, ceiling)
+			rep.Seen = min(rep.Seen, ceiling)
+			// The clamp changes no word: a container's image and ports are
+			// named only for the stored generation, never above it.
+			told = early
+			told.Generation, told.Seen = rep.Generation, rep.Seen
+			kept := told
+			kept.Images = nil // recorded by track, never kept with the report
+			body, err := json.Marshal(kept)
 			if err != nil {
 				return err
 			}
-			if changed {
-				keyChanged = true
-				s.challenges.forget(nodeKey(p.nodeID))
-				action, data := "node.key_set", map[string]any{"key_id": seal.KeyID(newKey)}
-				if rotated {
-					action, data = "node.key_rotate", map[string]any{"old_key_id": oldID, "new_key_id": seal.KeyID(newKey)}
+			now := time.Now()
+			if err := tx.TouchNode(ctx, p.nodeID, now); err != nil {
+				return err
+			}
+			if err := tx.PutNodeReport(ctx, p.nodeID, string(body), now); err != nil {
+				return err
+			}
+			if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
+				return err
+			}
+			log := s.log.In(tx)
+			top := max(rep.Generation, rep.Seen)
+			if haveKey {
+				_, oldID, err := tx.NodeKey(ctx, p.nodeID)
+				if err != nil {
+					return err
 				}
-				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: action,
-					Target: p.nodeID, Data: data}); err != nil {
+				// The key the proof was checked against is still the node's.
+				if oldID != approvedOld {
+					return errKeyMoved
+				}
+				changed, rotated, err := tx.SetNodeKey(ctx, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
+				if err != nil {
+					return err
+				}
+				if changed {
+					keyChanged = true
+					s.challenges.forget(nodeKey(p.nodeID))
+					action := "node.key_set"
+					if rotated {
+						action = "node.key_rotate"
+					}
+					// A key proved by the one before carries its approvals,
+					// and the approvals still awaited are of this key now.
+					if _, err := tx.MoveNodeKeyHolds(ctx, p.nodeID, seal.KeyID(newKey)); err != nil {
+						return err
+					}
+					holds, err := tx.NodeKeyHolds(ctx, p.nodeID)
+					if err != nil {
+						return err
+					}
+					held := make([]string, 0, len(holds))
+					for o := range holds {
+						held = append(held, o)
+					}
+					slices.Sort(held)
+					if err := s.noteKeyChange(ctx, tx, keyChange{nodeID: p.nodeID, nodeName: p.nodeName, actor: p.actor(), action: action,
+						oldKeyID: oldID, newKeyID: seal.KeyID(newKey), held: held}); err != nil {
+						return err
+					}
+				}
+			}
+			prev, raised, err := tx.RaiseGeneration(ctx, p.nodeID, top)
+			if err != nil {
+				return err
+			}
+			to := int64(0)
+			if raised {
+				to = top
+			}
+			if err := noteApplied(ctx, tx, p.nodeID, stored, to, told, failed(told.Generation)); err != nil {
+				return err
+			}
+			if raised {
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.generation_raised",
+					Target: p.nodeID, Data: map[string]any{"old": prev, "new": top}}); err != nil {
 					return err
 				}
 			}
-		}
-		prev, raised, err := tx.RaiseGeneration(ctx, p.nodeID, top)
-		if err != nil {
-			return err
-		}
-		if raised {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.generation_raised",
-				Target: p.nodeID, Data: map[string]any{"old": prev, "new": top}}); err != nil {
-				return err
+			if upgradeAudit != nil {
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "upgrade." + up.Event,
+					Target: p.nodeID, Data: upgradeAudit}); err != nil {
+					return err
+				}
 			}
-		}
-		if upgradeAudit != nil {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "upgrade." + up.Event,
-				Target: p.nodeID, Data: upgradeAudit}); err != nil {
-				return err
+			for _, ev := range told.Events {
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
+					Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
+					return err
+				}
 			}
+			return s.track(ctx, tx, p.nodeID, p.actor(), told)
+		})
+		if !errors.Is(err, errWordsStale) || try == maxReportWordings {
+			break
 		}
-		for _, ev := range told.Events {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
-				Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
-				return err
-			}
-		}
-		return s.track(ctx, tx, p.nodeID, p.actor(), told)
-	})
+	}
+	if errors.Is(err, errWordsStale) {
+		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's assignment changed while its report was read; send it again")
+		return
+	}
 	if errors.Is(err, errKeyMoved) {
 		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's key changed while this report was handled; send it again")
 		return

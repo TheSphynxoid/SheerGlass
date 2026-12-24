@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
@@ -40,6 +41,11 @@ type SecurityAgent struct {
 	Problems []string   `json:"problems"`
 	Severity string     `json:"severity"`
 	LastSeen *time.Time `json:"last_seen,omitempty"` // when the node last polled; null for never
+	// TokenRefused is when the node last asked for its work with a token
+	// this server doesn't know, after it was last heard from: its agent
+	// runs, and it must be registered again (a rollback or a restore of the
+	// server's database to before its token, say).
+	TokenRefused *time.Time `json:"token_refused,omitempty"`
 	// Waiting: the node polled moments ago, and not yet since SheerGlass
 	// started. There is no warning of it.
 	Waiting bool `json:"waiting"`
@@ -108,6 +114,9 @@ func (s *Service) securityAgents(ctx context.Context, n *release.Notice, now tim
 			}
 			a.Version = noted[agentVersionKey(node.ID)]
 			a.Waiting = a.LastSeen != nil && now.Sub(*a.LastSeen) < nodeDownAfter
+			if at, ok := s.refusedNodeToken(node.ID); ok && (a.LastSeen == nil || at.After(*a.LastSeen)) {
+				a.TokenRefused, a.Waiting = &at, false
+			}
 		}
 		a.older = olderRelease(a.Version, s.version)
 		worst := len(severityRank)
@@ -191,6 +200,14 @@ func (a SecurityAgent) known() string {
 	if a.Version != "" {
 		was = " Its agent ran " + a.Version + " then."
 	}
+	if a.TokenRefused != nil {
+		since := "has never been heard from"
+		if a.LastSeen != nil {
+			since = "has not been heard from since " + a.LastSeen.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		return a.where() + " " + since + so + was + " Its agent runs: it asked for its work at " +
+			a.TokenRefused.UTC().Format("2006-01-02 15:04 UTC") + ", with a token this server does not know."
+	}
 	return a.where() + " has not been heard from since " + a.LastSeen.UTC().Format("2006-01-02 15:04 UTC") + so + was
 }
 
@@ -206,6 +223,9 @@ func (a SecurityAgent) next() string {
 		return "It follows the server by itself, mostly within minutes. If it does not, `journalctl -u sheerglass-agent -u sheerglass-agent-update` on that node says why; to upgrade it by hand, " + byHand
 	case a.heard && a.Version == "":
 		return "A development build, or one from before agents followed the server, never follows it. Install a release on that node by hand: " + byHand
+	case a.TokenRefused != nil:
+		return "That happens when the server's database went back to before the node's token (a rollback or a restore). Register the node again: " +
+			"on the box `sudo -u sheerglass sheerglassd join-token --replace " + a.Node + "`, then on the node `sheerglass-agent join --token <token>`."
 	case a.heard:
 		return "It is not older than the server, so it does not follow it. Upgrade the server to a version without the problem that is newer than the agent's: " +
 			"the agent then follows by itself. If there is none yet, install one without the problem on that node by hand: " + byHand
@@ -393,4 +413,46 @@ func agentEvent(server string, f release.Fix, has, may []SecurityAgent) notify.E
 	}
 	return notify.Event{Kind: notify.SecurityAffected, Box: true, Subject: f.ID, NodeName: strings.Join(names, ", "),
 		Body: strings.Join(lines, "\n"), Link: "/platform"}
+}
+
+// refusedNodeTokens is when each node last polled with a token the server
+// doesn't know. In memory: the agent polls again within minutes after a
+// restart. Bounded, as anyone can send such a poll.
+type refusedNodeTokens struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+// maxRefusedNodeTokens bounds refusedNodeTokens; the oldest goes first.
+const maxRefusedNodeTokens = 1024
+
+// nodeTokenRefused notes that a poll for node (its id, from the path) came at
+// at with a token the server doesn't know. An id of no node is never shown.
+func (s *Service) nodeTokenRefused(node string, at time.Time) {
+	r := &s.refusedTokens
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.at == nil {
+		r.at = map[string]time.Time{}
+	}
+	if _, ok := r.at[node]; !ok && len(r.at) >= maxRefusedNodeTokens {
+		oldest := ""
+		for k, t := range r.at {
+			if oldest == "" || t.Before(r.at[oldest]) {
+				oldest = k
+			}
+		}
+		delete(r.at, oldest)
+	}
+	r.at[node] = at
+}
+
+// refusedNodeToken is when a poll for node last came with a token the server
+// doesn't know.
+func (s *Service) refusedNodeToken(node string) (time.Time, bool) {
+	r := &s.refusedTokens
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at, ok := r.at[node]
+	return at, ok
 }

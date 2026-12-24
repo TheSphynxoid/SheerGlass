@@ -16,9 +16,12 @@ you within 7 days whether we could reproduce it and what happens next.
 
 ## Which versions get fixes
 
-Two: the newest minor version (the `18` in `v0.18.2`), and for serious
-problems the one before it, for 30 days after it was replaced. Anything older
-gets no fixes: upgrade with `sheerglass upgrade`.
+Before v1.0, one: the newest minor version (the `20` in `v0.20.1`). A security
+fix, however serious, comes only in it; an older minor gets none, so upgrade
+with `sheerglass upgrade`.
+
+From v1.0 on, two: the newest minor, and for serious problems the one before
+it, for 30 days after it was replaced. Anything older gets no fixes.
 
 A fix is a patch release that contains only fixes. If one needs a change a
 patch may not carry, such as a change to the database, it comes as a new minor

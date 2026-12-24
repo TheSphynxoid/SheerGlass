@@ -187,14 +187,6 @@ func (u *UI) platformOrgPage(w http.ResponseWriter, r *http.Request, q *request)
 	render(w, r, http.StatusOK, pages.PlatformOrg(p))
 }
 
-// lockedUntil is when an account's lock ends, "" when none is in force.
-func lockedUntil(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format("2006-01-02 15:04 UTC")
-}
-
 // platformAccountsPage is /platform/accounts.
 func (u *UI) platformAccountsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	u.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, nil, nil)
@@ -217,9 +209,14 @@ func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *req
 	}
 	p := pages.PlatformAccountsProps{Layout: u.platformShell(r, q, "Accounts", "platform-accounts"), CSRF: q.csrf(),
 		Notice: n, Confirm: c, Invite: inv, NotRead: unread}
+	if vs, err := u.svc.PlatformInvites(r.Context(), q.actor); err != nil {
+		p.InvitesNotRead = true
+	} else {
+		p.Invites = openInviteRows(vs)
+	}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
-			Email: a.Email, EmailVerified: a.EmailVerified, Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})
+			Email: a.Email, EmailVerified: a.EmailVerified, WrongCodes: a.WrongCodes, Orgs: a.Orgs})
 	}
 	render(w, r, code, pages.PlatformAccounts(p))
 }
@@ -242,6 +239,9 @@ type accountAction struct {
 	// authenticator reset); demotes: turning the flag off removes the
 	// operator's own platform access.
 	endsSession, demotes bool
+	// proves: the action needs the proof of the person (needProof), as
+	// recovering an account does; making an operator needs it too.
+	proves bool
 	// done is the note after it acted.
 	done func(name string, on bool) string
 	// title and button word the confirmation.
@@ -294,21 +294,22 @@ var (
 		},
 	}
 	actionUnlock = accountAction{
+		proves: true,
 		done:   func(name string, _ bool) string { return "Unlocked " + name + "." },
 		title:  func(name string, _ bool) string { return "Unlock " + name },
 		button: func(string, bool) string { return "Unlock" },
 		effects: func(a api.AccountView, _ bool, _ bool) []string {
-			out := []string{"Lifts the sign-in lock and clears the failed attempts counted for " + a.Name + "."}
-			if a.LockedUntil.IsZero() {
-				out = append(out, a.Name+" is not locked now.")
-			} else {
-				out = append(out, a.Name+" is locked until "+lockedUntil(a.LockedUntil)+".")
+			out := []string{"Clears the failed sign-ins counted for " + a.Name + ", so its sign-ins stop waiting. Failures never lock an account."}
+			if a.WrongCodes > 0 {
+				out = append(out, fmt.Sprintf("Clears the %d wrong authenticator codes that followed its right password, "+
+					"so no address is refused its codes; whoever sent them knows the password.", a.WrongCodes))
 			}
 			return out
 		},
 	}
 	actionResetTOTP = accountAction{
 		endsSession: true,
+		proves:      true,
 		done:        func(name string, _ bool) string { return "Reset the authenticator of " + name + "." },
 		title:       func(name string, _ bool) string { return "Reset the authenticator of " + name },
 		button:      func(string, bool) string { return "Reset the authenticator" },
@@ -333,14 +334,20 @@ var (
 func (u *UI) platformOperator(w http.ResponseWriter, r *http.Request, q *request) {
 	name, on := r.PathValue("account"), formValue(r, "on") == "true"
 	u.accountAction(w, r, q, actionOperator, on, func(reason string) error {
+		if err := u.proveTypedOperator(r, q); err != nil {
+			return err
+		}
 		return u.svc.SetOperator(r.Context(), q.actor, name, on, reason)
 	})
 }
 
-// platformUnlock lifts an account's sign-in lock.
+// platformUnlock clears an account's failed sign-ins.
 func (u *UI) platformUnlock(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("account")
 	u.accountAction(w, r, q, actionUnlock, false, func(reason string) error {
+		if err := u.proveTypedOperator(r, q); err != nil {
+			return err
+		}
 		return u.svc.UnlockAccount(r.Context(), q.actor, name, reason)
 	})
 }
@@ -349,6 +356,9 @@ func (u *UI) platformUnlock(w http.ResponseWriter, r *http.Request, q *request) 
 func (u *UI) platformResetTOTP(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("account")
 	u.accountAction(w, r, q, actionResetTOTP, false, func(reason string) error {
+		if err := u.proveTypedOperator(r, q); err != nil {
+			return err
+		}
 		return u.svc.ResetTOTP(r.Context(), q.actor, name, reason)
 	})
 }
@@ -398,6 +408,7 @@ func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, a
 	if act.title(name, true) != act.title(name, false) {
 		c.On = strconv.FormatBool(on)
 	}
+	c.Proof = (act.proves || act.demotes && on) && !u.proved(q) // recovering an account, or making an operator
 	u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, as)
 }
 
@@ -417,11 +428,15 @@ func (u *UI) platformInvite(w http.ResponseWriter, r *http.Request, q *request) 
 			Effects: []string{
 				"Makes a single-use invite code that expires in 72 hours; its link is shown once, on the next page.",
 				"Whoever accepts it gets an operator account that belongs to no organisation: it sees every organisation's names, members and apps (never their content) and manages accounts.",
-			}, Button: "Make the invite"}
+			}, Button: "Make the invite", Proof: !u.proved(q)}
 		u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, nil)
 		return
 	}
-	code, err := u.svc.CreatePlatformInvite(r.Context(), q.actor, reason)
+	err := u.proveTypedOperator(r, q)
+	var code string
+	if err == nil {
+		code, err = u.svc.CreatePlatformInvite(r.Context(), q.actor, reason)
+	}
 	if err != nil {
 		u.platformRefused(w, r, q, err)
 		return
@@ -459,8 +474,79 @@ func platformAuditHref(actor, action string, before int64) string {
 }
 
 // platformAuditPage is /platform/audit, for ?actor=&action=&before=: the
-// platform log, newest first. Reading it is itself recorded there.
+// platform log, newest first, below the state of all audit logs (?check=now
+// checks them first). Reading it is itself recorded there.
 func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *request) {
+	u.platformAuditWith(w, r, q, http.StatusOK, nil)
+}
+
+// platformAcceptAudit accepts the problems of the audit logs that the form
+// names.
+func (u *UI) platformAcceptAudit(w http.ResponseWriter, r *http.Request, q *request) {
+	v, err := u.svc.AcceptAuditBreak(r.Context(), q.actor, api.PlatformAuditAcceptRequest{LogID: formValue(r, "log_id"), ProblemsID: formValue(r, "problems_id"),
+		Reason: formValue(r, "reason"), LeaveOutLocked: formValue(r, "leave_out_locked") == "true", WithoutText: formValue(r, "without_text") == "true"})
+	if err != nil {
+		code, _ := api.ErrorStatus(err)
+		if code == http.StatusInternalServerError {
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+		}
+		n := appNotice(secPlatform, err)
+		u.platformAuditWith(w, r, q, code, &n)
+		return
+	}
+	n := pages.Notice{Section: secPlatform, Message: "Accepted. The logs are signed again from here on, under a new log id. The command line tool on people\u2019s computers will say that the log began anew: tell them."}
+	if v.RemovedFile != "" {
+		n.Details = append(n.Details, "What was removed from the database is in "+v.RemovedFile+" in the server's state folder.")
+	}
+	u.platformAuditWith(w, r, q, http.StatusOK, &n)
+}
+
+// auditCheckProps is v as the page shows it.
+func auditCheckProps(v *api.PlatformAuditVerify) pages.AuditCheck {
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
+	c := pages.AuditCheck{LogID: v.LogID, ProblemsID: v.ProblemsID, CheckedAt: at(v.CheckedAt), Foreign: v.Foreign, Locked: v.Locked, Worded: v.FromUpdate, Hint: v.Hint}
+	c.Kind, c.Word = auditBadge(v.State, len(v.Breaks))
+	if !v.LastIntact.IsZero() && v.State != "intact" {
+		c.LastIntact = at(v.LastIntact)
+	}
+	for _, p := range v.Problems {
+		row := pages.AuditProblem{Log: p.Org, Reason: p.Reason}
+		switch {
+		case p.Org == "":
+			row.Log = "All logs"
+		case p.Org == api.PlatformSessionOrg:
+			row.Log = "The platform's log"
+		}
+		if p.From > 0 {
+			if row.Entries = "#" + strconv.FormatInt(p.From, 10); p.To > p.From {
+				row.Entries += " to #" + strconv.FormatInt(p.To, 10)
+			}
+		}
+		c.Problems = append(c.Problems, row)
+	}
+	for _, b := range v.Breaks {
+		c.Breaks = append(c.Breaks, pages.AcceptedBreak{At: at(b.At), By: b.By, Reason: b.Reason})
+	}
+	for _, w := range v.Witnesses {
+		row := pages.AuditWitness{Node: w.Node, Log: w.Org, Entry: "#" + strconv.FormatInt(w.Seq, 10), At: at(w.At), Stale: w.Stale}
+		if w.At.IsZero() {
+			row.Entry, row.At = "-", "-"
+		}
+		for i, n := range w.Conflicts {
+			if i > 0 {
+				row.Conflicts += ", "
+			}
+			row.Conflicts += "#" + strconv.FormatInt(n, 10)
+		}
+		if w.Org == api.PlatformSessionOrg {
+			row.Log = "The platform's log"
+		}
+		c.Witnesses = append(c.Witnesses, row)
+	}
+	return c
+}
+
+func (u *UI) platformAuditWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
 	qs := r.URL.Query()
 	actor, action := qs.Get("actor"), qs.Get("action")
 	var before int64
@@ -472,8 +558,11 @@ func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *reques
 		}
 		before = n
 	}
+	// The service says whether an older page exists: a page of large
+	// entries ends before platformAuditPageSize.
+	var more bool
 	es, err := u.svc.PlatformAudit(r.Context(), q.actor, api.AuditQuery{Actor: actor, Action: action, Newest: true,
-		Before: before, Limit: platformAuditPageSize + 1})
+		Before: before, Limit: platformAuditPageSize}.TellingMore(&more))
 	if err != nil {
 		var se *api.ServiceError
 		if errors.As(err, &se) && se.Kind == api.KindInvalid {
@@ -483,9 +572,18 @@ func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *reques
 		internalError(w, err)
 		return
 	}
-	p := pages.PlatformAuditProps{Layout: u.platformShell(r, q, "Platform audit", "platform-audit"), Actor: actor, Action: action}
-	if len(es) > platformAuditPageSize {
-		es = es[:platformAuditPageSize]
+	p := pages.PlatformAuditProps{Layout: u.platformShell(r, q, "Platform audit", "platform-audit"), Actor: actor, Action: action, CSRF: q.csrf(), Notice: n}
+	check := u.svc.LastPlatformAudit
+	if qs.Get("check") == "now" || code == http.StatusConflict { // refused: it may have changed
+		check = u.svc.PlatformAuditVerify
+	}
+	if v, err := check(r.Context(), q.actor); err != nil {
+		log.Printf("sheerglassd: ui: the check of the audit logs: %v", err)
+		p.Check = pages.AuditCheck{Kind: components.BadgeWarn, Word: "Can’t be checked", Failed: true}
+	} else {
+		p.Check = auditCheckProps(v)
+	}
+	if more && len(es) > 0 {
 		p.OlderHref = platformAuditHref(actor, action, es[len(es)-1].Seq)
 		p.OlderSeq = es[len(es)-1].Seq
 	}
@@ -493,5 +591,5 @@ func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *reques
 		p.NewestHref = platformAuditHref(actor, action, 0)
 	}
 	p.Rows = auditRows(es)
-	render(w, r, http.StatusOK, pages.PlatformAudit(p))
+	render(w, r, code, pages.PlatformAudit(p))
 }

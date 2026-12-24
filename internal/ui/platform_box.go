@@ -47,7 +47,9 @@ func (u *UI) platformNodesWith(w http.ResponseWriter, r *http.Request, q *reques
 	}
 	p := pages.PlatformNodesProps{Layout: u.platformShell(r, q, "Nodes", "platform-nodes"), CSRF: q.csrf(), Notice: n}
 	for _, nd := range ns {
-		p.Rows = append(p.Rows, platformNodeRow(nd, orgs))
+		row := platformNodeRow(nd, orgs)
+		row.Proved = u.proved(q)
+		p.Rows = append(p.Rows, row)
 	}
 	render(w, r, code, pages.PlatformNodes(p))
 }
@@ -71,8 +73,17 @@ func (u *UI) platformAnswer(w http.ResponseWriter, r *http.Request, q *request, 
 // node.
 func (u *UI) platformGrantNode(w http.ResponseWriter, r *http.Request, q *request) {
 	node, org := r.PathValue("node"), formValue(r, "org")
-	err := u.svc.GrantNode(r.Context(), q.actor, node, org)
-	u.platformAnswer(w, r, q, err, "Granted "+node+" to "+org+".", u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) }))
+	err := u.proveTypedOperator(r, q)
+	var res api.NodeGrantResult
+	if err == nil {
+		res, err = u.svc.GrantNode(r.Context(), q.actor, node, org)
+	}
+	done := "Granted " + node + " to " + org + "."
+	if res.KeyApproval != "" {
+		done = "Granted " + node + " to " + org + ". It waits for an owner of " + org + " to approve its key " + res.KeyApproval +
+			" (sheerglass nodes approve-key " + node + " " + res.KeyApproval + ", or their Nodes page): none of " + org + "'s apps goes there until then."
+	}
+	u.platformAnswer(w, r, q, err, done, u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) }))
 }
 
 // platformRevokeNode ends an organisation's (form: org) use of the node,
@@ -138,6 +149,6 @@ func (u *UI) platformUnassignHost(w http.ResponseWriter, r *http.Request, q *req
 // carries it, and the form is never filled back in.
 func (u *UI) platformSetSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := formValue(r, "name")
-	err := u.svc.SetPlatformSecret(r.Context(), q.actor, name, r.PostFormValue("value"))
-	u.platformAnswer(w, r, q, err, "Set the box secret "+name+".", func(code int, n *pages.Notice) { u.platformOverviewWith(w, r, q, code, n) })
+	notice, err := u.svc.SetPlatformSecret(r.Context(), q.actor, name, r.PostFormValue("value"))
+	u.platformAnswer(w, r, q, err, "Set the box secret "+name+"."+after(notice), func(code int, n *pages.Notice) { u.platformOverviewWith(w, r, q, code, n) })
 }

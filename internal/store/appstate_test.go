@@ -174,7 +174,7 @@ func TestAppBusy(t *testing.T) {
 	since := time.Unix(0, 1000)
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatalf("%q: %v", q, err)
 		}
 	}

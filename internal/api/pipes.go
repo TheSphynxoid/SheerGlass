@@ -270,6 +270,9 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err != nil {
 			return err
 		}
+		if h.Damaged {
+			return errHoldUnreadable
+		}
 		if h.Method != fillMethod {
 			return serviceErr(KindInvalid, "this request asks for approval, not for a value")
 		}

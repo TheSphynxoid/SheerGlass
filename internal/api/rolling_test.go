@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"maps"
 	"net/http"
 	"slices"
@@ -92,7 +93,7 @@ func noU1Fields(t *testing.T, body string) {
 func fragmentHashes(t *testing.T, f *fixture, app string) map[string]string {
 	t.Helper()
 	var raw string
-	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+	if err := storetest.Read(t, f.st).QueryRowContext(context.Background(), `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
 		org, app, f.nodeID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestLegacyNodeGetsNoU1Fields(t *testing.T) {
 	if !ok {
 		t.Fatalf("no web container in %v", containerNames(a))
 	}
-	if c.ConfigHash == "" || c.ConfigHash != frag[c.Name] {
+	if frag[c.Name] == "" || c.ConfigHash != keyedOf(t, f.st, frag[c.Name]) {
 		t.Errorf("web config hash %q, fragment's %q", c.ConfigHash, frag[c.Name])
 	}
 }
@@ -151,7 +152,7 @@ func TestRollingPollRecomposesOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.ConfigHash != d {
+		if d = keyedOf(t, f.st, d); c.ConfigHash != d {
 			t.Errorf("%s: config hash %q, deploy hash %q", c.Name, c.ConfigHash, d)
 		}
 		if c.Labels[resolve.LabelConfigHash] != d {
@@ -195,7 +196,7 @@ func TestRollingFlagClearsForOlderAgent(t *testing.T) {
 	noU1Fields(t, body)
 	frag := fragmentHashes(t, f, "a")
 	for _, c := range openedCopy(t, a, k).Containers {
-		if h, ok := frag[c.Name]; ok && c.ConfigHash != h {
+		if h, ok := frag[c.Name]; ok && c.ConfigHash != keyedOf(t, f.st, h) {
 			t.Errorf("%s: config hash %q, fragment's %q", c.Name, c.ConfigHash, h)
 		}
 	}
@@ -333,6 +334,7 @@ func trustedProxies(t *testing.T, caddy model.Container) []string {
 // change: the flag is stored and the node is recomposed all the same.
 func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
 	f, _, g := rollingFixture(t)
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(),
 		`CREATE TRIGGER audit_down BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'audit down'); END`); err != nil {
 		t.Fatal(err)

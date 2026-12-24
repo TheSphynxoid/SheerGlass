@@ -57,7 +57,13 @@ func openV0153(t *testing.T) (*store.Store, *Service, *secrets.Vault) {
 // (nil: none), returning the server.
 func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *secrets.Vault) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "v0_15_3", "sheerglass.db"))
+	return openRelease(t, "v0_15_3", opt)
+}
+
+// openRelease is openV0153With for the fixture of another release.
+func openRelease(t *testing.T, version string, opt func(*Options)) (*store.Store, *Server, *secrets.Vault) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", version, "sheerglass.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,13 +71,13 @@ func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *se
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(path)
+	st, err := store.Open(path, store.Options{Master: fixtureMaster()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	vault := secrets.New(log, fixtureMaster())
+	vault := secrets.New(log)
 	ss := settings.NewStore(vault, log)
 	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	opts := Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: time.Second,
@@ -242,13 +248,13 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 	fresh := map[string]*model.Assignment{}
 	if err := st.Tx(ctx, func(tx *store.Store) error {
 		for _, id := range ids {
-			a, err := svc.compose(ctx, tx, id, in)
+			a, kept, err := svc.compose(ctx, tx, id, in)
 			if err != nil {
 				return err
 			}
 			// As recompose stores it: sealed for the node's key, each
 			// container's deployment label kept (a compose is no deployment).
-			if _, err := sealAssignment(ctx, tx.ForNode(id), a); err != nil {
+			if _, err := sealAssignment(ctx, tx, tx.ForNode(id), a, kept); err != nil {
 				return err
 			}
 			keepDeployments(before[id], a)
@@ -373,6 +379,9 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 		if n.ConfigHash == o.ConfigHash {
 			t.Error("galerie's api kept its hash: its DATABASE_URL did not change")
 		}
+		if n.AppID == "" {
+			t.Error("galerie's api was sent without its app's id")
+		}
 		if b, a := withoutEnvAndHashes(o), withoutEnvAndHashes(n); b != a {
 			t.Errorf("galerie's api changed beyond its env:\nwas %s\nnow %s", b, a)
 		}
@@ -433,7 +442,8 @@ func withoutEnvAndHashes(c model.Container) string {
 		env[k] = ""
 	}
 	c.Env = env
-	c.Sealed, c.ConfigHash, c.PriorHash = nil, "", ""
+	// The app's id: sent from v0.20.0 on, part of no hash.
+	c.Sealed, c.ConfigHash, c.PriorHash, c.AppID = nil, "", "", ""
 	c.Labels = maps.Clone(c.Labels)
 	delete(c.Labels, resolve.LabelConfigHash)
 	delete(c.Labels, resolve.LabelDeployment)

@@ -28,3 +28,6 @@ func openNoFollow(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// openNoBlock opens path for reading (tests only off Unix).
+func openNoBlock(path string) (*os.File, error) { return os.Open(path) }

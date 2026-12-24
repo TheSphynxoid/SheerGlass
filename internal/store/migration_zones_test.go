@@ -1,53 +1,32 @@
 package store
 
 import (
-	"context"
 	"database/sql"
-	"errors"
-	"path/filepath"
 	"testing"
 )
 
-// reapply0013 puts rows into a migrated database, forgets migration 13 and
-// opens the database again, so 0013 runs over those rows as it would on a
-// box upgraded from before it.
+// reapply0013 puts rows into a database from before migration 13, so 0013
+// runs over those rows as it would on a box upgraded from then.
 func reapply0013(t *testing.T, rows map[string]map[string]string) *Store {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for org, kv := range rows {
-		for k, v := range kv {
-			if _, err := s.db.Exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,?,?,1,'owner')`, org, k, v); err != nil {
-				t.Fatal(err)
+	return openAtVersion(t, 12, func(db *sql.DB) {
+		for org, kv := range rows {
+			for k, v := range kv {
+				if _, err := db.Exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,?,?,1,'owner')`, org, k, v); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
-	}
-	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version=13`); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	s, err = Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
+	})
 }
 
 func settingValue(t *testing.T, s *Store, org, key string) (string, bool) {
 	t.Helper()
-	var v string
-	err := s.db.QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key=?`, org, key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
+	v := plainOf(t, s, "settings", "value", `org_id=? AND key=?`, org, key)
+	if len(v) == 0 {
 		return "", false
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v, true
+	return v[0], true
 }
 
 func TestMigrationCarriesZoneID(t *testing.T) {

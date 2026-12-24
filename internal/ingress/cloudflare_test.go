@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 const (
@@ -223,7 +224,7 @@ func newCFEnv(t *testing.T) *cfEnv {
 	t.Helper()
 	f, hs := newFakeCF(t)
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,13 +410,13 @@ func TestCloudflareErrorsNeverCarryTheToken(t *testing.T) {
 func TestCloudflareTokenFromVault(t *testing.T) {
 	f, hs := newFakeCF(t)
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	vault := secrets.New(log, make([]byte, secrets.KeySize))
+	vault := secrets.New(log)
 	ctx := context.Background()
 	if err := vault.Set(ctx, st.For(store.NewScope("default", store.AppSet{All: true})), "_platform", "CLOUDFLARE_API_TOKEN", apiToken, "owner"); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -49,14 +50,16 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 	for _, n := range nodes {
 		names[n.ID] = n.Name
 	}
-	box, ingID, err := s.boxIngress(ctx, tx)
+	box, _, err := s.boxIngress(ctx, tx)
 	if err != nil {
 		return "", err
 	}
+	// The edge subnet is refused on every node, not only the ingress node
+	// of now: the ingress may move to another node, and sg-edge with it.
 	edge, edgeErr := netip.ParsePrefix(box.Ingress.EdgeSubnet)
 	for _, nodeID := range slices.Sorted(maps.Keys(pins)) {
 		own := pins[nodeID]
-		if nodeID == ingID && edgeErr == nil {
+		if edgeErr == nil {
 			for _, p := range own {
 				if p.prefix.Overlaps(edge) {
 					return fmt.Sprintf("network %s pins %s, which overlaps the box's edge network (ingress.edge_subnet)", p.network, p.prefix), nil
@@ -71,11 +74,14 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 			if o == org {
 				continue
 			}
-			rows, err := nodeFragments(ctx, s.systemScope(o).In(tx), nodeID)
+			rows, err := carriedNodeFragments(ctx, tx, s.systemScope(o).In(tx), nodeID)
 			if err != nil {
 				return "", err
 			}
 			for _, r := range rows {
+				if r.damaged != nil { // its subnets can't be told
+					return "", fmt.Errorf("a fragment on node %s: %w", names[nodeID], r.damaged)
+				}
 				var f model.Assignment
 				if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 					return "", fmt.Errorf("a fragment on node %s: %w", names[nodeID], err)
@@ -88,6 +94,49 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 						}
 					}
 				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// checkPinConflicts returns why the app's networks, placed as frags, may not
+// be deployed, "" when they may: a network whose pinned range its node
+// reported in conflict at its last apply (Report.NetworkConflicts: the
+// range overlaps what the node uses), pinned to that same range still. The
+// node keeps such a network as it is; a deploy that changes the pin, or
+// takes it away, makes it again. A node whose report can't be read refuses
+// nothing here: the node itself checks every pin it makes.
+func (s *Service) checkPinConflicts(ctx context.Context, frags map[string]*model.Assignment) (string, error) {
+	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
+		f := frags[nodeID]
+		if f == nil || len(f.Networks) == 0 {
+			continue
+		}
+		body, _, err := s.st.NodeReportOf(ctx, nodeID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		var rep struct {
+			NetworkConflicts []NetworkConflict `json:"network_conflicts"`
+		}
+		if json.Unmarshal([]byte(body), &rep) != nil {
+			continue
+		}
+		for _, c := range rep.NetworkConflicts {
+			for _, p := range networkSubnets(slices.DeleteFunc(slices.Clone(f.Networks), func(n model.NetworkSpec) bool { return n.Name != c.Network })) {
+				if p.prefix.String() != c.Range {
+					continue
+				}
+				name, err := s.st.NodeName(ctx, nodeID)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("network %s pins %s, which overlaps what node %s uses (one of its addresses or routes, another network, or the control plane's address): "+
+					"the node keeps the network as it is; pin another range, or none, and deploy again", p.network, p.prefix, name), nil
 			}
 		}
 	}
@@ -107,7 +156,7 @@ func (s *Service) boxIngress(ctx context.Context, tx *store.Store) (*settings.Sn
 	if err != nil {
 		return nil, "", err
 	}
-	return box, ingressNodeID(box, nodes), nil
+	return box, ingressNodeID(box, platformGranted(nodes)), nil
 }
 
 // pinnedSubnet is a subnet a network pins: the network's name in its
@@ -220,7 +269,7 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 		if o == org {
 			continue
 		}
-		routes, err := nodeRoutes(ctx, s.systemScope(o).In(tx), ingID, "")
+		routes, err := nodeRoutes(ctx, tx, s.systemScope(o).In(tx), ingID, "")
 		if err != nil {
 			return "", err
 		}
@@ -285,6 +334,9 @@ func (s *Service) zoneBoundary(ctx context.Context, org string, cur, zones []con
 			continue
 		}
 		snap, err := s.snapshot(ctx, o.ID)
+		if unreadable(err) {
+			return "the settings of another organisation can't be read, so which zones it manages can't be told; it saves the damaged one again first", nil
+		}
 		if err != nil {
 			return "", err
 		}

@@ -171,3 +171,36 @@ func TestCachedImageWithoutAnAnswerFailsClosed(t *testing.T) {
 		t.Errorf("acme's shown access was forgotten: %v", err)
 	}
 }
+
+// Every organisation's use of an image on the node is checked with its own
+// login, whatever came of another's: the first refused, the next is still
+// asked, and only the one its own login reaches may run it.
+func TestEveryOrgIsCheckedForAnImageOnTheNode(t *testing.T) {
+	for _, order := range [][]string{{"o-a", "o-b", "o-c"}, {"o-b", "o-a", "o-c"}} {
+		f := &fakeRegistryDaemon{present: true, allow: "user-o-b"}
+		d := newDriver(f.client(t), t.TempDir())
+		d.AuthFile = authFile(t)
+		d.PullLogin = func(_ context.Context, _, org string) (*model.RegistryAuth, bool, error) {
+			return &model.RegistryAuth{Host: "ghcr.io", Username: "user-" + org, Password: "p"}, false, nil
+		}
+		var cs []model.Container
+		for _, o := range order {
+			cs = append(cs, imageOf(o, o, privRef, "d1"))
+		}
+		images, failed, _ := settle(t, d, nil, cs)
+		for _, o := range order {
+			if ok := images.ok[imageOrg{privRef, o}]; ok != (o == "o-b") || (failed[o] == nil) != ok {
+				t.Errorf("%v: %s ok %v, failed %v", order, o, ok, failed[o])
+			}
+		}
+		f.mu.Lock()
+		asked := map[string]bool{}
+		for _, a := range f.inspects {
+			asked[decodeAuth(t, a)["username"]] = true
+		}
+		f.mu.Unlock()
+		if len(asked) != 3 {
+			t.Errorf("%v: asked the registry for %v, want each organisation's own login", order, asked)
+		}
+	}
+}

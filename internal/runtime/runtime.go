@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -18,6 +19,21 @@ const (
 	StateRunning = api.StateRunning
 	HealthOK     = api.HealthOK
 )
+
+// WaitingPrefix begins the reason of a held container (Report.Held) that
+// waits, for an image being had beside the apply: its deploy is not
+// applied yet, and goes on once it is (api's NotAppliedPrefix, the same
+// mark). Any other held container failed.
+const WaitingPrefix = api.NotAppliedPrefix
+
+// Waits reports whether reason, a held container's, is a wait.
+func Waits(reason string) bool { return strings.HasPrefix(reason, WaitingPrefix) }
+
+// Waker is a Runtime with work beside the apply (an image it pulls): Wake
+// fires when some of it ended, and the assignment is to be applied again.
+type Waker interface {
+	Wake() <-chan struct{}
+}
 
 // Runtime reconciles the machine to an assignment.
 type Runtime interface {
@@ -179,6 +195,24 @@ type Report struct {
 	Containers []Observed
 	Events     []string
 	Images     []ImageUse
+	// NetworkConflicts are the networks of the assignment that pin a range
+	// the node now uses, as the apply read it, live (none: an empty list).
+	// Such a network is kept as it is: nothing is removed or stopped. nil,
+	// unknown, when the apply stopped before it read them or could not read
+	// what the node uses: the agent then keeps what it last reported.
+	NetworkConflicts []NetworkConflict
+	// Held is, by name, each container of an app the apply held back, and
+	// why: the apply went on with every other app, and left the held one
+	// as it was (none: nil). The reason is the runtime's, as an error's.
+	Held map[string]string
+}
+
+// NetworkConflict is a network of the assignment, by its name on the node,
+// whose pinned range (Range, as netip writes it) overlaps what the node uses:
+// one of its addresses or routes, another network, or the control plane's
+// address.
+type NetworkConflict struct {
+	Network, Range string
 }
 
 // ImageUse is one image a container of SheerGlass's uses, as the engine
@@ -193,4 +227,28 @@ type ImageUse struct {
 	Digests                       []string
 	Pulled                        bool
 	Org, App, Service, Deployment string
+	// Container is the assignment's container the image is for ("" for a
+	// run's); Labelled says the image carries sheerglass.* labels, which
+	// the container does not take (the runtime sets its own).
+	Container string `json:",omitempty"`
+	Labelled  bool   `json:",omitempty"`
+}
+
+// ContainerStats is what the agent sends VictoriaMetrics of one managed
+// container: its CPU counter, memory without the inactive file cache, and
+// restarts, with what names it.
+type ContainerStats struct {
+	ID, Name, Image, Hostname string
+	Labels                    map[string]string
+	// CPUNanos is the CPU time used since the container started.
+	CPUNanos uint64
+	// MemoryBytes is the memory used, the inactive file cache left out.
+	MemoryBytes uint64
+	Restarts    int
+}
+
+// StatsReader is a Runtime that measures its managed containers (the Docker
+// driver).
+type StatsReader interface {
+	Stats(ctx context.Context) ([]ContainerStats, error)
 }

@@ -114,7 +114,7 @@ func (s *Service) setChallenge(w http.ResponseWriter, r *http.Request, nodeID st
 	if r.URL.Query().Get(rotateQuery) != "1" {
 		return
 	}
-	pub, ok, err := nodePublicKey(r.Context(), s.st, nodeID)
+	pub, ok, err := currentNodeKey(r.Context(), s.st, nodeID)
 	if err != nil || !ok {
 		return
 	}

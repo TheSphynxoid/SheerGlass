@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
@@ -984,7 +985,7 @@ func TestStartupRecomposesStaleNodes(t *testing.T) {
 	if _, _, err := f.st.Assignment(ctx, idle); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an unchanged start gave the idle node an assignment: %v", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
+	if err := storetest.Exec(ctx, f.st, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
 		VALUES(?, 'ingress.caddy_image', '"caddy:2.9"', 1, 'owner')`, org); err != nil {
 		t.Fatal(err)
 	}
@@ -1019,7 +1020,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 	}
 	// Make the stored fragments what a pre-upgrade deploy left: app
 	// containers with no Log, hashed that way.
-	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1051,7 +1052,7 @@ func TestServerStartDoesNotRecompose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
+		if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
 			string(b), org, fr.app, fr.node); err != nil {
 			t.Fatal(err)
 		}
@@ -1099,12 +1100,12 @@ func TestStartupRecomposeFailureWarns(t *testing.T) {
 	// A spec that no longer parses fails compose (its backup jobs), not
 	// Status.
 	var good []byte
-	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app='galerie'`, org).Scan(&good); err != nil {
+	if err := storetest.Read(t, f.st).QueryRowContext(ctx, `SELECT raw FROM specs WHERE org_id=? AND app='galerie'`, org).Scan(&good); err != nil {
 		t.Fatal(err)
 	}
 	setSpec := func(v []byte) {
 		t.Helper()
-		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='galerie'`, v, org); err != nil {
+		if err := storetest.Exec(ctx, f.st, `UPDATE specs SET raw=? WHERE org_id=? AND app='galerie'`, v, org); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1556,7 +1557,7 @@ func TestRecomposeConfirmsRemovingOnlyPlatformContainers(t *testing.T) {
 			t.Fatal("no sg-caddy on box to start with")
 		}
 		if atStart {
-			if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
+			if err := storetest.Exec(ctx, f.st, `INSERT OR REPLACE INTO settings(org_id, key, value, updated_at, updated_by)
 				VALUES(?, 'ingress.node', '"laptop"', 1, 'owner')`, org); err != nil {
 				t.Fatal(err)
 			}
@@ -1633,7 +1634,7 @@ func TestDeployRetriesWhenBackupTargetsChange(t *testing.T) {
 		t.Fatal("deploy never reached the hook")
 	}
 	moved := slices.Clone(b2Conf.Targets)
-	moved[0].Repo = "s3:https://s3.example.com/moved"
+	moved[0].Repo = "rest:https://backup.example.com/moved"
 	mustSaveSettings(t, f, map[string]any{"backup.targets": moved}, false)
 	close(resume)
 	err := <-done

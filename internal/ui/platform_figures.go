@@ -388,11 +388,28 @@ func attentionItems(o api.PlatformOverview, links boxLinks, now time.Time) []pag
 					it.Detail += " It doesn't report its disks."
 				}
 			}
+		case api.AttentionInsecure:
+			if isNode {
+				it.Title = n.Name + " polls over plain HTTP, without a pinned key"
+				it.Detail = "Its token and what it is sent cross the network in the clear. Re-join it with a join token from v0.20.0 or later, " +
+					"which carries the server's pin: sheerglass join-token --replace " + n.Name + ", then sheerglass-agent join --token <token> on the node."
+			}
 		case api.AttentionCleanup:
 			if isNode {
 				it.Title, it.Detail = n.Name+": the last image cleanup failed", "Until one succeeds, unused images stay on its Docker disk."
 			}
 			it.Href, it.Action = "/platform/cleanup", "Open cleanup"
+		case api.AttentionEncryption:
+			it.Title = noBackticks(a.Message)
+			it.Href, it.Action = "/platform/encryption", "Open encryption"
+			n := seen[key]
+			seen[key]++
+			key += "-" + strconv.Itoa(n)
+		case api.AttentionSettings:
+			// One for each setting stored loosely: the message names it.
+			n := seen[key]
+			seen[key]++
+			key += "-" + strconv.Itoa(n)
 		case api.AttentionAuthenticator:
 			k := len(o.NoAuthenticator)
 			it.Title = count(k, "account has", "accounts have") + " no authenticator"

@@ -26,32 +26,41 @@ func LatestMigration() (int, error) {
 type SchemaMismatchError struct{ Have, Want int }
 
 func (e *SchemaMismatchError) Error() string {
-	return fmt.Sprintf("this database is schema %d; run the matching sheerglassd (this one is schema %d)", e.Have, e.Want)
+	return fmt.Sprintf("this database is schema %d and this program needs schema %d. Nothing was changed: only the server brings a database up to date. "+
+		"Run this command again after you start sheerglassd first; on a box rolled back to an earlier release, use the matching sheerglassd instead", e.Have, e.Want)
 }
 
 // OpenCurrent opens the existing database at path without migrating it or
-// changing it: it refuses a database whose schema is older than
-// LatestMigration (a *SchemaMismatchError) or newer (a
-// *NewerDatabaseError). Commands that must not move a restored database
-// forward use it.
-func OpenCurrent(path string) (*Store, error) {
+// changing it: it refuses a database whose schema is newer than this
+// build's (a *NewerDatabaseError) or older than LatestMigration (a
+// *SchemaMismatchError), whatever the key, and then a key that isn't this
+// database's (ErrWrongMasterKey). Every command but the server's uses it, so none moves a restored
+// database forward.
+func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
-	if err := refuseNewer(ctx, path); err != nil {
+	path, err := resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	have, err := checkSchema(ctx, path)
+	if err != nil {
 		return nil, err
 	}
 	latest, err := LatestMigration()
 	if err != nil {
 		return nil, err
 	}
-	have, err := SchemaVersion(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("read the database's schema version: %w", err)
-	}
 	if have != latest {
 		return nil, &SchemaMismatchError{Have: have, Want: latest}
+	}
+	if err := CheckKey(ctx, path, o); err != nil {
+		return nil, err
+	}
+	ring, err := newKeyring(o)
+	if err != nil {
+		return nil, err
 	}
 	db, err := openDB(path)
 	if err != nil {
@@ -67,25 +76,38 @@ func OpenCurrent(path string) (*Store, error) {
 		db.Close()
 		return nil, &SchemaMismatchError{Have: int(v.Int64), Want: latest}
 	}
-	return &Store{db: db, q: db}, nil
+	s := &Store{db: db, q: db, ring: ring, path: path}
+	if err := s.openKeys(ctx, latest); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.noteSchema(ctx, &s.ring.schemaAfter)
+	s.ring.schemaBefore = s.ring.schemaAfter // it migrates nothing
+	s.logSchemaChanges(ctx)
+	return s, nil
 }
 
-// openReadOnly opens path without creating it or applying migrations.
-// immutable reads the file alone, with no locks and without its WAL.
+// openReadOnly opens path without creating it or applying migrations, and
+// writes nothing through it (query_only, besides mode=ro). immutable reads the
+// file alone, with no locks and without its WAL.
 func openReadOnly(path string, immutable bool) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
+		return nil, err
+	}
+	if err := useTempDir(abs); err != nil {
 		return nil, err
 	}
 	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
 	if immutable {
 		q.Add("immutable", "1")
 	}
 	u.RawQuery = q.Encode()
-	return sql.Open("sqlite", u.String())
+	return sql.Open(driverName, u.String())
 }
 
 // SchemaVersion is the newest migration applied to the database at path,
@@ -121,6 +143,16 @@ func Snapshot(ctx context.Context, path, destPath string) error {
 		return err
 	}
 	defer db.Close()
-	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, destPath)
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	// VACUUM INTO writes the copy, which query_only refuses; mode=ro still
+	// keeps the database itself from being written.
+	if _, err := c.ExecContext(ctx, `PRAGMA query_only=0`); err != nil {
+		return err
+	}
+	_, err = c.ExecContext(ctx, `VACUUM INTO ?`, destPath)
 	return err
 }

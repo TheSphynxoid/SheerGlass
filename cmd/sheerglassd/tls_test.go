@@ -68,7 +68,7 @@ func TestBrokenTLSStillWrapsAndSaysSo(t *testing.T) {
 			return &settings.Snapshot{ListenPlainHTTP: plain}, nil
 		})}
 	var log bytes.Buffer
-	w := s.privateTLS(&log)
+	w := privateTLS(s.cfg, s.plainHTTP, &log)
 	if len(w) != 1 {
 		t.Fatal("the listener was not wrapped")
 	}

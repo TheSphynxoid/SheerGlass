@@ -49,12 +49,12 @@ func TestAutoUpdateLoopRunsAfterTheFirstDelayAndRepeats(t *testing.T) {
 func TestRecordRollbackWritesStatusOnlyWithTheStateDir(t *testing.T) {
 	var out bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "absent")
-	recordRollback(&out, missing, "v0.4.2", "v0.4.1")
+	recordRollback(&out, missing, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	if _, err := os.Stat(missing); err == nil {
 		t.Fatal("the state dir was created")
 	}
 	dir := t.TempDir()
-	recordRollback(&out, dir, "v0.4.2", "v0.4.1")
+	recordRollback(&out, dir, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	s, err := upgrade.ReadStatus(filepath.Join(dir, "status.json"))
 	if err != nil || s.State != upgrade.StateRolledBack || s.From != "v0.4.2" || s.To != "v0.4.1" ||
 		s.Message != "rolled back by sheerglassd rollback" {
@@ -74,7 +74,7 @@ func TestRecordRollbackWarnsWhenItCannotWrite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "status.json", "x"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	recordRollback(&out, dir, "v0.4.2", "v0.4.1")
+	recordRollback(&out, dir, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	if !strings.Contains(out.String(), "warning") {
 		t.Fatalf("output %q", out.String())
 	}
@@ -83,7 +83,7 @@ func TestRecordRollbackWarnsWhenItCannotWrite(t *testing.T) {
 func TestRecordRollbackAddsToTheSkipList(t *testing.T) {
 	var out bytes.Buffer
 	dir := t.TempDir()
-	recordRollback(&out, dir, "v0.4.2", "v0.4.1")
+	recordRollback(&out, dir, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	set, err := upgrade.SkippedSet(filepath.Join(dir, "skipped.json"))
 	if err != nil || !set["v0.4.2"] {
 		t.Fatalf("skipped = %v, %v", set, err)
@@ -93,7 +93,7 @@ func TestRecordRollbackAddsToTheSkipList(t *testing.T) {
 func TestRecordRollbackWithAnUnknownVersionWarnsAndWritesNothing(t *testing.T) {
 	var out bytes.Buffer
 	dir := t.TempDir()
-	recordRollback(&out, dir, "", "v0.4.1")
+	recordRollback(&out, dir, "", "v0.4.1", "rolled back by sheerglassd rollback")
 	if !strings.Contains(out.String(), "warning") || !strings.Contains(out.String(), "skip list") {
 		t.Fatalf("output %q", out.String())
 	}
@@ -152,5 +152,21 @@ func TestARefusalBeforeTheBoxChangedIsNotSkipped(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "skipped.json")); err == nil {
 		t.Fatal("a refusal before the box changed was skipped")
+	}
+}
+
+// What the upgrade says on its way is in the status file, the release token
+// not.
+func TestProgressIsInTheStatus(t *testing.T) {
+	dir := t.TempDir()
+	r := &statusReporter{path: filepath.Join(dir, "status.json"), base: upgrade.Status{From: "v0.4.0", To: "v0.4.2", Auto: true}}
+	r.addSecret("tok-123")
+	r.progress("The control plane is encrypting its database, 3 of 9 (tok-123). Apps keep running.")
+	s, err := upgrade.ReadStatus(filepath.Join(dir, "status.json"))
+	if err != nil || s.State != upgrade.StateUpgrading || s.From != "v0.4.0" || s.To != "v0.4.2" || !s.Auto {
+		t.Fatalf("status = %+v, %v", s, err)
+	}
+	if s.Message != "The control plane is encrypting its database, 3 of 9 (***). Apps keep running." {
+		t.Errorf("message %q", s.Message)
 	}
 }

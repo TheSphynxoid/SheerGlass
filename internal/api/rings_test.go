@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // The privileged ring: every /v1/platform/ route is operator-only and
@@ -55,6 +56,8 @@ var nodeSelf = []string{
 	"GET /v1/nodes/{id}/runs",
 	"GET /v1/nodes/{id}/cleanup",
 	"GET /v1/nodes/{id}/cleanup/images",
+	// Names organisations, never another node's work: TestNodeSeesOnlyGrantedLogs.
+	"POST /v1/nodes/{id}/audit-witness",
 }
 
 // nodeCall sends one request as token and returns the status.
@@ -548,7 +551,7 @@ func TestNodeQueuesStayInScope(t *testing.T) {
 	db := store.Unscoped(f.st, "test")
 	shopOrg := strings.TrimSpace(dumpRows(t, db, `SELECT id FROM orgs WHERE slug='shop'`))
 	now := time.Now().UnixNano()
-	if _, err := db.ExecContext(context.Background(), `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+	if err := storetest.Exec(context.Background(), f.st, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
 		VALUES(?, 'im-shop-x', ?, 'x', 'db', '{}', 'shop', ?)`, shopOrg, f.nodeID, now); err != nil {
 		t.Fatal(err)
 	}

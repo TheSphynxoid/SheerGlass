@@ -63,7 +63,7 @@ func (s *Service) appNodes(ctx context.Context, sc *store.Scoped) (map[string][]
 	for _, n := range nodes {
 		names[n.ID] = n.Name
 	}
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // their places only
 	if err != nil {
 		return nil, nil, err
 	}
@@ -182,7 +182,7 @@ func (s *Service) apps(ctx context.Context, sc *store.Scoped) ([]AppSummary, err
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
-		if err != nil {
+		if err != nil && !unreadable(err) { // one that can't be read is listed without its domains
 			return nil, err
 		}
 		sum, err := s.summary(ctx, sc, app, raw, states, nodes)
@@ -264,7 +264,7 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 			}
 			x := ExposedDomain{Service: sn, Domain: e.Domain, FileDomain: e.Domain}
 			if o, ok := dom[sn]; ok {
-				x.Domain, x.Overridden = o.Value, true
+				x.Domain, x.Overridden = o.Value, true // "" for one that can't be read
 			}
 			d.Exposed = append(d.Exposed, x)
 		}
@@ -347,7 +347,7 @@ func (s *Service) deployments(ctx context.Context, sc *store.Scoped, app string,
 			return nil, serviceErr(KindNotFound, "app %q not found", app)
 		}
 		return []Deployment{}, nil
-	} else if err != nil {
+	} else if err != nil && !unreadable(err) {
 		return nil, err
 	}
 	ds, err := sc.DeploymentsLimit(ctx, app, limit)

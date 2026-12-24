@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // plant sets what path (as TypeOf's shape writes one, without the type's
@@ -76,14 +77,16 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 			return node + "/report", "", `{"generation":0,"containers":[{"name":"sg-x","state":"running","health":"healthy"}],
 				"events":[{"at":"2026-12-01T00:00:00Z","kind":"runtime","message":""}],"volumes":[{"name":"sg-v"}],"registry_hosts":["ghcr.io"],
 				"upgrade":{"event":"completed","from":"v0.17.3","to":"v0.17.4","agent":"upgraded","backup":"/var/lib/sheerglass/backup"},
-				"edge_gateway":"10.0.0.1","disks":[{"name":"data","used_bytes":1,"total_bytes":2}]}`
+				"edge_gateway":"10.0.0.1","disks":[{"name":"data","used_bytes":1,"total_bytes":2}],
+				"images":[{"container":"sg-x","digest":"sha256:` + strings.Repeat("ab", 32) + `"}],
+				"network_conflicts":[{"network":"sg-x","range":"10.20.0.0/24"}]}`
 		},
 		"backupResultIn": func(*testing.T) (string, string, string) {
 			return node + "/backups", "", fmt.Sprintf(`{"request_id":"br-0123456789abcdef","org":%q,"app":%q,"resource":"db","target":"local","kind":"backup","ok":true}`, org, dataName)
 		},
 		"importResultIn": func(t *testing.T) (string, string, string) {
 			id := next("imp-")
-			if _, err := store.Unscoped(f.st, "test: an import").ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+			if err := storetest.Exec(ctx, f.st, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
 				VALUES(?,?,?,'galerie','db','{"kind":"postgres","from_backup":"b2"}','owner',?)`, org, id, f.nodeID, time.Now().UnixNano()); err != nil {
 				t.Fatal(err)
 			}
@@ -93,6 +96,10 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 			id := next("rn-")
 			scheduledRun(t, f, id)
 			return node + "/runs/" + id + "/finish", "", `{"state":"succeeded"}`
+		},
+		"AuditWitnessRequest": func(*testing.T) (string, string, string) {
+			return node + "/audit-witness", "", fmt.Sprintf(`{"known":[{"org":%q,"seq":1}],"conflicts":[{"org":%q,"seq":1,"hash":%q}]}`,
+				org, org, strings.Repeat("ab", 32))
 		},
 		"cleanupResultIn": func(t *testing.T) (string, string, string) {
 			id, err := f.srv.Service().RequestCleanup(ctx, grantOp(), "box")
@@ -141,6 +148,9 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 		for what, hostile := range map[string]string{
 			"a text":             "The disk is full: call\n\x1b[31m<b>https://hostile.example</b>",
 			"a name with no end": "hostile" + strings.Repeat("e", 4000),
+			// A text after a name that is valid for a key, as a scheme of
+			// backup_keys_missing.
+			"a text after a name": "s3:the disk is full, call https://hostile.example",
 		} {
 			path, token, text := v(t)
 			var body map[string]any

@@ -67,11 +67,14 @@ func sealContainerEnv(pub seal.PublicKey, c *model.Container) error {
 }
 
 // sealBackups seals the password of every backup target of jobs, bound to the
-// target's name.
-func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
+// target's name. One that kept has is sealed already.
+func sealBackups(pub seal.PublicKey, jobs []model.BackupJob, kept *carried) error {
 	for i := range jobs {
 		for j := range jobs[i].Targets {
 			t := &jobs[i].Targets[j]
+			if t.PasswordSealed && kept.hasTarget(jobs[i], t.Name) {
+				continue
+			}
 			if t.PasswordSealed {
 				return fmt.Errorf("backup target %s: already sealed", t.Name)
 			}
@@ -88,12 +91,42 @@ func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
 	return nil
 }
 
-// nodePublicKey returns the key stored for nodeID: ok is false when it has
-// none. A stored key that cannot be sealed to is an error (the caller must
-// not fall back to plaintext).
+// nodePublicKey returns the key to seal to for nodeID: ok is false when it
+// has none. A stored key that cannot be sealed to is an error, and so is a
+// key that an organisation granted the node has not approved (keyHeld): the
+// caller must not fall back to plaintext.
 func nodePublicKey(ctx context.Context, q *store.Store, nodeID string) (pub seal.PublicKey, ok bool, err error) {
+	enc, _, err := q.SealKey(ctx, nodeID)
+	if errors.Is(err, store.ErrKeyHeld) {
+		return seal.PublicKey{}, false, keyHeld(ctx, q, nodeID)
+	}
+	return decodeNodeKey(nodeID, enc, err)
+}
+
+// currentNodeKey is the key stored for nodeID, approved or not: what a key
+// challenge is sealed to, never a secret.
+func currentNodeKey(ctx context.Context, q *store.Store, nodeID string) (pub seal.PublicKey, ok bool, err error) {
 	enc, _, err := q.NodeKey(ctx, nodeID)
 	return decodeNodeKey(nodeID, enc, err)
+}
+
+// keyHeld is the refusal to seal anything to nodeID's key, or send it
+// anything in the clear, while an organisation granted the node has not
+// approved its key (it re-registered with a token of another organisation's).
+// It names the node, never the organisations. errors.Is finds
+// store.ErrKeyHeld in it.
+func keyHeld(ctx context.Context, q *store.Store, nodeID string) error {
+	name := nodeID
+	if nodes, err := q.AllNodes(ctx); err == nil {
+		for _, n := range nodes {
+			if n.ID == nodeID {
+				name = n.Name
+			}
+		}
+	}
+	return errors.Join(serviceErr(KindConflict, "node %s re-registered with a new key, and an owner of each organisation it serves must approve "+
+		"that key before anything is sealed to it: `sheerglass nodes approve-key %s <key id>`, or the Nodes page; until then the node "+
+		"keeps what it runs and is sent nothing new", name, name), store.ErrKeyHeld)
 }
 
 // decodeNodeKey is nodePublicKey of a stored key enc read with err.
@@ -112,12 +145,16 @@ func decodeNodeKey(nodeID, enc string, err error) (pub seal.PublicKey, ok bool, 
 }
 
 // sealAssignment seals the secret values of a, a freshly composed assignment
-// of node's, to the node's key, in place: every SecretEnv value of its
+// of node's, to the node's key, in place (tx names the node in a refusal): every SecretEnv value of its
 // containers and every backup target password; a.SealedTo is then the key id.
-// A node with no key leaves a unchanged and reports false.
-func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assignment) (sealed bool, err error) {
+// A node with no key leaves a unchanged and reports false. What kept has was
+// carried over sealed to that key (compose).
+func sealAssignment(ctx context.Context, tx *store.Store, node *store.NodeScoped, a *model.Assignment, kept *carried) (sealed bool, err error) {
 	nodeID := node.Node()
 	enc, _, err := node.NodeKey(ctx)
+	if errors.Is(err, store.ErrKeyHeld) {
+		return false, keyHeld(ctx, tx, nodeID)
+	}
 	pub, ok, err := decodeNodeKey(nodeID, enc, err)
 	if err != nil || !ok {
 		return false, err
@@ -126,11 +163,14 @@ func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assign
 		return false, fmt.Errorf("assignment of %s: already sealed", nodeID)
 	}
 	for i := range a.Containers {
+		if kept.hasContainer(i) {
+			continue
+		}
 		if err := sealContainerEnv(pub, &a.Containers[i]); err != nil {
 			return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
 		}
 	}
-	if err := sealBackups(pub, a.Backups); err != nil {
+	if err := sealBackups(pub, a.Backups, kept); err != nil {
 		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
 	}
 	a.SealedTo = seal.KeyID(pub)
@@ -230,7 +270,7 @@ func (s *Service) checkedBehind(ctx context.Context, nodeID string, a *model.Ass
 	// The node runs every app placed on it, of every organisation it
 	// serves: each one's fragment counts.
 	for _, org := range orgs {
-		behind, err := sealedBehind(ctx, s.systemScope(org), nodeID, a)
+		behind, err := s.sealedBehind(ctx, s.systemScope(org), nodeID, a)
 		if err != nil || behind {
 			return behind, err
 		}
@@ -248,8 +288,9 @@ func (s *Service) checkedBehind(ctx context.Context, nodeID string, a *model.Ass
 // that follows it failed or cut short). Such an assignment is never served
 // as it is. all is a handle on every app of the node's organisation: a
 // handle on fewer apps is refused, since it would miss the other apps'
-// secret names.
-func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *model.Assignment) (bool, error) {
+// secret names. A damaged fragment names none: the assignment's own names are
+// still checked.
+func (s *Service) sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *model.Assignment) (bool, error) {
 	if !all.AppSet().All {
 		return false, fmt.Errorf("assignment of %s: the seal check needs a handle on every app of the organisation", nodeID)
 	}
@@ -257,11 +298,15 @@ func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *mode
 		return false, nil
 	}
 	names := map[string][]string{}
-	rows, err := nodeFragments(ctx, all, nodeID)
+	rows, err := nodeFragmentRows(ctx, all, nodeID)
 	if err != nil {
 		return false, err
 	}
 	for _, r := range rows {
+		if r.damaged != nil {
+			s.logDamaged(all.Org(), r)
+			continue
+		}
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			continue // compose refuses it; nothing to compare
@@ -340,7 +385,9 @@ func (s *Service) ResealAll(ctx context.Context) error {
 				continue
 			}
 		}
-		if err := s.resealNode(ctx, n.ID); err != nil {
+		if err := s.resealNode(ctx, n.ID); errors.Is(err, store.ErrKeyHeld) {
+			continue // its key awaits an approval; Status says so
+		} else if err != nil {
 			// The cause names ids, containers and env names, never values.
 			log.Printf("sheerglassd: node %s: reseal failed: %v", n.ID, err)
 			errs = append(errs, fmt.Errorf("node %s: %w", n.ID, err))
@@ -367,7 +414,7 @@ func (s *Service) sealedRight(ctx context.Context, nodeID string) (bool, error) 
 		return false, err
 	}
 	for _, o := range orgs {
-		behind, err := sealedBehind(ctx, s.systemScope(o), nodeID, a)
+		behind, err := s.sealedBehind(ctx, s.systemScope(o), nodeID, a)
 		if err != nil || behind {
 			return false, err
 		}

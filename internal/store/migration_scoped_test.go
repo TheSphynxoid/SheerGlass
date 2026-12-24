@@ -37,8 +37,9 @@ func openAtVersion(t *testing.T, max int, fn func(db *sql.DB)) *Store {
 		}
 	}
 	fn(raw)
+	sealOldVault(t, raw)
 	raw.Close()
-	s, err := Open(p)
+	s, err := Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -206,7 +206,6 @@ func (w *watcher) report(ctx context.Context, force bool) {
 		return
 	}
 	w.engineErr = ""
-	states := toStates(obs)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if ctx.Err() != nil {
@@ -216,11 +215,13 @@ func (w *watcher) report(ctx context.Context, force bool) {
 		a.watchSkipped.Add(1)
 		return
 	}
-	if a.applies.Load() != applies {
-		// An apply ran between the listing and the lock (its report did
-		// not reach the server): the listing may predate it, and must not
-		// go out with its generation. The report lists again, bounded.
-		states = nil
+	// An apply ran between the listing and the lock (its report did not
+	// reach the server): the listing may predate it, and must not go out
+	// with its generation. The report lists again, bounded (nil).
+	var states []api.ContainerState
+	if a.applies.Load() == applies {
+		// Under a.mu: the scrubber opens the held assignment with the ring.
+		states = a.markFailure(a.statesOf(obs), obs)
 	}
 	if a.report(ctx, states) {
 		a.watchSent.Add(1)
@@ -247,7 +248,7 @@ func (w *watcher) differs(ctx context.Context) bool {
 	if prev == nil {
 		return true
 	}
-	return !sameShape(*prev, shapeOf(toStates(obs)))
+	return !sameShape(*prev, shapeOf(toStates(obs, noScrub)))
 }
 
 // shape is what the backstop compares: each container's state, health and

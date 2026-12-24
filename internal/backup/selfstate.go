@@ -21,7 +21,14 @@ const (
 	SelfResource = "state"
 	// selfFile is the database's file name in its snapshots.
 	selfFile = "sheerglass-state.db"
+	// SelfCopyPrefix starts the name of the folder of a run's copy, in the
+	// state folder; a random number follows. It is gone when the run ends, but
+	// not when the server is killed during one: a start removes it then.
+	SelfCopyPrefix = "self-backup-"
 )
+
+// SelfCopyFiles is every file that a run can have in its folder.
+var SelfCopyFiles = []string{selfFile, selfFile + "-wal", selfFile + "-shm", selfFile + "-journal", recoveryPasswordFile}
 
 // NoSelfBackup is what status shows first when the control plane's state
 // has no off-box backup target.
@@ -104,7 +111,15 @@ type Self struct {
 	// Master is the vault's master key: the recovery key's password on
 	// the target's repository is derived from it (SelfRecoveryPassword).
 	Master []byte
-	Org    string // the org the runs are recorded and tagged under
+	// Retired is the folder of the recovery keys that rotations of the master
+	// key retired (RetireRecoveryKey): the state folder. "" takes none off.
+	Retired string
+	// MasterNext is the next master key while a rotation of it is unfinished
+	// (nil otherwise). The database's keys may be wrapped by either, so the
+	// repository gets the recovery key of both: whichever key a snapshot's
+	// database needs also opens the repository.
+	MasterNext []byte
+	Org        string // the org the runs are recorded and tagged under
 	// Target returns the off-box target with its password; nil, nil when
 	// none is configured. Its errors never carry the password.
 	Target func(ctx context.Context) (*model.BackupTarget, error)
@@ -153,12 +168,16 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 	}
 	r.OK, r.At = err == nil, s.now().UTC()
 	if err != nil {
+		var pws []string
 		if t != nil {
-			err = scrub(err, t.Password)
+			pws = append(pws, t.Password)
 		}
-		if pw, perr := SelfRecoveryPassword(s.Master); perr == nil {
-			err = scrub(err, pw)
+		for _, m := range [][]byte{s.Master, s.MasterNext} {
+			if pw, perr := SelfRecoveryPassword(m); m != nil && perr == nil {
+				pws = append(pws, pw)
+			}
 		}
+		err = scrub(err, pws...)
 		r.Error = err.Error()
 		s.logf("sheerglassd: backup of the state database failed: %s", r.Error)
 	}
@@ -169,7 +188,10 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 }
 
 func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) {
-	dir, err := os.MkdirTemp(s.TempDir, "self-backup-")
+	if err := s.Restic.CheckWritable(t); err != nil {
+		return 0, err
+	}
+	dir, err := os.MkdirTemp(s.TempDir, SelfCopyPrefix)
 	if err != nil {
 		return 0, err
 	}
@@ -196,9 +218,15 @@ func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) 
 	s.prune(ctx, t)
 	// A backup the recovery key cannot open is no use once the box is
 	// lost: the run fails until the repository has the recovery key.
-	if err := s.ensureRecoveryKey(ctx, t, dir); err != nil {
-		return 0, err
+	for _, m := range [][]byte{s.Master, s.MasterNext} {
+		if m == nil {
+			continue
+		}
+		if err := s.ensureRecoveryKey(ctx, t, dir, m); err != nil {
+			return 0, err
+		}
 	}
+	s.removeRetired(ctx, t)
 	return s.Restic.Size(ctx, t, tags)
 }
 
@@ -231,6 +259,13 @@ func (s *Self) Run(ctx context.Context, schedule string) error {
 	}
 	for {
 		next := sched.Next(s.now())
+		if next.IsZero() {
+			// It never fires (the 30th of February): no backup, rather
+			// than one at every turn.
+			s.logf("sheerglassd: backup schedule %q never fires: the state is not backed up on a schedule", schedule)
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		t := time.NewTimer(time.Until(next))
 		select {
 		case <-ctx.Done():

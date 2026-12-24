@@ -89,7 +89,7 @@ func TestSetDomainNeedsADeployment(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	// A spec stored without a deployment (as an import does).
-	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(galerieSpec(t)), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(galerieSpec(t))); err != nil {
 		t.Fatal(err)
 	}
 	_, err := f.srv.Service().SetDomain(ctx, ownerActor(), "galerie", "caddy", "live.example.net", false)
@@ -454,7 +454,7 @@ func TestSetDomainOldRecordRefusalIsAWarning(t *testing.T) {
 	f, cf := dnsFixture(t)
 	ctx := context.Background()
 	other := strings.Replace(galerieSpec(t), "name: galerie", "name: other", 1)
-	if _, err := allApps(f.st, org).PutSpec(ctx, "other", []byte(other), "sha256:o"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "other", []byte(other)); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.owner.SetDomain(ctx, "galerie", "caddy", "live.example.net", true)

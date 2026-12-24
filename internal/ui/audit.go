@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,7 +18,7 @@ import (
 
 // The Audit page: the org's audit chain, newest first, filterable, paged by
 // a seq cursor ("Older than #seq"), with a badge saying whether the whole
-// chain verifies.
+// log checks out, and when that was checked.
 
 // auditPageSize is how many entries one page lists.
 const auditPageSize = 50
@@ -39,21 +40,28 @@ type verifyCache struct {
 }
 
 type verified struct {
-	seq      int64
-	hash     string
-	firstBad int64
-	at       time.Time
+	seq  int64
+	hash string
+	logState
 }
 
-// get returns the cached firstBad for org's head, if it is still current.
-func (c *verifyCache) get(org string, seq int64, hash string, now time.Time) (int64, bool) {
+// logState is what a check of a log found (api's AuditVerifyResponse).
+type logState struct {
+	state    string // "intact", "broken" or "unknown"
+	firstBad int64
+	at       time.Time
+	breaks   []api.AuditBreak // accepted by an operator, oldest first
+}
+
+// get returns the cached state for org's head, if it is still current.
+func (c *verifyCache) get(org string, seq int64, hash string, now time.Time) (logState, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.m[org]
 	if !ok || v.seq != seq || v.hash != hash || now.Sub(v.at) > auditVerifyTTL {
-		return 0, false
+		return logState{}, false
 	}
-	return v.firstBad, true
+	return v.logState, true
 }
 
 func (c *verifyCache) put(org string, v verified) {
@@ -65,31 +73,34 @@ func (c *verifyCache) put(org string, v verified) {
 	c.m[org] = v
 }
 
-// chainState is the badge of the page: 0 means verified, else the first bad
-// seq. The result is reused while the head (seq and hash) is the same. It
-// is read through an orgReader (audit.read at organisation scope, what
-// VerifyAudit asks), so the cached organisation's result reaches no one
-// else; an app-scoped reader's page has no badge.
-func (o orgReader) chainState(r *http.Request) (int64, error) {
+// chainState is what the badge of the page says. The result is reused while the
+// head (seq and hash) is the same. It is read through an orgReader (audit.read
+// at organisation scope, what VerifyAudit asks), so the cached organisation's
+// result reaches no one else; an app-scoped reader's page has no badge.
+func (o orgReader) chainState(r *http.Request) (logState, error) {
 	ctx, org, a := r.Context(), o.a.Org, o.a
 	head, err := o.u.svc.Audit(ctx, a, api.AuditQuery{Newest: true, Limit: 1})
 	if err != nil {
-		return 0, err
+		return logState{}, err
 	}
 	var seq int64
 	var hash string
 	if len(head) > 0 {
+		if head[0].Unreadable {
+			// No hash to keep a result under.
+			return o.verifyAudit(ctx)
+		}
 		seq, hash = head[0].Seq, head[0].Hash
 	}
-	if bad, ok := o.u.verify.get(org, seq, hash, time.Now()); ok {
-		return bad, nil
+	if s, ok := o.u.verify.get(org, seq, hash, time.Now()); ok {
+		return s, nil
 	}
-	bad, err := o.verifyAudit(ctx)
+	s, err := o.verifyAudit(ctx)
 	if err != nil {
-		return 0, err
+		return logState{}, err
 	}
-	o.u.verify.put(org, verified{seq: seq, hash: hash, firstBad: bad, at: time.Now()})
-	return bad, nil
+	o.u.verify.put(org, verified{seq, hash, s})
+	return s, nil
 }
 
 // auditHref is the page's own link for the filters and a cursor.
@@ -109,6 +120,20 @@ func auditHref(f pages.AuditFilters, before int64) string {
 	return "/audit?" + v.Encode()
 }
 
+// auditBadge is the badge of a log's state, with breaks the number of breaks
+// an operator accepted: an intact log with one is never shown Intact alone.
+func auditBadge(state string, breaks int) (components.BadgeKind, string) {
+	switch {
+	case state == "intact" && breaks > 0:
+		return components.StatusIntactSinceBreak.Badge()
+	case state == "intact":
+		return components.StatusIntact.Badge()
+	case state == "broken":
+		return components.StatusBroken.Badge()
+	}
+	return components.StatusCantBeChecked.Badge()
+}
+
 // auditPage is the page, for ?app=&actor=&source=&action=&before=.
 func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 	qs := r.URL.Query()
@@ -122,9 +147,11 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 		before = n
 	}
-	// One more than a page tells whether an older page exists.
+	// The service says whether an older page exists: a page of large
+	// entries ends before auditPageSize.
+	var more bool
 	es, err := u.svc.Audit(r.Context(), q.actor, api.AuditQuery{App: f.App, Actor: f.Actor, Source: f.Source,
-		Action: f.Action, Newest: true, Before: before, Limit: auditPageSize + 1})
+		Action: f.Action, Newest: true, Before: before, Limit: auditPageSize}.TellingMore(&more))
 	if err != nil {
 		var se *api.ServiceError
 		if errors.As(err, &se) && se.Kind == api.KindInvalid {
@@ -138,19 +165,35 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 	// The chain is the organisation's whole log: its badge is for an
 	// organisation reader alone.
 	if o, ok := u.orgReads(q.actor); ok {
-		bad, err := o.chainState(r)
+		s, err := o.chainState(r)
 		if err != nil {
 			internalError(w, err)
 			return
 		}
-		if bad == 0 {
-			p.ChainKind, p.ChainWord = components.BadgeOK, "Chain verified"
-		} else {
-			p.ChainKind, p.ChainWord = components.BadgeErr, "Chain broken at #"+strconv.FormatInt(bad, 10)
+		p.ChainKind, p.ChainWord = auditBadge(s.state, len(s.breaks))
+		p.ChainOK = s.state == "intact"
+		p.ChainNote = "Checked on " + s.at.UTC().Format("2006-01-02 15:04") + " UTC."
+		at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
+		for _, b := range s.breaks {
+			row := pages.AuditBreakRow{At: at(b.At), What: "The logs were signed anew, for a break that was not in this log."}
+			if b.FirstBad > 0 {
+				row.What = "This log was broken from entry #" + strconv.FormatInt(b.FirstBad, 10) + " on."
+			}
+			p.Breaks = append(p.Breaks, row)
+		}
+		switch {
+		case s.state == "intact" && len(s.breaks) > 0:
+			p.ChainNote = "Intact since the break accepted on " + at(s.breaks[len(s.breaks)-1].At) + ". " + p.ChainNote
+		}
+		switch s.state {
+		case "broken":
+			p.ChainNote += " Something is wrong from entry #" + strconv.FormatInt(s.firstBad, 10) + " on. A restored backup explains it as well as somebody changing the log. " +
+				"Ask an operator of this server; if nobody knows of a cause, treat it as a break-in."
+		case "unknown":
+			p.ChainNote += " Something that the check needs can't be read, or concerns all logs of this server. Nothing says that this log was changed. An operator of this server sees more."
 		}
 	}
-	if len(es) > auditPageSize {
-		es = es[:auditPageSize]
+	if more && len(es) > 0 {
 		p.OlderHref = auditHref(f, es[len(es)-1].Seq)
 		p.OlderSeq = es[len(es)-1].Seq
 	}
@@ -167,7 +210,7 @@ func auditRows(es []api.AuditEntry) []pages.AuditRow {
 	var rows []pages.AuditRow
 	for _, e := range es {
 		row := pages.AuditRow{Seq: e.Seq, At: e.At.UTC().Format("2006-01-02 15:04:05"), Actor: e.Actor, Source: e.Source,
-			Action: e.Action, Target: e.Target}
+			Action: e.Action, Target: e.Target, Unreadable: e.Unreadable}
 		if len(e.Data) > 0 {
 			// Readable JSON; templ escapes it for the page.
 			var sb strings.Builder
@@ -183,4 +226,36 @@ func auditRows(es []api.AuditEntry) []pages.AuditRow {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// auditHead is the newest entry of the organisation's log as one line, to keep
+// on another machine and compare with later (`sheerglass audit verify --head`).
+// The server says what it is: whoever controls it could say otherwise, which a
+// line kept elsewhere shows later.
+func (u *UI) auditHead(w http.ResponseWriter, r *http.Request, q *request) {
+	o, ok := u.orgReads(q.actor)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	line, err := o.auditHeadLine(r.Context())
+	if err != nil {
+		// Only a service refusal is asked its status: ErrorStatus logs
+		// whatever else it is given, which internalError logs once.
+		var se *api.ServiceError
+		if errors.As(err, &se) {
+			if code, _ := api.ErrorStatus(err); code != http.StatusInternalServerError {
+				http.Error(w, http.StatusText(code), code)
+				return
+			}
+		}
+		internalError(w, err)
+		return
+	}
+	if line == "" {
+		line = "# The audit log isn't signed yet, so it has no head to keep. A server signs it a quarter of an hour after it starts."
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="audit-head.txt"`)
+	_, _ = io.WriteString(w, line+"\n")
 }

@@ -170,9 +170,9 @@ func (u *UI) confirmEnv(w http.ResponseWriter, r *http.Request, q *request) {
 // time, never the value.
 func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	app, name := r.PathValue("app"), formValue(r, "name")
-	err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
+	notice, err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
 	u.appAnswer(w, r, q, app, answered{section: secSecrets,
-		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))}, err)
+		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04")) + after(notice)}, err)
 }
 
 // secretConfirmed refuses the deletion of the secret name that the form asks
@@ -311,7 +311,26 @@ const secApp = "app"
 func (u *UI) appActions(r *http.Request, q *request, app string) pages.AppActions {
 	return pages.AppActions{CanRename: q.actor.HoldsAll(authz.SetOf(authz.AppManage)), Targets: u.moveTargets(r.Context(), q),
 		CanDeploy: u.admits(r, q, authz.Deploy, app), CanImport: u.admits(r, q, authz.DataImport, app),
-		NodeSources: u.nodeSources(q), CanCopy: u.admits(r, q, authz.SecretsRead, app)}
+		NodeSources: u.nodeSources(q), CanCopy: u.admits(r, q, authz.SecretsRead, app),
+		CanReveal: u.admits(r, q, authz.SecretsRead, app), CanQuery: u.admits(r, q, authz.SecretsRead, app) && u.admits(r, q, authz.Deploy, app),
+		ProvedUntil: provedUntil(q.sess.ProvedAt, u.now())}
+}
+
+// provedUntil is when a session that proved its person at at may no longer
+// read secrets' values ("15:04"); "" when it may not now.
+func provedUntil(at, now time.Time) string {
+	until := at.Add(api.SecretsProofFor)
+	if at.IsZero() || !until.After(now) || at.After(now.Add(time.Minute)) {
+		return ""
+	}
+	return provedUntilOf(at)
+}
+
+// provedUntilOf is when a proof made at at lapses, as the page words it: in
+// UTC, said so, as the UI's exact times are (the server's zone is not the
+// reader's).
+func provedUntilOf(at time.Time) string {
+	return at.Add(api.SecretsProofFor).UTC().Format("15:04 UTC")
 }
 
 // moveTargets are the organisations q's actor may move an app into: for an
@@ -449,6 +468,7 @@ func (u *UI) movePage(w http.ResponseWriter, r *http.Request, q *request) {
 			break
 		}
 		m.Plan = movePlanView(plan, m.Targets, q.csrf())
+		m.Plan.Proved = u.proved(q)
 	case len(m.Targets) == 0:
 		m.Notice = &pages.Notice{Section: secApp, Message: "There is no organisation to move this app into: a move needs the operator flag and the owner role (app.move) here and in the other organisation."}
 	}
@@ -541,6 +561,10 @@ func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
 			u.appRefused(w, r, q, app, "#app-move-notice", &api.ServiceError{Kind: api.KindInvalid, Message: moveUnderstand})
 			return
 		}
+	}
+	if err := u.proveTyped(r, q); err != nil {
+		u.appRefused(w, r, q, app, "#app-move-notice", err)
+		return
 	}
 	res, err := u.svc.MoveApp(ctx, u.actor(q), app, req)
 	if err != nil {

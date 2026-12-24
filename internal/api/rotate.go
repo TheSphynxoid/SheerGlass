@@ -24,9 +24,9 @@ import (
 const rotatePendingTTL = 15 * time.Minute
 
 // errRotateRefused is every refusal of a rotation step: a wrong password or
-// code, a locked account, nothing pending, a pending seed started by
+// code, a sign-in over its limit of failed checks, nothing pending, a pending seed started by
 // another sign-in or too old.
-var errRotateRefused = serviceErr(KindForbidden, "refused: wrong password or code, or too many attempts (an account locks for 15 minutes after 5 failures)")
+var errRotateRefused = serviceErr(KindForbidden, "refused: wrong password or code, or too many attempts (after 5 failures this sign-in is refused for 15 minutes; sign in again or wait)")
 
 func totpNextName(accountID string) string { return totpSecretName(accountID) + "_NEXT" }
 
@@ -52,7 +52,7 @@ func (a Actor) credential() string {
 
 // RotateTOTP starts replacing the signed-in account's authenticator: the
 // password and a current code prove it is the account (the attempt counts
-// toward the account's sign-in lock and uses the same hashing slots; any
+// toward the sign-in limits and uses the same hashing slots; any
 // refusal is errRotateRefused), then a new seed is stored as pending, for
 // this credential only, and its URI returned, shown once. The current seed
 // keeps working until ConfirmRotateTOTP. A new start replaces an
@@ -69,7 +69,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 		return "", err
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +78,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 		if _, err := s.checkPasswordOf(ctx, dummyHash, password); err != nil {
 			return "", err
 		}
-		return "", s.rotateRefused(ctx, acc, "locked")
+		return "", s.rotateRefused(ctx, acc, "limited")
 	}
 	pwOK := false
 	if len(password) <= maxPasswordLen {
@@ -87,18 +87,24 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 			return "", err
 		}
 	}
+	codesLimited := false
 	if pwOK && acc.TOTP == totpConfirmed {
-		if pwOK, err = s.useCode(ctx, acc, code, now); err != nil {
+		// The password is right: the code counts as a sign-in's does
+		// toward the account's limit of wrong codes.
+		if pwOK, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now, true); err != nil {
 			return "", err
 		}
 	} else {
 		pwOK = false
 	}
+	if codesLimited {
+		return "", s.rotateRefused(ctx, acc, "codes limited")
+	}
 	if !pwOK {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return "", err
-		}
 		return "", s.rotateRefused(ctx, acc, "credentials")
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return "", fmt.Errorf("api: rotate TOTP: %w", err)
 	}
 	secret, _, err := identity.NewTOTPSecret()
 	if err != nil {
@@ -140,7 +146,7 @@ func (s *Service) readPending(ctx context.Context, seeds *store.Scoped, accountI
 // personal sign-in token of the account, so whoever held the old
 // authenticator is out. The caller's own session or token stays;
 // integration tokens the account made are untouched, and their number is
-// returned. Attempts count toward the account's sign-in lock; any refusal,
+// returned. Attempts count toward the sign-in limits; any refusal,
 // with nothing pending too, is errRotateRefused. Audited as
 // account.totp.rotate.confirm in the platform log.
 func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (integrationKept int, err error) {
@@ -153,12 +159,12 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		return 0, err
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return 0, err
 	}
 	if !ok {
-		return 0, s.rotateRefused(ctx, acc, "locked")
+		return 0, s.rotateRefused(ctx, acc, "limited")
 	}
 	step, matched := int64(0), false
 	raw, p, secret, found := s.readPending(ctx, s.seeds(s.st), acc.ID)
@@ -166,9 +172,6 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		step, matched = identity.CheckTOTP(secret, code, now, 0)
 	}
 	if !matched {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return 0, err
-		}
 		return 0, s.rotateRefused(ctx, acc, "code")
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
@@ -187,7 +190,7 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		} else if !swapped {
 			return errRotateRefused // its TOTP is no longer confirmed
 		}
-		if err := tx.ClearLoginFailures(ctx, accountKey(ctx, acc.ID)); err != nil {
+		if err := s.cleared(ctx, tx, at); err != nil {
 			return err
 		}
 		sess, err := tx.RevokeAccountSessionsExcept(ctx, acc.ID, a.SessionHash)
@@ -203,11 +206,21 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		if err != nil {
 			return err
 		}
+		// And a consent no agent redeemed yet would become a grant after.
+		if _, err := tx.DenyApprovedCodes(ctx, acc.ID); err != nil {
+			return err
+		}
 		if integrationKept, err = tx.IntegrationTokensBy(ctx, acc.ID); err != nil {
 			return err
 		}
+		// An invite the old authenticator's holder made ends too.
+		invs, err := tx.RevokeAccountInvites(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.rotate.confirm",
-			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "grants_revoked": grants, "integration_tokens_kept": integrationKept}})
+			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "grants_revoked": grants, "integration_tokens_kept": integrationKept,
+				"invites_revoked": invs}})
 		return err
 	})
 	if errors.Is(err, errRotateRefused) {
@@ -220,10 +233,13 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 }
 
 // rotatingAccount is the account a rotation step acts on: the actor's own,
-// reached by its own sign-in (not an integration, box or old owner token).
+// reached by its own sign-in (ownCredential: a sign-in token or a UI
+// session; not a token made with tokens create, nor an integration, box or
+// old owner token).
 func (s *Service) rotatingAccount(ctx context.Context, a Actor) (store.Account, error) {
-	if a.Account == "" || a.credential() == "" {
-		return store.Account{}, serviceErr(KindForbidden, "only your own sign-in (sheerglass login, or the web UI) can replace your authenticator")
+	if err := s.ownCredential(ctx, a, serviceErr(KindForbidden,
+		"only your own sign-in (sheerglass login, or the web UI) can replace your authenticator, not a token made with tokens create")); err != nil {
+		return store.Account{}, err
 	}
 	acc, err := s.st.Account(ctx, a.Account)
 	if errors.Is(err, store.ErrNotFound) {

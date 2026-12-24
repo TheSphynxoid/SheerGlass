@@ -1,8 +1,10 @@
 package api
 
 import (
+	"cmp"
 	"net"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,9 @@ const (
 	// reasonUnknown stands for a message that has no reason and that the
 	// agent logs.
 	reasonUnknown = "Docker gave a reason that SheerGlass does not recognise. An operator can read it on the node: " + agentJournal + "."
+	// reasonUnread is the reason of a text past its report's budget
+	// (textBudget): it was not read, so nothing is known of it.
+	reasonUnread = "The node's report was too large to read whole, so this reason was not read."
 	// reasonUnlogged is reasonUnknown for a message the agent does not log.
 	reasonUnlogged = "Docker gave a reason that SheerGlass does not recognise, and the agent's journal does not hold it."
 	// journalSays ends a reason that names only where a failure happened.
@@ -36,6 +41,25 @@ const (
 	// another one failed. It says no more, since that one may be another
 	// organisation's.
 	reasonOther = "The node could not apply its whole assignment, so this container may not be up to date."
+	// notAppliedYet begins the reason of a container that runs without what
+	// its assignment asks, as the apply stopped before it (api's
+	// NotAppliedPrefix): the deployment that asked is not applied yet, and
+	// stays open (tracking.go). The reason of the apply's error follows.
+	notAppliedYet = "Not applied yet. "
+	// The reasons of an image the node gives up, or is having beside its
+	// apply (runtime/docker's imagejobs.go): watchGivenUpPulls and the
+	// service watch know them.
+	reasonPullGivenUp  = "The node gave up pulling %s: the registry sent too little of it for too long."
+	reasonCheckGivenUp = "The node gave up asking the registry whether the organisation may use %s: it did not answer in time."
+	reasonPullBackoff  = "The node gave up pulling an image of this app a while ago, so it does not pull %s yet: " + pullRetryWhen
+	pullRetryWhen      = "it tries again by itself 15 minutes after giving up, then after 30, doubling up to 4 hours; a deploy of the app meanwhile waits for that too."
+	reasonPulling      = "The node is pulling %s; the deploy goes on once it has it."
+	reasonAppWaits     = "Not changed yet: another service or resource of its app waits for its image, which the node is pulling."
+	reasonNetworkWaits = "Not changed yet: a network it joins is kept as it was while another app on it waits for its image."
+	// containerGone is the reason of a deployment whose container the node
+	// no longer has, though nothing failed to apply: something removed it
+	// after the node made it.
+	containerGone = "The container is no longer on the node: something removed it after the node made it."
 	// runningKept ends the reason of an update that left the old container
 	// serving.
 	runningKept = " The running container was kept."
@@ -56,7 +80,7 @@ func (s subject) imageName() string {
 	if s.image == "" {
 		return "the image"
 	}
-	return "the image " + s.image
+	return "the image " + shownImage(s.image)
 }
 
 // portList names the ports the message and the container's record share.
@@ -142,6 +166,30 @@ var dockerReasons = []dockerReason{
 		say: said("It started, but its health check did not pass in time.")},
 	{name: "health check not run", strength: isExact, match: re(`health check in \S+ failed \(the check could not be started`),
 		say: said("It started, but its health check could not be run in it.")},
+	{name: "pull given up", strength: isExact, match: re(`^pull image \S+: the pull (made no progress for|took too long in) \d`),
+		say: ofImage(reasonPullGivenUp)},
+	{name: "registry check given up", strength: isExact, match: re(`^pull image \S+: the registry did not answer in \d`),
+		say: ofImage(reasonCheckGivenUp)},
+	{name: "pull given up earlier", strength: isExact, match: re(`^pull image \S+: the pull was given up earlier; it is tried again after \S+`),
+		say: ofImage(reasonPullBackoff)},
+	{name: "pull not recognised", strength: isExact, match: re(`^pull image \S+: the pull failed for a reason that the node does not keep`),
+		say: ofImage("The node could not pull %s, for a reason SheerGlass does not recognise; the node keeps none of it.")},
+	{name: "image being pulled", strength: isExact, match: re(`^the image .* is being pulled`),
+		say: ofImage(reasonPulling)},
+	{name: "app waits for an image", strength: isExact, match: re(`^another container of its app waits for its image`),
+		say: said(reasonAppWaits)},
+	{name: "network kept for a waiting app", strength: isExact, match: re(`^its network \S+ is kept as it is while an app on it waits for its image`),
+		say: said(reasonNetworkWaits)},
+	{name: "registry not reached", strength: isExact, match: re(`^(pull )?image .*: nothing is sent there: `),
+		say: ofImage("The node did not contact the registry of %s: its address is not one the node may send its logins to now.")},
+	{name: "network kept for a held app", strength: isExact, match: re(`^not applied: its network \S+ is kept as it is, as an app held back runs on it`),
+		say: said("Not changed: a network it joins is kept as it was while another app on it is held back.")},
+	{name: "app held back", strength: isExact, match: re(`^not applied: another container of its app could not be applied, so the app is left as it was`),
+		say: said("Not changed: another service or resource of its app could not be applied, so the node left the app as it was.")},
+	{name: "update not confirmed yet", strength: isExact, match: re(`^the new container of its update is not confirmed ready yet`),
+		say: said("Not changed yet: the node restarted while updating this service, and waits for its new container to get ready; the deploy goes on once it is, or fails.")},
+	{name: "update undone", strength: isExact, match: re(`the new container did not get ready after its update; the old container was started again`),
+		say: said("The new container did not get ready after its update, so the node started the old one again.")},
 	{name: "image not open to the organisation", strength: isExact, match: re(`registry login gives no access to it`),
 		say: ofImage("The organisation's registry login does not show access to %s.")},
 	{name: "image access not checked", strength: isExact, match: re(`cannot check this organisation's access to it`),
@@ -158,6 +206,12 @@ var dockerReasons = []dockerReason{
 		say: said("A fixed address it asks for cannot be used on its network.")},
 	{name: "network settings refused", strength: isExact, match: re(`^network \S+: (subnet|range) "`),
 		say: said("A network's address range is not valid."), whole: said("the address range of a network in it is not valid.")},
+	{name: "pinned range used on the node", strength: isExact, match: re(`^network \S+: pinned range \S+ overlaps what the node uses`),
+		say:   said("A network pins an address range that the node already uses or reaches: an address, route or gateway of the node, another network, the control plane's address, its DNS resolver, a backup server or a registry. Pin another range, or none."),
+		whole: said("a network in it pins an address range that the node already uses or reaches: one of its addresses, routes or gateways, a network it has, the control plane's address, its DNS resolver, a backup server or a registry.")},
+	{name: "node's ranges unread", strength: isExact, match: re(`^network \S+: pinned range \S+: the (node's addresses and routes|control plane's address|addresses the node reaches) can't be`),
+		say:   said("The node could not read the addresses and routes it uses or reaches, so a network that pins an address range was not made." + journalSays),
+		whole: said("the node could not read the addresses and routes it uses or reaches, so a network in it that pins an address range was not made." + journalSays)},
 	{name: "volume settings refused", strength: isExact, match: re(`volume \S+: (path "~" is not inside|owner "~" is not numeric)`),
 		say: said("A volume's directory or owner is not valid."), whole: said("the directory or the owner of a volume in it is not valid.")},
 	{name: "file settings refused", strength: isExact, match: re(`data root "~" is not an absolute|container name "~" is not a single path|files directory is not inside|files? "~"( and "~")?( appears twice|: (path must|must be|all files))`),
@@ -333,17 +387,41 @@ var (
 // message is about, run ids, URLs, paths and whatever is quoted. An image
 // may be called by one plain word ("registry", "running"), which is also a
 // word of the message: that one is taken out only where an image is named.
+//
+// Its cost is linear in text: the images it names are taken once each, at
+// most maxNamedImages of them (a message of Docker's names one or two), and
+// their plain words are taken out in one pass.
 func plainText(text string, names []string) string {
 	text = strings.ReplaceAll(text, `\"`, `"`)
+	var refs, words []string
 	for _, m := range imageStep.FindAllStringSubmatch(text, -1) {
 		ref := m[1] + m[2]
+		if slices.Contains(refs, ref) {
+			continue
+		}
+		if len(refs) == maxNamedImages {
+			break
+		}
+		refs = append(refs, ref)
 		names = append(slices.Clip(names), imageForms(ref)...)
 		for _, w := range imageWords(ref) {
-			text = re(`(`+imageSpot+`)`+regexp.QuoteMeta(w)+`([\s:,;)]|$)`).ReplaceAllString(text, "${1}~${2}")
+			if !slices.Contains(words, w) {
+				words = append(words, w)
+			}
 		}
 	}
+	if len(words) > 0 {
+		// The longest first, so that a word that begins another does not
+		// stand for it.
+		slices.SortFunc(words, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+		alt := make([]string, len(words))
+		for i, w := range words {
+			alt[i] = regexp.QuoteMeta(w)
+		}
+		text = re(`(`+imageSpot+`)(?:`+strings.Join(alt, "|")+`)([\s:,;)]|$)`).ReplaceAllString(text, "${1}~${2}")
+	}
 	names = slices.Clone(names)
-	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
 	for _, n := range slices.Compact(names) {
 		text = withoutName(text, n)
 	}
@@ -353,6 +431,10 @@ func plainText(text string, names []string) string {
 	text = quotedText.ReplaceAllString(text, `"~"`)
 	return pathText.ReplaceAllString(text, "${1}/~")
 }
+
+// maxNamedImages is the most images whose names plainText takes out of
+// one message.
+const maxNamedImages = 8
 
 // imageSpot is where a message about an image names it.
 const imageSpot = `\b(?:(?:pull|inspect|referenced) image|untag|no such image:|delete|for|reference|repository) `
@@ -397,6 +479,9 @@ func withoutName(text, name string) string {
 	}
 	part := func(c byte) bool {
 		return c == '_' || c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+	}
+	if !strings.Contains(text, name) {
+		return text
 	}
 	var b strings.Builder
 	for at := 0; ; {
@@ -457,17 +542,147 @@ func ownPorts(text string, s subject) (string, subject) {
 
 // about says how classify reads a message.
 type about struct {
-	names    []string // the names it may hold: they are no words of it
-	assigned bool     // it is about the node's assignment, not one container
-	unlogged bool     // the agent does not write it to its journal
+	names    []string    // the names it may hold: they are no words of it
+	assigned bool        // it is about the node's assignment, not one container
+	unlogged bool        // the agent does not write it to its journal
+	budget   *textBudget // nil: no bound
+}
+
+// reportTextBudget is how many bytes of a report's text are read at all,
+// each reading charged before any pass over it: the prefixes, the steps, the
+// kept tail, the ports, the event forms and the reasons. Reading costs about
+// a microsecond a byte; this bounds what one report costs, wherever it is
+// read. An agent's report holds a few errors of well under a kilobyte, which
+// hundreds of containers may share. Past the budget a text is not read, and
+// its reason says so (reasonUnread).
+const reportTextBudget = 256 << 10
+
+// textBudget is what is left of reportTextBudget, the texts left unread,
+// and the reasons found, each text's once.
+type textBudget struct {
+	left   int
+	unread int
+	found  map[string]budgetReason
+}
+
+type budgetReason struct {
+	r  dockerReason
+	ok bool
+}
+
+func newTextBudget() *textBudget {
+	return &textBudget{left: reportTextBudget, found: map[string]budgetReason{}}
+}
+
+// charge takes text's length from the budget, and reports whether it may
+// be read. Once one text is refused, so is every later one: the report is
+// read up to a point, not in parts. A nil budget has no bound.
+func (b *textBudget) charge(text string) bool {
+	if b == nil {
+		return true
+	}
+	if len(text) > b.left {
+		b.left = 0
+		b.unread++
+		return false
+	}
+	b.left -= len(text)
+	return true
+}
+
+// reason is findReason(plainText(text, names)), each text looked into once;
+// names are the same on every call. Its reading was charged already.
+func (b *textBudget) reason(text string, names []string) (dockerReason, bool) {
+	if b == nil {
+		return findReason(plainText(text, names))
+	}
+	if f, ok := b.found[text]; ok {
+		return f.r, f.ok
+	}
+	r, ok := findReason(plainText(text, names))
+	b.found[text] = budgetReason{r, ok}
+	return r, ok
+}
+
+// reasonNeeds is reasonWords of each of dockerReasons. Looking for them first
+// makes findReason many times faster on a long text.
+var reasonNeeds = func() [][]string {
+	out := make([][]string, len(dockerReasons))
+	for i, r := range dockerReasons {
+		out[i] = reasonWords(r.match)
+	}
+	return out
+}()
+
+// foldWords is text as reasonWords spells its words: in lower case, where
+// (?i) takes two more letters for an s and a k.
+func foldWords(text string) string {
+	return strings.ReplaceAll(strings.ToLower(text), "\u017f", "s")
+}
+
+// hasWord reports whether words (foldWords') has one of any, or any is empty.
+func hasWord(words string, any []string) bool {
+	return len(any) == 0 || slices.ContainsFunc(any, func(w string) bool { return strings.Contains(words, w) })
+}
+
+// reasonWords are texts of which every match of e has at least one, read off
+// the expression itself; nil when there are none.
+func reasonWords(e *regexp.Regexp) []string {
+	tree, err := syntax.Parse(e.String(), syntax.Perl)
+	if err != nil {
+		return nil // regexp compiled it
+	}
+	return needs(tree)
+}
+
+func needs(t *syntax.Regexp) []string {
+	switch t.Op {
+	case syntax.OpLiteral:
+		return []string{foldWords(string(t.Rune))}
+	case syntax.OpCapture, syntax.OpPlus:
+		return needs(t.Sub[0])
+	case syntax.OpRepeat:
+		if t.Min > 0 {
+			return needs(t.Sub[0])
+		}
+	case syntax.OpAlternate:
+		var all []string
+		for _, s := range t.Sub {
+			n := needs(s)
+			if n == nil {
+				return nil
+			}
+			all = append(all, n...)
+		}
+		return all
+	case syntax.OpConcat:
+		// The part whose shortest text is the longest is the rarest.
+		var best []string
+		for _, s := range t.Sub {
+			if n := needs(s); n != nil && (best == nil || shortest(n) > shortest(best)) {
+				best = n
+			}
+		}
+		return best
+	}
+	return nil
+}
+
+func shortest(words []string) int {
+	n := len(words[0])
+	for _, w := range words {
+		n = min(n, len(w))
+	}
+	return n
 }
 
 // findReason is the one reason that plain (plainText's) has.
 func findReason(plain string) (dockerReason, bool) {
 	var best dockerReason
 	one := false
-	for _, r := range dockerReasons {
-		if r.strength < best.strength || !r.match.MatchString(plain) || r.not != nil && r.not.MatchString(plain) {
+	words := foldWords(plain)
+	for i, r := range dockerReasons {
+		if r.strength < best.strength || !hasWord(words, reasonNeeds[i]) || !r.match.MatchString(plain) || r.not != nil && r.not.MatchString(plain) {
 			continue
 		}
 		one = r.strength > best.strength // a second one of this strength clears it
@@ -490,7 +705,7 @@ func classify(text string, s subject, a about) string {
 		text, kept = text[:m[0]], runningKept
 	}
 	text, s = ownPorts(text, s)
-	r, ok := findReason(plainText(text, a.names))
+	r, ok := a.budget.reason(text, a.names)
 	out := unknown
 	switch {
 	case ok && !a.assigned:

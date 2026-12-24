@@ -19,6 +19,14 @@ type AuditRow struct {
 	Seq                               int64
 	At, Actor, Source, Action, Target string
 	Data                              string
+	// Unreadable: the entry's data is damaged (api.AuditEntry).
+	Unreadable bool
+}
+
+// AuditBreakRow is a break of the log that an operator accepted: when, and
+// what it was.
+type AuditBreakRow struct {
+	At, What string
 }
 
 // AuditProps is the Audit page. OlderHref is "" on the last page and
@@ -29,6 +37,11 @@ type AuditProps struct {
 	Before     int64
 	ChainKind  components.BadgeKind
 	ChainWord  string
+	ChainNote  string
+	ChainOK    bool // the log checks out: no hint to look further
+	// Breaks are the breaks an operator accepted, oldest first: shown
+	// whatever the log's state now.
+	Breaks     []AuditBreakRow
 	Rows       []AuditRow
 	OlderHref  string
 	OlderSeq   int64
@@ -51,11 +64,26 @@ templ Audit(p AuditProps) {
 		@components.PageHeader("Audit", "")
 		if p.ChainWord != "" {
 			<section class="panel" aria-labelledby="audit-chain-h">
-				<h2 id="audit-chain-h" class="section-title">Hash chain</h2>
+				<h2 id="audit-chain-h" class="section-title">Is this log complete and unchanged?</h2>
 				<p class="panel-note">
 					@components.Badge(p.ChainKind, p.ChainWord)
 				</p>
-				<p class="panel-note">Every entry is hashed with the one before it, so an edited or removed entry breaks the chain from that point on.</p>
+				<p class="panel-note">
+					{ p.ChainNote }
+					if !p.ChainOK {
+						{ " " }<code>sheerglass audit verify</code> shows more.
+					}
+				</p>
+				if len(p.Breaks) > 0 {
+					<p class="panel-note">Breaks that an operator accepted:</p>
+					<ul class="panel-note">
+						for _, b := range p.Breaks {
+							<li>{ b.At }: { b.What }</li>
+						}
+					</ul>
+				}
+				<p class="panel-note">Every entry is hashed with the one before it and the newest hash is signed, so a changed or removed entry shows. Somebody who takes over the server itself could still sign a false log: only a copy kept elsewhere shows that. The command line tool remembers the newest entry it saw, and <code>sheerglass audit verify</code> checks that the log only grew since. A head downloaded here does the same on another machine, with <code>--head FILE</code>.</p>
+				<p class="panel-note"><a class="btn" href="/audit/head" download>Download head</a></p>
 			</section>
 		}
 		<section class="panel" aria-labelledby="audit-filter-h">
@@ -130,7 +158,9 @@ templ AuditEntries(rows []AuditRow) {
 						<td class="whitespace-nowrap"><code>{ e.Action }</code></td>
 						<td>{ e.Target }</td>
 						<td>
-							if e.Data != "" {
+							if e.Unreadable {
+								@components.Badge(components.BadgeErr, "Can’t be opened")
+							} else if e.Data != "" {
 								<details class="audit-fold">
 									<summary id={ "audit-data-" + i64(e.Seq) } class="audit-line">{ e.Data }</summary>
 									<pre class="audit-data">{ e.Data }</pre>

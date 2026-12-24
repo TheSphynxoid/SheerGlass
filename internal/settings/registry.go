@@ -108,6 +108,54 @@ type Entry struct {
 	// parse decodes and validates a value; set stores it in a snapshot.
 	parse func(v any) (any, error)
 	set   func(s *Snapshot, v any)
+	// stored is a stored value as every reader reads it (readRows): as
+	// it is, or, when a save would refuse its form, decoded as the
+	// release that stored it did and written anew; loose says which.
+	stored func(b json.RawMessage) (v json.RawMessage, loose bool)
+	// lax, when not nil, parses a stored value that a release before
+	// v0.20.0 saved and parse now refuses for what it means (not for its
+	// form); stored marks such a value loose, and why says why.
+	lax func(v any) (any, error)
+	why string
+}
+
+// looseForm is why a value is loose whose form a save now refuses.
+const looseForm = "a key in another case, or given twice"
+
+// LooseWhy is why a stored value of key is loose (Snapshot.Loose): what a
+// save now refuses in it.
+func LooseWhy(key string) string {
+	if e, ok := Lookup(key); ok && e.why != "" {
+		return e.why
+	}
+	return looseForm
+}
+
+// keptIfStored makes e read a stored value that check refuses, but that
+// stored (the release before) took, as loose with why: used as it is, and
+// named. A save still refuses it.
+func keptIfStored[T any](e Entry, desc string, check func(T) error, why string) Entry {
+	e.lax = func(v any) (any, error) {
+		t, err := decodeAs[T](v, desc)
+		if err != nil {
+			return nil, err
+		}
+		return t, check(t)
+	}
+	e.why = why
+	strict := e.stored
+	e.stored = func(b json.RawMessage) (json.RawMessage, bool) {
+		v, loose := strict(b)
+		if loose {
+			return v, true
+		}
+		if _, err := e.parse(v); err == nil {
+			return v, false
+		}
+		_, err := e.lax(v)
+		return v, err == nil
+	}
+	return e
 }
 
 // typeDesc names each Type's expected shape for decode errors.
@@ -140,6 +188,7 @@ func def[T any](e Entry, desc string, check func(T) error, set func(*Snapshot, T
 		return err
 	}
 	e.set = func(s *Snapshot, v any) { set(s, v.(T)) }
+	e.stored = storedAs[T]
 	return e
 }
 
@@ -344,25 +393,30 @@ var registry = []Entry{
 	}, "", validSecret, func(s *Snapshot, v string) { s.Public.DNS01TokenSet = true }),
 
 	// Backups.
-	def(Entry{
+	keptIfStored(def(Entry{
 		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: config.DefaultBackupSchedule, Example: "30 2 * * *",
 		Explain: "When the control plane backs up its own state, as a cron schedule in the box's local time. " +
 			"It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.",
 	}, "", validSchedule, func(s *Snapshot, v string) { s.Backup.Schedule = v }),
-	def(Entry{
+		typeDesc["string"], cronSyntax, "a schedule that never fires, or less than once a year"),
+	keptIfStored(def(Entry{
 		Key: "backup.targets", Title: "Backup targets", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
 		Type: "list", Default: []config.TargetConf{},
 		Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`,
 		Explain: "Restic repositories backups can go to, besides each node's own \"local\" target. " +
 			"Each names the _platform secret holding its password; mark the ones off the box with offbox. " +
-			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it.",
+			"A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. " +
+			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. " +
+			"An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see \"Keys for a cloud repository\" in docs/install.md).",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
+		"a list of targets", validStoredTargets, looseForm+", or a repo URL a save reads as a password holding /, ? or # (a port, then an @ in its path)"),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: "", Example: "offsite",
 		Explain: "The backup target the control plane's own state goes to; it must be one of the targets above. " +
-			"While it is empty, the status warns that the state is not backed up off the box.",
+			"While it is empty, the status warns that the state is not backed up off the box. " +
+			"A target whose repo is a local folder (a mounted disk) needs a drop-in that lets the server write it: its unit may write only its state folder.",
 	}, "", validSelfTarget, func(s *Snapshot, v string) { s.Backup.SelfTarget = v }),
 	def(Entry{
 		Key: "backup.offbox_default", Title: "Off-box copy of app backups", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
@@ -487,6 +541,13 @@ var registry = []Entry{
 		Explain: "The port VictoriaMetrics, the metrics store, listens on at 127.0.0.1 on the telemetry node. " +
 			"Change it only if another program already uses it.",
 	}, "", validPort, func(s *Snapshot, v int) { s.Telemetry.VMPort = v }),
+	def(Entry{
+		Key: "telemetry.collector_docker_socket", Title: "Collector reads Docker", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, " +
+			"and sg-otel has no Docker socket, which would let it read every container's environment. " +
+			"On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel.",
+	}, "", func(bool) error { return nil }, func(s *Snapshot, v bool) { s.Telemetry.CollectorSocket = v }),
 	def(Entry{
 		Key: "telemetry.vl_port", Title: "Logs store port", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "int", Default: config.DefaultVLPort, Example: "19428",

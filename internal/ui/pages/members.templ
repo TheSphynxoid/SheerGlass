@@ -49,6 +49,9 @@ type MembersProps struct {
 	Notice      *Notice
 	// NotRead is set when only what is shown once could be shown.
 	NotRead bool
+	// Proved is set while the session's proof of its person lasts: an
+	// invite or a role that reads secrets' values needs it (ProofField).
+	Proved bool
 }
 
 // knownRole reports whether role is one of roles.
@@ -164,6 +167,7 @@ templ Members(p MembersProps) {
 				<h2 id="members-h" class="section-title">Members</h2>
 				if len(p.InviteRoles) > 0 {
 					<div class="panel-head-actions">
+						<a class="btn" href="/members/invites">Open invites</a>
 						<button type="button" class="btn btn-primary" data-open-dialog="invite-dialog">
 							@components.Icon("users")
 							<span>Invite someone</span>
@@ -234,6 +238,7 @@ templ Members(p MembersProps) {
 						</select>
 					</label>
 					@scopeFields(p.Apps)
+					@ProofField(p.Proved, false)
 					@components.DialogButtons("invite-dialog") {
 						<button type="submit" class="btn btn-primary">
 							@components.Icon("users")
@@ -274,6 +279,7 @@ templ memberActions(p MembersProps, m Member, i int) {
 				</select>
 			</label>
 			<p class="modal-note">{ "This ends " + m.Account + "'s tokens and sessions here." }</p>
+			@ProofField(p.Proved, false)
 			@components.DialogButtons(memberDialog(i, "change")) {
 				<button type="submit" class="btn btn-primary">Change role</button>
 			}
@@ -290,6 +296,7 @@ templ memberActions(p MembersProps, m Member, i int) {
 			</label>
 			@scopeFields(p.Apps)
 			<p class="modal-note">{ "A role on an app gives nothing on the organisation or other apps. This ends " + m.Account + "'s tokens and sessions here." }</p>
+			@ProofField(p.Proved, false)
 			@components.DialogButtons(memberDialog(i, "give")) {
 				<button type="submit" class="btn btn-primary">Give the role</button>
 			}

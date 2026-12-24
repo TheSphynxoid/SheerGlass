@@ -42,8 +42,23 @@ func domainOverrides(ovr []store.Override) map[string]store.Override {
 	return out
 }
 
+// errUnreadOverride is a domain override that can't be opened (unreadable
+// reports it): the host the service answers on isn't known.
+type errUnreadOverride struct {
+	app, service string
+	err          error
+}
+
+func (e errUnreadOverride) Error() string {
+	return fmt.Sprintf("the stored domain override of service %q can't be read: set the domain again (`sheerglass domain set %s %s <host>`) or go back to the spec file's (`sheerglass domain reset %s %s`)",
+		e.service, e.app, e.service, e.app, e.service)
+}
+
+func (e errUnreadOverride) Unwrap() error { return e.err }
+
 // effectiveApp returns a copy of a with the domain overrides of ovr
-// applied; a is not changed. An override whose service is gone or no longer
+// applied; a is not changed. One that can't be read is errUnreadOverride. An
+// override whose service is gone or no longer
 // has expose is an error naming the override, as is a domain two services
 // would share.
 func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
@@ -52,6 +67,9 @@ func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 	dom := domainOverrides(ovr)
 	for _, sn := range slices.Sorted(maps.Keys(dom)) {
 		o := dom[sn]
+		if o.Err != nil {
+			return nil, errUnreadOverride{app: a.Name, service: sn, err: o.Err}
+		}
 		s, ok := out.Services[sn]
 		switch {
 		case !ok:
@@ -95,6 +113,21 @@ func effectiveSpec(ctx context.Context, sc *store.Scoped, app string, raw []byte
 	return effectiveApp(a, ovr)
 }
 
+// literalSecretWarnings flags each env variable of sp that by its name or its
+// value is a secret and is written in the file, where anyone who reads the repository
+// reads it too. The value is never named. It keeps nothing from being deployed.
+func literalSecretWarnings(sp *spec.App) []string {
+	var out []string
+	for _, l := range sp.LiteralSecrets() {
+		if l.InAddress {
+			out = append(out, fmt.Sprintf("the password in %s of %s is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set) and name it there as ${secrets.NAME}", l.Name, l.Where))
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s of %s is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set)", l.Name, l.Where))
+	}
+	return out
+}
+
 // domainOverrideWarnings flags each domain override whose service's domain
 // in the file changed from prev (the stored spec; nil if none) to next:
 // the override still wins, but the owner should know the file moved.
@@ -130,6 +163,7 @@ type domainChange struct {
 	plan    DomainPlan
 	prev    string
 	hadPrev bool
+	unread  bool // prev can't be opened: the change replaces it, whatever it was
 }
 
 // hostTaken refuses a host that another app of a's organisation serves. It
@@ -187,7 +221,7 @@ func (s *Service) planDomain(ctx context.Context, a Actor, app, service, host st
 	}
 	from := sv.Expose.Domain
 	if o, ok := domainOverrides(ovr)[service]; ok {
-		from, ch.prev, ch.hadPrev = o.Value, o.Value, true
+		from, ch.prev, ch.hadPrev, ch.unread = o.Value, o.Value, true, o.Err != nil
 	}
 	to := host
 	if host == "" {
@@ -196,7 +230,7 @@ func (s *Service) planDomain(ctx context.Context, a Actor, app, service, host st
 		}
 		to = sv.Expose.Domain
 	}
-	if hostname.Canonical(to) == hostname.Canonical(from) {
+	if !ch.unread && hostname.Canonical(to) == hostname.Canonical(from) {
 		return ch, serviceErr(KindInvalid, "service %q of app %q already answers on %s", service, app, to)
 	}
 	if to != "" {
@@ -255,7 +289,7 @@ func (s *Service) planDomain(ctx context.Context, a Actor, app, service, host st
 			return ch, err
 		}
 		if ingID := ingressNodeID(snap, nodes); ingID != "" {
-			others, err := nodeRoutes(ctx, sc, ingID, app)
+			others, err := nodeRoutes(ctx, s.st, sc, ingID, app)
 			if err != nil {
 				return ch, err
 			}
@@ -461,6 +495,11 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	// The tunnel's routes are rewritten even when neither side leaves a
 	// domain behind (a reset to a file with no domain).
 	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, true)
+	if err != nil && ch.unread {
+		// Nothing to go back to: what is stored now is better than a value
+		// that can't be read, and the next deploy applies it.
+		return DomainChangeResponse{}, err
+	}
 	if err != nil {
 		prev := ""
 		if ch.hadPrev {

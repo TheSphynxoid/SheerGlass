@@ -169,7 +169,7 @@ func TestRedeployRefusesNeverDeployedService(t *testing.T) {
 	// The latest spec gains a built service no deployment has an image for.
 	spec2 := galerieSpec(t) + ""
 	spec2 = strings.Replace(spec2, "\nresources:", "  worker:\n    build:\n      context: ./worker\n\nresources:", 1)
-	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(spec2), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(spec2)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.srv.Service().Redeploy(ctx, OwnerActor(org, ""), "galerie", RedeployRequest{DeploymentID: oldID})
@@ -304,7 +304,7 @@ func TestRedeployRefusalAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec2 := strings.Replace(galerieSpec(t), "\nresources:", "  worker:\n    build:\n      context: ./worker\n\nresources:", 1)
-	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(spec2), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(spec2)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Redeploy(ctx, "galerie", RedeployRequest{DeploymentID: oldID}, true); err == nil {
@@ -327,7 +327,7 @@ func TestRedeployRefusedWhenSpecMoved(t *testing.T) {
 	ctx := context.Background()
 	oldID, _, _ := deployTwice(t, f)
 	hook := func() {
-		if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(galerieSpec(t)), "sha256:y"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(ctx, "galerie", []byte(galerieSpec(t))); err != nil {
 			t.Error(err)
 		}
 	}

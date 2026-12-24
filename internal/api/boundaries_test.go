@@ -106,6 +106,11 @@ func TestOverlappingSubnetAcrossOrgsRefused(t *testing.T) {
 	// Apart: another subnet on box, and d's subnet on far, where d has none.
 	deployAs(t, f, acme.ID, "shop", netSpec("shop", "", "10.30.0.0/24"), nil)
 	registerFar(t, f, acme.ID)
+	// The edge subnet is refused on every node: the ingress may move.
+	_, err = svc.Deploy(ctx, acmeOwner, "worker", DeployRequest{Spec: netSpec("worker", "far", "10.254.254.0/25")})
+	wantBoundary(t, "a subnet inside ingress.edge_subnet on far", err,
+		"network default pins 10.254.254.0/25, which overlaps the box's edge network (ingress.edge_subnet)", "organisation "+d.Slug)
+	wantNothingStored(t, f, acme.ID, "worker")
 	deployAs(t, f, acme.ID, "worker", netSpec("worker", "far", "10.20.0.0/24"), nil)
 
 	// The other way round: d pinning over acme's network on box.
@@ -181,7 +186,7 @@ func TestUnassignedHostRefusedAlike(t *testing.T) {
 		t.Errorf("domain set --dry-run Other.acme.test.: %v", err)
 	}
 	err = f.st.Tx(ctx, func(tx *store.Store) error {
-		hs, err := nodeRoutes(ctx, f.srv.Service().systemScope(acme.ID).In(tx), f.nodeID, "shop")
+		hs, err := nodeRoutes(ctx, tx, f.srv.Service().systemScope(acme.ID).In(tx), f.nodeID, "shop")
 		if err != nil {
 			return err
 		}

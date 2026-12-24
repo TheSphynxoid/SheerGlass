@@ -86,7 +86,7 @@ func nodeWorld(t *testing.T, s *Store) map[string]string {
 					VALUES(?,?,?,?,'db','backup','owner',?)`, org, id, node, app, now); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.db.Exec(`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+				if err := execPlain(s, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
 					VALUES(?,?,?,?,'db','{}','owner',?)`, org, id, node, app, now); err != nil {
 					t.Fatal(err)
 				}
@@ -205,7 +205,7 @@ func TestNodeScopedOnlyOwnNode(t *testing.T) {
 		}
 	}
 	for i := range 3 { // o2 is three runs ahead
-		if _, err := s.db.Exec(`INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
+		if err := execPlain(s, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
 			VALUES('o2', ?, 'n1', 'a', 'db', 'local', 'backup', 1, '', 0, 0)`, i+1); err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +329,7 @@ func TestSettlingOnlyOwnNodeAndGrantedOrgs(t *testing.T) {
 	nodeWorld(t, s)
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.db.Exec(q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -427,7 +427,7 @@ func TestScopedRunOutputFinishAndBackupRunInScope(t *testing.T) {
 			if id == "n1-a" {
 				out = org + "-a"
 			}
-			if _, err := s.db.Exec(`UPDATE runs SET output=?, output_len=? WHERE org_id=? AND id=?`, []byte(out), len(out), org, id); err != nil {
+			if err := execPlain(s, `UPDATE runs SET output=?, output_len=? WHERE org_id=? AND id=?`, []byte(out), len(out), org, id); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -17,10 +17,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,6 +33,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	rtdocker "github.com/TheSphynxoid/sheerglass/internal/runtime/docker"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
@@ -154,6 +158,10 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	d.Selector = map[string]string{testLabel: id}
+	// What the node reaches resolves here, never through the network.
+	d.LookupHost = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+	}
 	d.AuthFile = filepath.Join(root, "no-such-config.json")
 	cli, err := client.New(client.FromEnv)
 	if err != nil {
@@ -262,11 +270,26 @@ func (r *rig) assignment(routes []ingress.Route) *model.Assignment {
 
 func (r *rig) apply(a *model.Assignment) []string {
 	r.t.Helper()
-	rep, err := r.d.Apply(r.ctx, a)
-	if err != nil {
-		r.t.Fatalf("apply: %v (events %v)", err, rep.Events)
+	var events []string
+	for {
+		rep, err := r.d.Apply(r.ctx, a)
+		if err != nil {
+			r.t.Fatalf("apply: %v (events %v)", err, rep.Events)
+		}
+		events = append(events, rep.Events...)
+		// An image the node had to pull first: applied again once it has it.
+		if !slices.ContainsFunc(slices.Collect(maps.Values(rep.Held)), runtime.Waits) {
+			if len(rep.Held) > 0 {
+				r.t.Fatalf("apply held %q", rep.Held)
+			}
+			return events
+		}
+		select {
+		case <-r.d.Wake():
+		case <-r.ctx.Done():
+			r.t.Fatalf("apply: waited for an image: %v", r.ctx.Err())
+		}
 	}
-	return rep.Events
 }
 
 func (r *rig) route(domain string) ingress.Route {

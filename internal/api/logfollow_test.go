@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -703,9 +704,9 @@ func TestFollowNodeJoins(t *testing.T) {
 	a, b := fakeFollower{f.node, f.nodeID, "box"}, fakeFollower{other, otherID, "box2"}
 	ch, live := startFollowOf(t, f, a, "")
 	answerLiveTo(t, a, live, LogFollowHello)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
-		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
-		otherID, org, "galerie", f.nodeID); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		SELECT org_id, app, ?, ?, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+		otherID, fragmentOn(t, f, "galerie", f.nodeID), org, "galerie", f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 	r := nextLogs(t, other, otherID) // a follow only: no past read
@@ -758,12 +759,12 @@ func TestFollowNodeRejoinsAfterItsLargestLine(t *testing.T) {
 	x := t0.Add(3*time.Second + 7*time.Nanosecond)
 	ub.write(t, lineAt(x, "b1")+"\n"+lineAt(x.Add(-time.Second), "b0")+"\n")
 	wantLines(t, ch, lineAt(x, "b1"), lineAt(x.Add(-time.Second), "b0"))
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET app='hidden' WHERE node_id=?`, otherID); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `UPDATE app_fragments SET app='hidden' WHERE node_id=?`, otherID); err != nil {
 		t.Fatal(err)
 	}
 	wantLines(t, ch, "# node box2 left")
 	wantStatus(t, ub.ended(t), http.StatusGone)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET app='galerie' WHERE node_id=?`, otherID); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `UPDATE app_fragments SET app='galerie' WHERE node_id=?`, otherID); err != nil {
 		t.Fatal(err)
 	}
 	r := nextLogs(t, other, otherID)
@@ -780,13 +781,13 @@ func TestFollowNodeRejoinsAfterItsLargestLine(t *testing.T) {
 func TestFollowNamedServiceDeployedMidFollow(t *testing.T) {
 	f := deployedGalerie(t)
 	f.srv.Service().followEvery = 10 * time.Millisecond
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET app='hidden' WHERE app='galerie'`); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `UPDATE app_fragments SET app='hidden' WHERE app='galerie'`); err != nil {
 		t.Fatal(err)
 	}
 	before := time.Now()
 	ch := followLines(openFollowOf(t, f, "web"))
 	after := time.Now()
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET app='galerie' WHERE app='hidden'`); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `UPDATE app_fragments SET app='galerie' WHERE app='hidden'`); err != nil {
 		t.Fatal(err)
 	}
 	r := nextLogs(t, f.node, f.nodeID) // a follow only: nothing held the app at T0

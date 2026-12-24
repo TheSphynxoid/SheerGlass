@@ -21,6 +21,10 @@ ExecStart=/usr/local/bin/sheerglassd serve --config /etc/sheerglass/sheerglassd.
 Restart=on-failure
 RestartSec=5s
 UMask=0077
+# Keys and passwords may be in its memory: no core dump. The
+# process also marks itself not dumpable; docs/install.md, "Core dumps", says
+# how to allow them on purpose.
+LimitCORE=0
 StateDirectory=sheerglassd
 StateDirectoryMode=0700
 CacheDirectory=sheerglassd

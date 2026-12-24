@@ -59,6 +59,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/secrets/{name}/delete": "/apps/galerie/secrets/SESSION_SECRET/delete",
 	"GET /secrets/{name}/delete":            "/secrets/OLD_TARGET_PASSWORD/delete",
 	"GET /secrets/box/{name}/delete":        "/secrets/box/TUNNEL_TOKEN/delete",
+	"GET /audit/head":                       "/audit/head",
 	"GET /audit":                            "/audit",
 	"GET /logs":                             "/logs",
 	"GET /logs/stream":                      "/logs/stream?app=galerie&since=1h",
@@ -74,6 +75,7 @@ var readRoutes = map[string]string{
 	"GET /settings/updates/check":           "/settings/updates/check",
 	"GET /settings/{group}":                 "/settings/cloudflare",
 	"GET /members":                          "/members",
+	"GET /members/invites":                  "/members/invites",
 	"GET /tokens":                           "/tokens",
 	"GET /notify":                           "/notify",
 	"GET /notifications":                    "/notifications",
@@ -94,6 +96,7 @@ var readRoutes = map[string]string{
 	"GET /platform/hosts":                   "/platform/hosts",
 	"GET /platform/notify":                  "/platform/notify",
 	"GET /platform/cleanup":                 "/platform/cleanup",
+	"GET /platform/encryption":              "/platform/encryption",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -107,7 +110,7 @@ var moreReadPaths = map[string][]string{
 func (f *secretsFixture) seedRead(t *testing.T) {
 	t.Helper()
 	for _, x := range [][2]string{{backup.PlatformApp, "OLD_TARGET_PASSWORD"}, {backup.PlatformApp, "TUNNEL_TOKEN"}, {"fresh", "API_KEY"}} {
-		if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), x[0], x[1], f.secretValues["backup password"]); err != nil {
+		if _, err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), x[0], x[1], f.secretValues["backup password"]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -194,17 +197,17 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	}}
 	save("cloudflare.api_token", s.secretValues["cloudflare"])
 	save("backup.targets", []config.TargetConf{
-		{Name: "b2", Repo: "s3:https://s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
+		{Name: "b2", Repo: "rest:https://backup.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
 		{Name: "rest", Repo: "rest:https://backup:" + s.secretValues["backup repo url password"] + "@rest.example.test/repo",
 			PasswordSecret: "REST_RESTIC_PASSWORD", Offbox: true},
 	})
-	if err := f.svc.SetSecret(ctx, a, backup.PlatformApp, "B2_RESTIC_PASSWORD", s.secretValues["backup password"]); err != nil {
+	if _, err := f.svc.SetSecret(ctx, a, backup.PlatformApp, "B2_RESTIC_PASSWORD", s.secretValues["backup password"]); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := vault.Resolve(ctx, allApps(f.st, fixtureOrg), backup.PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != s.secretValues["cloudflare"] {
 		t.Fatalf("_platform/CLOUDFLARE_API_TOKEN was not seeded: %v", err)
 	}
-	if err := f.svc.SetSecret(ctx, a, "galerie", "SESSION_SECRET", s.secretValues["app secret"]); err != nil {
+	if _, err := f.svc.SetSecret(ctx, a, "galerie", "SESSION_SECRET", s.secretValues["app secret"]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -487,6 +490,9 @@ func TestNoSecretsInPages(t *testing.T) {
 				if what, ok := shownOnce[row.UIRoute]; ok && variant == "valid" {
 					s = f.learnShownOnce(t, row.UIRoute, what, s)
 				}
+				if row.UIRoute == exportRoute && variant == "valid" {
+					s = downloadAsked(t, s)
+				}
 				if variant == "refused" && s.status < 400 {
 					t.Errorf("%s (refused, htmx %v): status %d, want a refusal", row.UIRoute, hx, s.status)
 				}
@@ -561,6 +567,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /secrets/{name}/delete":            {path: "/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /secrets/box/{name}/delete":        {path: "/secrets/box/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /nodes/join-token":                 {form: url.Values{"replace": {"no-such-node"}}},
+		"POST /nodes/{node}/approve-key":         {path: "/nodes/box/approve-key", form: url.Values{"key_id": {"no-such-key"}}},
 		"POST /apps/{app}/backups/run":           {form: url.Values{"resource": {"nosuch"}}},
 		"POST /apps/{app}/backups/check":         {form: url.Values{"resource": {"nosuch"}}},
 		"POST /backups/run":                      {form: url.Values{"app": {"galerie"}, "resource": {"nosuch"}}},
@@ -586,6 +593,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/resources/{resource}/import": {path: "/apps/galerie/resources/nosuch/import",
 			form: url.Values{"source": {"backup"}, "from_backup": {"local"}, "confirm": {"yes"}}},
 		"POST /apps/{app}/volumes/{volume}/copy": {path: "/apps/galerie/volumes/media/copy", form: url.Values{"path": {"../etc"}}},
+		// A secret typed as SQL into a resource that is no database: the
+		// refusal does not echo it. An unknown secret, or a name that is no
+		// app's, shows nothing.
+		"POST /apps/{app}/resources/{resource}/query": {path: "/apps/galerie/resources/media/query", form: url.Values{"sql": {"select '" + app + "'"}}},
+		"POST /apps/{app}/secrets/{name}/show":        {path: "/apps/galerie/secrets/NO_SUCH_SECRET/show"},
+		"POST /apps/{app}/secrets/export":             {path: "/apps/no_such/secrets/export"},
 		// An app's name is not a secret (a refusal may quote it), so none is
 		// typed in: a name that is no app name, an unknown organisation.
 		"POST /apps/{app}/rename":               {form: url.Values{"name": {"Not A Name!"}}},
@@ -595,6 +608,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /members/{account}/access/remove": {form: url.Values{"confirm": {"yes"}, "app": {"nosuch"}}},
 		"POST /members/{account}/remove":        {form: url.Values{"confirm": {"yes"}}},
 		"POST /members/invite":                  {form: url.Values{"role": {"emperor"}}},
+		"POST /members/invites/{id}/revoke":     {path: "/members/invites/no-such-id/revoke", form: url.Values{}},
 		"POST /org/leave":                       {form: url.Values{}},
 		"POST /tokens":                          {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
 		"POST /tokens/{id}/revoke":              {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
@@ -602,6 +616,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		// A secret typed as the password and as the code: neither is echoed.
 		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
 		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},
+		"POST /account/password":            {form: url.Values{"password": {app}, "code": {"not a code"}, "new_password": {"a long enough new password"}, "new_password_again": {"a long enough new password"}}},
 		"POST /invite":                      {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
 		// The code is put back in the form, as POST /invite does: no secret.
 		"POST /invite/join": {form: url.Values{"code": {"no-such-invite"}}},
@@ -614,9 +629,11 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		// No reason: refused before anything acts. The reason is not a secret,
 		// so a typed-in secret goes where a slip could put one.
 		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/invites/{id}/revoke":           {path: "/platform/invites/no-such-id/revoke", form: url.Values{}},
 		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/audit/accept":                  {form: url.Values{"log_id": {app}, "problems_id": {app}, "reason": {""}}},
 		// Unknown nodes, organisations and hosts; a secret typed where a
 		// slip could put one (the organisation). A host is not a secret (a
 		// refusal quotes it): one that is no hostname.
@@ -674,6 +691,24 @@ var parityDynamic = map[string]func(f *secretsFixture) url.Values{
 	"POST /account/totp/rotate": func(f *secretsFixture) url.Values {
 		return url.Values{"password": {uiPassword}, "code": {totpAt(f.dana.Secret, f.clock.next())}}
 	},
+}
+
+// exportRoute downloads the app's secrets: the values are what it was
+// asked for.
+const exportRoute = "POST /apps/{app}/secrets/export"
+
+// downloadAsked is the other narrow exemption of the sweep: the .env file
+// the person asked to download is its values, served as an attachment no
+// cache keeps; no header carries one. It returns the response without its
+// body for the usual check.
+func downloadAsked(t *testing.T, s served) served {
+	t.Helper()
+	if s.status != http.StatusOK || s.header.Get("Cache-Control") != "no-store" ||
+		!strings.HasPrefix(s.header.Get("Content-Disposition"), "attachment; ") || !strings.Contains(s.body, "SESSION_SECRET=") {
+		t.Errorf("%s: %d %v %.200q, want the .env file as an attachment, no-store", exportRoute, s.status, s.header, s.body)
+	}
+	s.body = ""
+	return s
 }
 
 // mintRoute is the join token's.

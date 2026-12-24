@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 const b2Password = "b2-r3stic-p4ssword"
 
 var b2Conf = config.BackupConf{Schedule: "0 3 * * *", Targets: []config.TargetConf{
-	{Name: "b2", Repo: "s3:https://s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true, PricePerGBMonth: 0.006},
+	{Name: "b2", Repo: "rest:https://backup.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true, PricePerGBMonth: 0.006},
 	{Name: "nas", Repo: "/mnt/nas/restic", PasswordSecret: "NAS_RESTIC_PASSWORD"},
 }}
 
@@ -81,7 +82,7 @@ func TestDeployPlansBackupJobs(t *testing.T) {
 	wantMedia := model.BackupJob{Org: org, App: "galerie", Resource: "media", Kind: model.BackupVolume,
 		Path: "default/galerie/media", Schedule: "0 3 * * *",
 		Targets: []model.BackupTarget{{Name: "local", Repo: "backups/restic", Password: local},
-			{Name: "b2", Repo: "s3:https://s3.example.com/bucket", Password: b2Password, Offbox: true}}}
+			{Name: "b2", Repo: "rest:https://backup.example.com/bucket", Password: b2Password, Offbox: true}}}
 	if !ok || !jobsEqual(media, wantMedia) {
 		t.Errorf("media job = %+v, want %+v", media, wantMedia)
 	}
@@ -539,4 +540,110 @@ func wakeWaiters(f *fixture, key string) int {
 		return w.n
 	}
 	return 0
+}
+
+// A target whose repository reads access keys from the environment (s3: here)
+// is saved like any other. Restic runs in the server's environment for the
+// control plane's own backup and in the agent's for an app's: where one lacks
+// the keys, Status and Backups say so, naming the variables and that unit's
+// drop-in, until a backup there succeeds (restic may find the keys another
+// way). Nothing is called failed for it.
+func TestKeyedTargetWithoutKeysIsSaid(t *testing.T) {
+	conf := b2Conf
+	conf.Targets = append([]config.TargetConf(nil), b2Conf.Targets...)
+	conf.Targets[0].Repo = "s3:https://s3.example.com/bucket"
+	conf.SelfTarget = "b2"
+	f := newBackupFixture(t, conf)
+	env := map[string]string{}
+	f.srv.Service().getenv = func(k string) string { return env[k] }
+	ctx := context.Background()
+	// A new one, an operator's, and a stored one moved: both saved.
+	moved := append([]config.TargetConf(nil), conf.Targets...)
+	moved[0].Repo = "s3:https://s3.example.com/elsewhere"
+	moved = append(moved, config.TargetConf{Name: "new", Repo: "b2:bucket:/sg", PasswordSecret: "NEW_RESTIC_PASSWORD", Offbox: true})
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"backup.targets": moved}, false); err != nil {
+		t.Fatalf("save keyed targets: %v", err)
+	}
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieWith(t, "    backup:\n      offbox: b2\n"), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := func(missing ...string) {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation, Containers: []ContainerState{}, Events: []Event{},
+			BackupKeysMissing: missing}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func() *Status {
+		t.Helper()
+		st, err := f.owner.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	warned := func(st *Status, kind, has string) bool {
+		return slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == kind && strings.Contains(w.Message, has) })
+	}
+	server := "/etc/systemd/system/sheerglassd.service.d/backup-keys.conf"
+	agent := "/etc/systemd/system/sheerglass-agent.service.d/backup-keys.conf"
+
+	// The server lacks them; the node said nothing (an older agent, or it
+	// has them).
+	report()
+	st := status()
+	if !strings.Contains(st.SelfBackup, "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") || !strings.Contains(st.SelfBackup, server) ||
+		st.SelfBackupState == backup.SelfFailed || !warned(st, WarnSelfBackup, server) {
+		t.Errorf("server without keys: %q (%s), %+v", st.SelfBackup, st.SelfBackupState, st.Warnings)
+	}
+	for _, b := range st.Backups {
+		if b.NoKeys != "" {
+			t.Errorf("%s: %q with no word from the node", b.Resource, b.NoKeys)
+		}
+	}
+	// The node lacks them too.
+	report("s3", "nonsense", "s3")
+	bs, err := f.owner.Backups(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := 0
+	for _, b := range bs {
+		if !slices.Contains(b.Targets, "b2") {
+			continue
+		}
+		said++
+		if !strings.Contains(b.NoKeys, "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") || !strings.Contains(b.NoKeys, agent) || b.State == backup.StateFailed {
+			t.Errorf("%s: %+v", b.Resource, b)
+		}
+	}
+	if said == 0 {
+		t.Errorf("no resource is backed up to b2: %+v", bs)
+	}
+	if st = status(); !warned(st, WarnBackupKeys, agent) {
+		t.Errorf("no warning for the node: %+v", st.Warnings)
+	}
+	// A backup there succeeded: restic found the keys another way.
+	for _, b := range bs {
+		if !slices.Contains(b.Targets, "b2") {
+			continue
+		}
+		r := b.Resource[strings.Index(b.Resource, "/")+1:]
+		if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: r, Target: "b2", Kind: backup.KindBackup,
+			OK: true, At: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st = status(); warned(st, WarnBackupKeys, agent) {
+		t.Errorf("still warned after a backup there worked: %+v", st.Warnings)
+	}
+	// With the server's keys there, nothing is said of it.
+	env["AWS_ACCESS_KEY_ID"], env["AWS_SECRET_ACCESS_KEY"] = "AKIAEXAMPLE", "s3cr3t-v4lue"
+	if st = status(); strings.Contains(st.SelfBackup, "access keys") || strings.Contains(fmt.Sprint(st), "s3cr3t") {
+		t.Errorf("with keys: %q", st.SelfBackup)
+	}
 }

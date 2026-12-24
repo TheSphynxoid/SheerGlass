@@ -85,7 +85,10 @@ type legacyApp struct {
 }
 
 // legacyRow is one stored fragment.
-type legacyRow struct{ app, node, raw, deployment string }
+type legacyRow struct {
+	app, node, raw, deployment string
+	bad                        error // it does not open
+}
 
 // backfillSecretEnv fills in SecretEnv of the fragments of all's apps
 // stored before sealing, and returns the nodes whose fragments it changed.
@@ -96,7 +99,7 @@ type legacyRow struct{ app, node, raw, deployment string }
 // meanwhile is left as it is.
 func (s *Service) backfillSecretEnv(ctx context.Context, all *store.Scoped) ([]string, error) {
 	org := all.Org()
-	rows, err := all.Q().QueryContext(ctx, `SELECT app, node_id, fragment, deployment FROM app_fragments
+	rows, err := all.Q().QueryContext(ctx, `SELECT app, node_id, fragment_enc, deployment FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
 	if err != nil {
 		return nil, err
@@ -104,7 +107,15 @@ func (s *Service) backfillSecretEnv(ctx context.Context, all *store.Scoped) ([]s
 	var stored []legacyRow
 	for rows.Next() {
 		var r legacyRow
-		if err := rows.Scan(&r.app, &r.node, &r.raw, &r.deployment); err != nil {
+		var cell []byte
+		err := rows.Scan(&r.app, &r.node, &cell, &r.deployment)
+		if err == nil {
+			var damaged bool
+			if r.raw, damaged, err = openFragmentCell(ctx, all, r.app, r.node, cell); damaged {
+				r.bad, err = err, nil
+			}
+		}
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -144,6 +155,9 @@ func (s *Service) backfillSecretEnv(ctx context.Context, all *store.Scoped) ([]s
 // reports that it was written.
 func (s *Service) backfillFragment(ctx context.Context, sc *store.Scoped, r legacyRow, apps map[string]*legacyApp) (updated bool, err error) {
 	org := sc.Org()
+	if r.bad != nil {
+		return false, r.bad
+	}
 	var f model.Assignment
 	if err := json.Unmarshal([]byte(r.raw), &f); err != nil {
 		return false, errors.New("it cannot be read")
@@ -188,14 +202,23 @@ func (s *Service) backfillFragment(ctx context.Context, sc *store.Scoped, r lega
 		}
 	}
 	err = sc.Tx(ctx, func(tx *store.Scoped) error {
-		res, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=@fragment
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
-			AND app=@app AND node_id=@node AND fragment=@was`,
-			sql.Named("fragment", string(b)), sql.Named("app", r.app), sql.Named("node", r.node), sql.Named("was", r.raw))
+		// One text encrypts differently each time, so the stored one is
+		// opened again, in the transaction that replaces it.
+		held, err := appFragments(ctx, tx, r.app)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if !slices.ContainsFunc(held, func(h fragmentRow) bool { return h.node == r.node && h.fragment == r.raw }) {
+			return nil // another write changed it, or it is gone
+		}
+		sealed, err := sealFragment(ctx, tx, r.app, r.node, b)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment_enc=@fragment
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
+			AND app=@app AND node_id=@node`,
+			sql.Named("fragment", sealed), sql.Named("app", r.app), sql.Named("node", r.node)); err != nil {
 			return err
 		}
 		updated = true
@@ -476,13 +499,20 @@ func (s *Service) uncheckedByAudit(ctx context.Context, sc *store.Scoped, a stor
 	for _, e := range es {
 		dep, _ := e.Data["deployment"].(string)
 		node, _ := e.Data["node"].(string)
-		var raw string
-		err := sc.Q().QueryRowContext(ctx, `SELECT fragment FROM app_fragments
+		var cell []byte
+		err := sc.Q().QueryRowContext(ctx, `SELECT fragment_enc FROM app_fragments
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 			AND app=@app AND node_id=@node AND deployment=@deployment`,
-			sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&raw)
+			sql.Named("app", a.Name), sql.Named("node", node), sql.Named("deployment", dep)).Scan(&cell)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		raw, damaged, err := openFragmentCell(ctx, sc, a.Name, node, cell)
+		if damaged {
+			return true, nil
 		}
 		if err != nil {
 			return false, err
@@ -516,11 +546,11 @@ func (s *Service) appNotChecked(ctx context.Context, sc *store.Scoped, a store.A
 	if len(nodes) == 0 {
 		return false, nil
 	}
-	rows, err := appFragments(ctx, sc, a.Name)
+	rows, err := appFragmentRows(ctx, sc, a.Name)
 	if err != nil {
 		return false, err
 	}
-	for _, r := range rows {
+	for _, r := range rows { // a damaged one is "", still legacy
 		if slices.Contains(nodes, r.node) && stillLegacy(r.fragment) {
 			return true, nil
 		}

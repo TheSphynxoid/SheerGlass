@@ -105,14 +105,14 @@ func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, org := range []string{"o1", "o2"} {
 		for _, app := range []string{"a", "b"} {
 			sc := scopeAll(s, org)
-			if _, err := sc.PutSpec(ctx, app, []byte("spec-"+org+"-"+app), "d"); err != nil {
+			if _, err := sc.PutSpec(ctx, app, []byte("spec-"+org+"-"+app)); err != nil {
 				t.Fatal(err)
 			}
 			for i, state := range []string{"done", "done", "failed", "done", "running"} {

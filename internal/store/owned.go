@@ -44,7 +44,8 @@ var OwnedTables = map[string]Owned{
 	"notify_inbox":  {AppCol: "app_id", ByID: true},
 
 	// Owned by the organisation only.
-	"secret_data_keys":  {},
+	"data_keys":         {}, // '' for the box's own keys, which no handle reaches
+	"audit_heads":       {},
 	"volume_usage":      {},
 	"settings":          {},
 	"members":           {},
@@ -83,4 +84,6 @@ var ExceptionTables = map[string]string{
 	"email_verifications": "box: an account's own address check; accounts belong to no organisation",
 	"cleanup_requests":    "box: nodes are the box's",
 	"cleanup_runs":        "box: nodes are the box's",
+	"at_rest":             "box: how far the database's encryption is",
+	"audit_epochs":        "box: the audit log's signing keys",
 }

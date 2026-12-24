@@ -181,18 +181,57 @@ func TestUnknownConfigKeysStillRejected(t *testing.T) {
 	}
 }
 
-// A host name over plain http is refused; an IP literal or localhost is not.
-func TestPlainHTTPToAHostNameIsRefused(t *testing.T) {
+// Plain http goes only to this machine (a loopback address or localhost)
+// unless --insecure-http asks for it, and then with a warning that names it
+// on every command; a host name is refused whatever the flag.
+func TestPlainHTTPOnlyToLoopback(t *testing.T) {
 	s, _ := tlsSignIn(t)
 	for _, srv := range []string{"http://sheerglass.example.net", "http://box.local:7700"} {
-		_, err := s.h.cli.apiClient(Config{Server: srv}, "t")
-		if err == nil || !strings.Contains(err.Error(), "use https://") {
-			t.Errorf("%s: err = %v", srv, err)
+		for _, insecure := range []bool{false, true} {
+			_, err := s.h.cli.apiClient(Config{Server: srv, InsecureHTTP: insecure}, "t")
+			if err == nil || !strings.Contains(err.Error(), "use https://") {
+				t.Errorf("%s (insecure %v): err = %v", srv, insecure, err)
+			}
 		}
 	}
-	for _, srv := range []string{"http://100.64.0.1:7700", "http://127.0.0.1:7700", "http://localhost:7700", "http://[::1]:7700", "https://sheerglass.example.net"} {
+	for _, srv := range []string{"http://127.0.0.1:7700", "http://localhost:7700", "http://[::1]:7700", "http://127.1.2.3:7700", "https://sheerglass.example.net"} {
+		s.h.stderr.Reset()
 		if _, err := s.h.cli.apiClient(Config{Server: srv}, "t"); err != nil {
 			t.Errorf("%s: err = %v", srv, err)
 		}
+		if s.h.stderr.Len() != 0 {
+			t.Errorf("%s: warned %q", srv, s.h.stderr)
+		}
+	}
+	for _, srv := range []string{"http://100.64.0.1:7700", "http://10.0.0.5:7700", "http://[fd7a:115c:a1e0::1]:7700"} {
+		_, err := s.h.cli.apiClient(Config{Server: srv}, "t")
+		if err == nil || !strings.Contains(err.Error(), "--insecure-http") || !strings.Contains(err.Error(), "https://") {
+			t.Errorf("%s: err = %v, want a refusal naming https:// and --insecure-http", srv, err)
+		}
+		s.h.stderr.Reset()
+		if _, err := s.h.cli.apiClient(Config{Server: srv, InsecureHTTP: true}, "t"); err != nil {
+			t.Errorf("%s with --insecure-http: err = %v", srv, err)
+		}
+		if w := s.h.stderr.String(); !strings.Contains(w, "--insecure-http") || !strings.Contains(w, "plain") {
+			t.Errorf("%s with --insecure-http: warning %q", srv, w)
+		}
+	}
+	// Every command takes the flag, login and accept-invite included.
+	for _, args := range [][]string{{"login", "--insecure-http", "--server", "http://100.64.0.1:7700"}, {"status", "--insecure-http"}, {"accept-invite", "x", "--insecure-http"}} {
+		f := s.h.cli.newFlags(args[0], args[0])
+		if f.Lookup("insecure-http") == nil {
+			t.Errorf("%s has no --insecure-http", args[0])
+		}
+	}
+	f := s.h.cli.newFlags("status", "status")
+	if _, err := f.parse([]string{"--insecure-http", "--server", "http://100.64.0.1:7700"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := s.h.cli.config(f); err != nil || !cfg.InsecureHTTP {
+		t.Errorf("config after --insecure-http: %+v, %v", cfg, err)
+	}
+	// The flag is never saved to the config file.
+	if b, err := os.ReadFile(s.h.cli.ConfigPath); err != nil || strings.Contains(string(b), "insecure") {
+		t.Errorf("cli.yaml = %q, %v", b, err)
 	}
 }

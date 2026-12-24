@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/nodump"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime/docker"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -40,6 +41,10 @@ subcommands:
   pins list|add <pin>|remove <pin> [--config FILE]
                                          the control plane's key pins saved by join (state_dir/server-pin);
                                          for retiring the old pin after a certificate rotation
+  audit-heads [--org ID] [--config FILE]
+                                         print the heads of the audit logs this node keeps
+                                         (state_dir/audit-heads); with --org, the one line of that
+                                         organisation's log, for sheerglass audit verify --head
   version                                print the build's version
   release-config [--path FILE]           write /etc/sheerglass/release.yaml with this build's
                                          root keys, unless it exists (lets the agent follow the server)
@@ -54,6 +59,14 @@ const defaultConfig = "/etc/sheerglass/agent.yaml"
 var version = "dev"
 
 func main() {
+	// Before anything reads a key: no core dump, nothing in /proc for another
+	// process. After the self-upgrade's exec, which clears the mark, the new
+	// program sets it again here. A failure is said, and stops nothing.
+	if allowed, err := nodump.Set(); err != nil {
+		fmt.Fprintf(os.Stderr, "sheerglass-agent: warning: core dumps could not be turned off: %v\n", err)
+	} else if allowed {
+		fmt.Fprintf(os.Stderr, "sheerglass-agent: warning: core dumps are allowed (%s=1): a dump would hold keys and passwords\n", nodump.AllowEnv)
+	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "sheerglass-agent: %v\n", err)
 		os.Exit(1)
@@ -73,6 +86,8 @@ func run(args []string, out io.Writer) error {
 		return runRotateKey(args[1:], out)
 	case "pins":
 		return runPins(args[1:], out)
+	case "audit-heads":
+		return runAuditHeads(args[1:], out)
 	case "version", "--version":
 		_, err := fmt.Fprintln(out, version)
 		return err
@@ -188,6 +203,11 @@ func runRun(args []string) error {
 	}
 	defer rt.Close()
 	rt.AuthFile = cfg.RegistryAuthFile
+	// What the driver made and was told, kept with the node's state.
+	rt.RecordFile = filepath.Join(cfg.StateDir, "containers.json")
+	rt.Logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
+	// No pinned subnet may hold the control plane's address.
+	rt.ControlPlane = docker.LookupControlPlane(cfg.Server)
 	c, err := newClient(cfg, tok, "", os.Stderr)
 	if err != nil {
 		return fmt.Errorf("run: %w", err)
@@ -205,7 +225,16 @@ func runRun(args []string) error {
 	ag.RegistryAuthFile = cfg.RegistryAuthFile
 	ag.Version = version
 	ag.Follower = newFollower(cfg.StateDir)
-	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot})
+	// Repositories are named in the backup state with a key of the node's
+	// own: the file never gives away a hash of a URL with its password.
+	names, err := backup.RepoNamer(cfg.StateDir)
+	if names == nil {
+		log.Printf("sheerglass-agent: ERROR: %v; repositories are named with a key of this run only, and the backup state is not renamed", err)
+	} else if err != nil {
+		log.Printf("sheerglass-agent: ERROR: %v; a check or a size measurement may run early", err)
+	}
+	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot, Names: names, Unit: backup.AgentUnit,
+		Allow: rt.RepoOK})
 	err = ag.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil
@@ -292,4 +321,39 @@ func runReleaseConfig(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "%s exists; left as it is\n", *path)
 	}
 	return nil
+}
+
+// runAuditHeads prints the heads of the audit logs that the node keeps: the
+// file, or with --org the line of one organisation's log.
+func runAuditHeads(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("audit-heads", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "agent config file")
+	org := fs.String("org", "", "print only the head of this organisation's log (\"_platform\" for the platform's)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("audit-heads: unexpected argument %q\n%s", fs.Arg(0), usage)
+	}
+	cfg, err := config.LoadAgent(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *org != "" {
+		line, err := agent.HeadLine(cfg.StateDir, *org)
+		if err != nil {
+			return fmt.Errorf("audit-heads: %w", err)
+		}
+		_, err = fmt.Fprintln(out, line)
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(cfg.StateDir, agent.HeadsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("audit-heads: this node keeps no heads yet: the agent asks every quarter of an hour, from v0.20.0 on, and a server older than that answers nothing")
+	}
+	if err != nil {
+		return fmt.Errorf("audit-heads: %w", err)
+	}
+	_, err = out.Write(b)
+	return err
 }

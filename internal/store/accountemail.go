@@ -30,8 +30,9 @@ func (s *Store) DismissEmailPrompt(ctx context.Context, id string) error {
 }
 
 // EmailVerification is an account's pending address check: the address it
-// checks, the SHA-256 hashes of the link's token and of the 6-digit code
-// (never the values), the wrong codes given so far and when it ends.
+// checks, the hashes of the link's token and of the 6-digit code (never the
+// values; the server's own to PutEmailVerification, keyed as stored, for
+// EmailHashMatches), the wrong codes given so far and when it ends.
 type EmailVerification struct {
 	AccountID, Email, TokenHash, CodeHash string
 	Attempts                              int
@@ -39,14 +40,32 @@ type EmailVerification struct {
 }
 
 // PutEmailVerification stores v as its account's pending check, replacing
-// any earlier one (its attempts start again at v.Attempts).
-func (s *Store) PutEmailVerification(ctx context.Context, v EmailVerification) error {
+// any earlier one (its attempts start again at v.Attempts). It returns v as
+// stored.
+func (s *Store) PutEmailVerification(ctx context.Context, v EmailVerification) (EmailVerification, error) {
+	for _, h := range []*string{&v.TokenHash, &v.CodeHash} {
+		k, err := s.keyed(ctx, hashEmailCode, *h)
+		if err != nil {
+			return EmailVerification{}, err
+		}
+		*h = k
+	}
 	_, err := s.q.ExecContext(ctx, `INSERT INTO email_verifications(account_id,email,token_hash,code_hash,attempts,expires_at)
 		VALUES(?,?,?,?,?,?)
 		ON CONFLICT(account_id) DO UPDATE SET email=excluded.email, token_hash=excluded.token_hash,
 			code_hash=excluded.code_hash, attempts=excluded.attempts, expires_at=excluded.expires_at`,
 		v.AccountID, v.Email, v.TokenHash, v.CodeHash, v.Attempts, ts(v.ExpiresAt))
-	return err
+	return v, err
+}
+
+// EmailHashMatches reports whether stored, a hash of EmailVerificationOf's, is
+// of hash, which the server has just computed.
+func (s *Store) EmailHashMatches(ctx context.Context, stored, hash string) (bool, error) {
+	ks, err := s.HashKeys(ctx)
+	if err != nil {
+		return false, err
+	}
+	return hash != "" && ks.HashMatches(hashEmailCode, stored, hash), nil
 }
 
 // EmailVerificationOf is accountID's pending check; ErrNotFound if there
@@ -79,7 +98,7 @@ func (s *Store) BumpEmailAttempts(ctx context.Context, accountID string) (int, e
 }
 
 // DropEmailVerification removes accountID's pending check only if it is
-// still the one whose code hash is codeHash: a newer check, made by a
+// still the one whose stored code hash is codeHash: a newer check, made by a
 // change meanwhile, stays.
 func (s *Store) DropEmailVerification(ctx context.Context, accountID, codeHash string) error {
 	_, err := s.q.ExecContext(ctx, `DELETE FROM email_verifications WHERE account_id=? AND code_hash=?`, accountID, codeHash)

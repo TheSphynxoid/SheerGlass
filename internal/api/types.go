@@ -258,6 +258,14 @@ type RevealResponse struct {
 	Value string `json:"value"`
 }
 
+// ExportResponse answers POST /v1/apps/{app}/secrets/export: every secret
+// of the app as a .env file (Env), and their names.
+type ExportResponse struct {
+	App   string   `json:"app"`
+	Names []string `json:"names"`
+	Env   string   `json:"env"`
+}
+
 // Deployment is one rollout of an app.
 type Deployment struct {
 	ID          string            `json:"id"`
@@ -270,6 +278,14 @@ type Deployment struct {
 	Commit      string            `json:"commit,omitempty"`
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
+	// Digests are what each service's (or resource's) image was when a
+	// node had it for this deployment: name -> "<reference>@<digest>", the
+	// registry's digest as the node reported it (the reference alone when
+	// it reported none).
+	Digests map[string]string `json:"digests,omitempty"`
+	// Warnings are what the deploy says beside its outcome: what it could
+	// not do outside the machines, and what a node found of its images.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // AppStatus is one app in /v1/status.
@@ -327,6 +343,16 @@ type NodeStatus struct {
 	// Sealing says the node has a public key, so secrets bound for it are
 	// sealed to it; false means they would travel in plaintext.
 	Sealing bool `json:"sealing"`
+	// KeyApproval is the id of the node's key when it awaits this
+	// organisation's approval ("none" for no key): the node re-registered
+	// with it, or was granted to the organisation with it. None of the
+	// organisation's apps is placed on the node, and nothing of its is
+	// sealed or sent to it, until an owner approves it
+	// (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.
+	KeyApproval string `json:"key_approval,omitempty"`
+	// PlainHTTP says the node polls over plain HTTP from another machine,
+	// without a pinned key (WarnNodePlainHTTP says what to do).
+	PlainHTTP bool `json:"plain_http,omitempty"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -406,7 +432,7 @@ type Status struct {
 	Nodes            []NodeStatus   `json:"nodes"`
 	Backups          []BackupStatus `json:"backups"`
 	// Warnings are what needs the owner's attention (WarnSelfBackup,
-	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
+	// WarnBackupFailed, WarnBackupKeys, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
 	// WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent,
 	// WarnAutoPatchPaused, WarnJobFailed).
 	Warnings []Warning `json:"warnings"`
@@ -420,6 +446,10 @@ const (
 	WarnSelfBackup = "self-backup"
 	// WarnBackupFailed: a backup job's latest run failed.
 	WarnBackupFailed = "backup-failed"
+	// WarnBackupKeys: a backup job's target needs access keys that the
+	// environment restic runs in lacks, and no backup there has succeeded
+	// yet. Message names the variables and the drop-in, never a value.
+	WarnBackupKeys = "backup-keys"
 	// WarnSettingApply: a group's settings are saved but their apply
 	// failed; Key is the group's first key.
 	WarnSettingApply = "setting-apply"
@@ -445,6 +475,18 @@ const (
 	// WarnAutoPatchPaused: automatic patch updates are on and install
 	// nothing, because the list of versions to skip can't be read.
 	WarnAutoPatchPaused = "auto-patch-paused"
+	// WarnOldBackups: older upgrade backups on the box hold the state
+	// database as plain text and a copy of the master key, until the recovery
+	// key is checked (sudo sheerglassd check-recovery-key).
+	WarnOldBackups = "old-backups"
+	// WarnScrubPending: the state database still holds plain text from
+	// before encryption, which the server's start could not remove.
+	// Operators only; Message names the command (sheerglassd scrub).
+	WarnScrubPending = "scrub-pending"
+	// WarnRotationUnfinished: a rotation of the data keys or of the master
+	// key began over a day ago and isn't finished. Operators only; Message
+	// names the command that finishes it.
+	WarnRotationUnfinished = "rotation-unfinished"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"
@@ -479,6 +521,15 @@ const (
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"
+	// WarnNodeKeyHeld: a node of the organisation re-registered with a new
+	// key that awaits an organisation's approval, and is sent nothing until
+	// then. Key is the node. Message says what to run when the approval
+	// awaited is this organisation's; it names no other organisation.
+	WarnNodeKeyHeld = "node-key-held"
+	// WarnNodePlainHTTP: a node of the organisation polls over plain HTTP
+	// from another machine, without a pinned key. Key is the node; Message
+	// says how to re-join it.
+	WarnNodePlainHTTP = "node-plain-http"
 	// WarnOlderBuild: a rolling node reports a container of the app (Key)
 	// composed by an older SheerGlass build (ContainerState.BuildVersion
 	// below resolve.BuildVersion); the newer build applies at the app's next
@@ -559,6 +610,13 @@ type ContainerState struct {
 	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
+// NotAppliedPrefix begins the error an agent reports for a container that
+// runs without its assignment's config because the apply failed elsewhere
+// (another container's error, or the assignment's): the apply's error
+// follows it. The control plane keeps the deployment open, saying it is
+// not applied yet, rather than calling it done.
+const NotAppliedPrefix = "not applied: "
+
 // Event is something the agent wants the owner to know, e.g. a rejected
 // assignment.
 type Event struct {
@@ -609,6 +667,43 @@ type Report struct {
 	// an older agent and from a node that cannot measure them. A server
 	// older than the field refuses it; the agent then stops sending it.
 	Disks []DiskUsage `json:"disks,omitempty"`
+	// BackupKeysMissing is the backends ("s3", "b2", "azure", "gs",
+	// "swift") of the node's backup targets whose access keys the agent's
+	// environment lacks; absent when none does, or from an older agent. The
+	// control plane words what to do (backup.NoKeysReason). A server older
+	// than the field refuses it; the agent then stops sending it.
+	BackupKeysMissing []string `json:"backup_keys_missing,omitempty"`
+	// Images is what the node had of each container's image at its last
+	// apply, sent with the report after it (and again until one is
+	// delivered); absent otherwise, and from an older agent. A server older
+	// than the field refuses it; the agent then stops sending it.
+	Images []ImageReport `json:"images,omitempty"`
+	// NetworkConflicts are the networks of the node's assignment whose
+	// pinned range overlaps what the node uses, as its last apply read it
+	// (sent with every report; absent: none, or an older agent). The node
+	// keeps such a network as it is; the app's next deploy that pins the
+	// same range there is refused, and operators get node.network_conflict.
+	// A server older than the field refuses it; the agent then stops
+	// sending it.
+	NetworkConflicts []NetworkConflict `json:"network_conflicts,omitempty"`
+}
+
+// NetworkConflict is a network of a node's assignment, by its name on the
+// node, whose pinned range overlaps what the node uses: one of its
+// addresses or routes, another network, or the control plane's address.
+type NetworkConflict struct {
+	Network string `json:"network"`
+	Range   string `json:"range"`
+}
+
+// ImageReport is one container's image as the node had it at an apply.
+// Digest is the registry's digest of it ("sha256:" and 64 hex), "" when the
+// node knows none (an image built on it); Labelled says the image carries
+// sheerglass.* labels, which SheerGlass never lets its containers take.
+type ImageReport struct {
+	Container string `json:"container"`
+	Digest    string `json:"digest,omitempty"`
+	Labelled  bool   `json:"labelled,omitempty"`
 }
 
 // DiskUsage is one filesystem's measured use, in bytes.
@@ -625,7 +720,12 @@ type VolumeUsage struct {
 	CapBytes  int64  `json:"cap_bytes"` // 0 = grows
 }
 
-// AuditEntry is one audit record.
+// AuditEntry is one audit record. In one from before v0.18.0, a reason that
+// may quote Docker or another tool is replaced (OldReasonHidden). A hash from
+// before v0.20.0 has no salt, and a guess of such a reason could be tested with
+// it: so PrevHash and Hash are empty for those entries, as is the PrevHash of
+// the first one after them. Both are empty for a reader limited to some apps:
+// the chain is the whole organisation's.
 type AuditEntry struct {
 	Seq      int64          `json:"seq"`
 	Actor    string         `json:"actor"`
@@ -636,21 +736,226 @@ type AuditEntry struct {
 	At       time.Time      `json:"at"`
 	PrevHash string         `json:"prev_hash"`
 	Hash     string         `json:"hash"`
+	// Unreadable: the entry's data and hashes are damaged, and are left out.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
-// AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1;
-// FirstBad is the seq of the first broken entry (0 = intact).
+// AuditResponse answers GET /v1/audit. Verified, State and Breaks are set
+// only with ?verify=1, as GET /v1/audit/verify sets them; FirstBad is the seq
+// of the first broken entry (0 = intact).
 type AuditResponse struct {
-	Entries  []AuditEntry `json:"entries"`
-	Verified *bool        `json:"verified,omitempty"`
-	FirstBad int64        `json:"first_bad,omitempty"`
+	Entries []AuditEntry `json:"entries"`
+	// More: the page is full (MaxAuditPage, or the limit asked): ask again
+	// with before (newest first) or after (oldest first) its last seq.
+	More     bool  `json:"more,omitempty"`
+	Verified *bool `json:"verified,omitempty"`
+	FirstBad int64 `json:"first_bad,omitempty"`
+	// State is "intact", "broken" or "unknown" (AuditVerifyResponse.State).
+	State string `json:"state,omitempty"`
+	// Breaks are the breaks that an operator accepted, beside the verdict:
+	// a log intact since one is never said intact alone.
+	Breaks []AuditBreak `json:"breaks,omitempty"`
 }
 
-// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when the
-// whole chain checks out, else FirstBad is the seq of the first broken entry.
+// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when every
+// hash and every signature checks out, else FirstBad is the seq of the first
+// entry that nothing vouches for (which may be gone, or not written yet) and
+// Reason says why, in one of a few fixed sentences.
+//
+// OldEntries is how many entries, the first ones, were there when the log was
+// first signed, or when a break was accepted. Of them the check proves only that
+// they have not changed since.
 type AuditVerifyResponse struct {
-	Verified bool  `json:"verified"`
-	FirstBad int64 `json:"first_bad,omitempty"`
+	Verified   bool   `json:"verified"`
+	FirstBad   int64  `json:"first_bad,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	OldEntries int64  `json:"old_entries,omitempty"`
+	// State is "intact", "broken" or "unknown": something can't be read, or
+	// only what all logs of the server share is wrong. Verified is true only for
+	// intact.
+	State string `json:"state"`
+	// LogID names the log: the fingerprint of its first signing key, "" before
+	// the first signature. A machine that remembers it sees when the server
+	// begins another log.
+	LogID     string    `json:"log_id,omitempty"`
+	SignedTo  int64     `json:"signed_to,omitempty"` // the newest signed entry
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	// Breaks are the breaks that an operator accepted. They stay here for good,
+	// also while Verified is true.
+	Breaks []AuditBreak `json:"breaks,omitempty"`
+}
+
+// AuditBreak is a break in the audit logs or their signatures that an operator
+// accepted at At. FirstBad is the first bad entry of this log then; without it,
+// this log was intact, and the break was another one's or the signing key's.
+type AuditBreak struct {
+	At       time.Time `json:"at"`
+	FirstBad int64     `json:"first_bad,omitempty"`
+}
+
+// AuditWentBack is a rollback or a restore of the server's database (Cause) at
+// At: the entries of the log it took away, or Carried, when the log was carried
+// over and lost nothing.
+type AuditWentBack struct {
+	At      time.Time    `json:"at"`
+	Cause   string       `json:"cause"`
+	Carried bool         `json:"carried,omitempty"`
+	Lost    []AuditRange `json:"lost"`
+	// Confirmed: root's copy of the record says the same; Differs: it says
+	// something else, and this is root's. Neither: the record is only the
+	// word of the server's own user.
+	Confirmed bool `json:"confirmed,omitempty"`
+	Differs   bool `json:"differs,omitempty"`
+}
+
+// AuditRange is entries From to To.
+type AuditRange struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+// AuditProof answers GET /v1/audit/proof: what each entry after After adds to
+// the log's hash. Whoever remembers the hash of an entry computes the hash of
+// the newest one from it, and so sees that the log only grew. After is the
+// number asked for, or the first one that a proof can begin after. Start is that
+// entry's hash, "" when the log doesn't have the entry.
+type AuditProof struct {
+	LogID string      `json:"log_id"`
+	Org   string      `json:"org"`
+	After int64       `json:"after"`
+	Start string      `json:"start"`
+	Links []AuditLink `json:"links"`
+	Seq   int64       `json:"seq"`  // the newest entry
+	Hash  string      `json:"hash"` // its hash
+	// HeadLine is the newest entry as the one line that a machine outside the
+	// server keeps (`sheerglass audit head`); "" before the log is signed.
+	HeadLine string `json:"head_line,omitempty"`
+	// SignsAt is, while LogID is "" (the log isn't signed yet), about when the
+	// server makes its first signing key: a quarter of an hour after a start
+	// that found none. Zero when it doesn't know.
+	SignsAt time.Time `json:"signs_at,omitzero"`
+	// WentBack is the server's record of its last rollback or restore, as far
+	// as it concerns this log: what it took away. An explanation for a person,
+	// never a proof.
+	WentBack *AuditWentBack `json:"went_back,omitempty"`
+}
+
+// AuditLink is one entry of a proof. Content is "" for an entry that can't be
+// opened.
+type AuditLink struct {
+	Seq     int64  `json:"seq"`
+	Content string `json:"content"`
+	Salt    string `json:"salt,omitempty"`  // with entries=1
+	Entry   string `json:"entry,omitempty"` // with entries=1: the exact text that was hashed
+	// Withheld, with entries=1, says that the entry's text and salt are not
+	// sent: it holds what the reader may not see (the digest of a spec of an
+	// app that is not in the organisation now). Content still links the chain.
+	Withheld bool `json:"withheld,omitempty"`
+}
+
+// PlatformAuditVerify answers GET /v1/platform/audit/verify: the state of every
+// log and of the signing keys. ProblemsID names exactly these problems, for
+// accepting them.
+type PlatformAuditVerify struct {
+	State     string    `json:"state"`
+	LogID     string    `json:"log_id,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+	// LastIntact is when the server's own check last found nothing; zero if it
+	// never did.
+	LastIntact time.Time              `json:"last_intact,omitzero"`
+	Problems   []PlatformAuditProblem `json:"problems"`
+	ProblemsID string                 `json:"problems_id,omitempty"`
+	// Locked is true when an organisation's key is missing from the database, so
+	// that accepting needs leave_out_locked.
+	Locked bool `json:"locked,omitempty"`
+	// Hint is a sentence or two to show beside the problems.
+	Hint string `json:"hint,omitempty"`
+	// FromUpdate is true when the problem is probably a fault of an update of
+	// SheerGlass, which accepting does not put right.
+	FromUpdate bool                 `json:"from_update,omitempty"`
+	Foreign    []string             `json:"foreign,omitempty"` // what is in the database that SheerGlass didn't make
+	Breaks     []PlatformAuditBreak `json:"breaks"`
+	// RemovedFile is, after accepting, the file of the server's state folder
+	// that has the text of what was removed from the database.
+	RemovedFile string `json:"removed_file,omitempty"`
+	// Witnesses are the nodes that keep the heads of the logs they may see, and
+	// how far, as they said when they last asked since the server started.
+	Witnesses []PlatformAuditWitness `json:"witnesses,omitempty"`
+}
+
+// PlatformAuditWitness is how far a node holds one log: Org is its slug, or
+// "_platform".
+type PlatformAuditWitness struct {
+	Node string    `json:"node"`
+	Org  string    `json:"org"`
+	Seq  int64     `json:"seq"`
+	At   time.Time `json:"at,omitzero"`
+	// Conflicts are the entries the node saw that the log doesn't have now as
+	// it saw them, as it said since the server started.
+	Conflicts []int64 `json:"conflicts,omitempty"`
+	// Stale: the node hasn't asked for an hour.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// AuditWitnessRequest is what a node knows of the audit logs it keeps: the
+// newest entry it saw of each, by number only, so that the answer can't be
+// shaped to its hash; and the heads that a later log didn't continue.
+type AuditWitnessRequest struct {
+	Known     []AuditWitnessKnown    `json:"known"`
+	Conflicts []AuditWitnessConflict `json:"conflicts"`
+}
+
+// AuditWitnessKnown is the newest entry of Org's log that the node saw.
+type AuditWitnessKnown struct {
+	Org string `json:"org"`
+	Seq int64  `json:"seq"`
+}
+
+// AuditWitnessConflict is a head of Org's log that the node saw, and that the
+// log the server showed later doesn't continue.
+type AuditWitnessConflict struct {
+	Org  string `json:"org"`
+	Seq  int64  `json:"seq"`
+	Hash string `json:"hash"`
+}
+
+// AuditWitnessResponse is, for each log the node may see, the links since what
+// it knows (one page) and the newest head.
+type AuditWitnessResponse struct {
+	LogID string       `json:"log_id"`
+	Logs  []AuditProof `json:"logs"`
+}
+
+// PlatformAuditProblem is entries From to To of an organisation's log that the
+// check can't vouch for. Org is its slug, the platform's log "_platform", and ""
+// for what concerns the keys or every log.
+type PlatformAuditProblem struct {
+	Org    string `json:"org,omitempty"`
+	From   int64  `json:"from,omitempty"`
+	To     int64  `json:"to,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// PlatformAuditBreak is a break that was accepted. By and Reason are empty when
+// the entry that says so can't be read.
+type PlatformAuditBreak struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Reason string    `json:"reason"`
+}
+
+// PlatformAuditAcceptRequest is POST /v1/platform/audit/accept's body: the log
+// id and the problems as they were shown, and why they are right.
+type PlatformAuditAcceptRequest struct {
+	LogID      string `json:"log_id"`
+	ProblemsID string `json:"problems_id"`
+	Reason     string `json:"reason"`
+	// LeaveOutLocked accepts although an organisation's key is missing from the
+	// database, because it is lost for good.
+	LeaveOutLocked bool `json:"leave_out_locked,omitempty"`
+	// WithoutText accepts although the text of what is removed from the database
+	// can't be kept whole.
+	WithoutText bool `json:"without_text,omitempty"`
 }
 
 // SettingView is one platform setting as the CLI and the UI show it: what
@@ -839,6 +1144,12 @@ type RunInfo struct {
 	StartedAt   *time.Time `json:"started_at,omitempty"`
 	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 	OutputLen   int64      `json:"output_len"`
+	// Query marks a run of `db query`: its output is the database's
+	// content. QueryFingerprint is the keyed fingerprint of its SQL (the
+	// audit's sql_fp), never the SQL; it, the command and the output's
+	// length are shown only to whoever holds secrets.read on the app.
+	Query            bool   `json:"query,omitempty"`
+	QueryFingerprint string `json:"query_fingerprint,omitempty"`
 }
 
 // RunsResponse answers GET /v1/apps/{app}/runs, newest first.

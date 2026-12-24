@@ -199,6 +199,10 @@ prints:
 - a join token (you can use it in step 7 instead of minting one, within
   24 hours).
 
+An `init` that fails removes what it made, so you can run it again. `init`
+makes nothing when the state directory already has a database, a master
+key or a signing key (`audit.key`).
+
 `init` also turns on automatic patches (`updates.auto_patch`): the server
 installs signed releases that only fix things by itself, and never a new
 minor version. To decide on each one yourself, run
@@ -210,23 +214,140 @@ The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 `sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
 `state.db` may be readable by others until you remove that.
 
-**The state database is secret-bearing.** The master key encrypts the
-secret vault, but the master key alone does not protect your secrets:
-`/var/lib/sheerglassd/state.db` also holds resolved secret values in
-plaintext, in the app fragments it stores and, for a node that has no key
-yet, in its assignment (the environment handed to each container). The
-assignment of a node that has a key holds those values sealed to the node's
-key, and so does every run and registry login sent to it; the fragments, and
-the pending env of a queued run, are not sealed yet. Until they are:
+**The state database is encrypted with the master key.** Secrets, env values,
+specs, settings, audit details, run commands and outputs, and text that came
+from outside are encrypted in `/var/lib/sheerglassd/state.db`. The database and
+the master key together give everything.
 
-- keep `state.db` (and its `-wal` and `-shm` files) mode 0600, owned by
-  `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
+**What encryption at rest protects, and what it doesn't.** It protects the
+secrets against:
+
+- a copy of the database without its master key (a stolen backup of
+  `state.db`, a copy of the file on its own);
+- a copy of the whole state folder, or of the disk, of a box whose master key
+  is bound to a TPM (`bind-key`, below): the key is then not in the folder.
+
+It doesn't protect them against:
+
+- the control plane itself: code that runs as the server's user (`sheerglass`)
+  holds the master key and can open every organisation's secrets;
+- on a box whose key is not bound to a TPM (the default), a copy of the whole
+  state folder or of the disk: `master.key` is in it, beside the database.
+
+A copy of the database alone still shows:
+
+- names, times, states and sizes: of organisations, accounts, apps, nodes and
+  secrets, with their email addresses, client addresses, host names, image
+  references and the names of env variables;
+- how long each encrypted value is: its column holds exactly 39 bytes more.
+
+So:
+
+- keep `master.key` apart from every copy of `state.db`, and keep both 0600,
+  owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
   `UMask=0077`, so files it creates stay that way;
-- treat every copy of it as secret. SheerGlass's own backup of it goes only
-  to restic repositories, which encrypt; never copy `state.db` anywhere
-  else (no plain `scp`, no unencrypted disk images), and keep off-box
-  restic repositories' passwords in the vault, not beside them;
-- anyone who can read `state.db` or the master key can read the secrets.
+- still treat a copy of `state.db` as private, and one from before v0.20.0 as
+  plain text. The upgrade to v0.20.0 encrypts those in its own older backups
+  ("Upgrading"); one that you copied elsewhere stays as it is. SheerGlass's own
+  backup of the database goes only to restic repositories, which encrypt; keep off-box restic repositories' passwords in
+  the vault, not beside them;
+- anyone who is root on the box can read both files, and so every secret;
+- encryption keeps the state from being read, not from being written. Whoever
+  can write the state folder (`state.db` and the files beside it), or can put
+  a snapshot of their own into the state's backup repository that is later
+  restored, can take control of SheerGlass and, through it, read every secret.
+  That has been so since v0.8.0. Guard the right to write both as closely as
+  the master key: the state folder is the server's user's and root's alone,
+  and the state repository's password and the recovery key give that right
+  too.
+
+**What is left to do, in one place.** The platform's Encryption page (and
+`sheerglass platform encryption`, for operators) says whether old plain text is
+still in the database, whether a key rotation is unfinished, where the master
+key is and whether this machine could bind it to a TPM, whether older upgrade
+backups wait for `check-recovery-key`, which nodes get secrets unsealed, where
+`sg-otel` still has the Docker socket, and whether the Cloudflare token reaches
+zones that SheerGlass doesn't manage. Each line that needs something names the
+command to run on the box; the page itself changes nothing. A choice, such as
+binding the key or giving `sg-otel` the socket back, is shown with its default.
+`sheerglass status` and the Overview warn operators while the scrub hasn't run
+(`scrub-pending`) or a rotation has been unfinished for a day
+(`rotation-unfinished`).
+
+**The first start of v0.20.0 takes longer.** It encrypts the old values, checks
+each, and then writes the database file anew, so that no old plain text is left
+in it. For most boxes that takes a few seconds, for a database of some hundred
+megabytes a minute or more. Apps keep running. A request that comes in meanwhile
+waits for 10 seconds at most and is then refused with `503` and the code
+`starting`, which says how far the start is; nodes and browsers ask again by
+themselves. The same is in `/var/lib/sheerglassd/start-progress.json`.
+
+Both need free space beside the database for a while: up to 5.5 times its size, and
+2.5 times what is in it for writing it anew alone. As much again must stay free
+for the apps on that disk, 1 GB at most. Old copies of the database (below) are
+removed first if they take that space. Without it:
+
+- the encryption doesn't begin, and the server doesn't start. Its log says how
+  much is needed and where. Free the space and start it again;
+- writing the file anew is put off until a start finds the space. The server runs
+  meanwhile, and its log says that old plain text is still in the file.
+
+If another program fills the disk meanwhile, the work stops before it is full,
+and the database is as it was.
+
+If writing the file anew fails in another way, or a start is killed during it, the
+server starts all the same. The next two starts try it again; after that a start
+tries again once an hour has passed since the last try, then two, four and so on
+up to a day (a last try dated in the future, as after the clock was set back,
+leaves no wait): it is never given up. The scrub needs the database to itself, so it
+runs only as the server starts, and never at the restart of an upgrade, a
+rollback or a patch update, nor at the first start of another version: their
+pause and their health check don't allow for it. The next start that is none of
+these tries. The `scrub-pending` warning stays until it has run, with when
+the next start tries. The operators are also told once a day
+(`encryption.scrub_pending`), with how long the control plane would pause for it,
+measured on this disk; apps don't pause. Rather than wait, do it by hand:
+
+```sh
+sudo systemctl stop sheerglassd.socket sheerglassd
+sudo -u sheerglass sheerglassd scrub
+sudo systemctl start sheerglassd.socket sheerglassd
+```
+
+With the master key bound to the TPM, only root opens it: run `sudo sheerglassd
+scrub` instead. It gives what it made in the state folder back to the server's
+user. `clear-setting` is the same.
+
+A state backup, a restore or a rollback that was killed can leave a whole copy of
+the database in that folder (`self-backup-...`, `state.db.restore`,
+`.state.db.restore-...`). Each start removes them, and so does the command, but
+only what SheerGlass certainly made. Anything else of such a name stays, and the
+log names it: a folder with a date or a small number in its name or with another
+file in it, a link, a `state.db.restore` that is a whole database, and a
+`.state.db.restore-<number>` that an older release's rollback left, when the
+number reads as a date. A rollback names its copy `.state.db.restore-sg-...`
+now, which is always removed. If it holds a
+copy that you don't need, remove it yourself. A copy under a name of your own
+stays too, and nothing tells you of it.
+
+This cleans the file, not the disk. Blocks that an older release gave back to
+the disk, and those of SQLite's temporary files, which are in the state folder
+while the start runs, keep their contents until something else is written there.
+On an SSD nothing can overwrite them for certain. Only full-disk encryption
+protects a disk that is stolen or thrown away.
+
+**Containers from before v0.20.0 keep an old hash.** SheerGlass labels each
+container with a hash of its configuration, its secret values included. The hash
+is made with a key now. A container that was there before the upgrade keeps the
+old one, made without a key, because changing a label means making the container
+again. Its first change after the upgrade can still get such a hash, the next
+one doesn't, so it can stay for years on an app that hardly changes. New apps
+get the new kind at once.
+
+Someone with the old hash can test a guess of a weak secret against it: whoever
+can use Docker on the node, or has the node's token or the agent's files. They
+can read the app's env, or the node's key, there anyway. Neither the API nor a
+copy of the state database alone shows it.
 
 ## 6. Configs
 
@@ -356,7 +477,77 @@ sudo -u sheerglass sheerglassd join-token --replace <node-name>
 sheerglass-agent join --token <join-token>               # add --reset-state if join asks
 ```
 
-The node keeps its id; its previous node token stops working.
+The node keeps its id; its previous node token stops working. Its new key
+is trusted by the organisation whose token it used, and by no other: on a node
+granted to other organisations too, an owner of each must approve the key
+before anything is sealed to it or sent to it (`sheerglass nodes approve-key
+<node> <key-id>`, or the Nodes page, which show the key id). The change is in
+the audit log of every organisation granted the node, and their owners are
+told (`node.key_changed`). A node that had a key never re-registers without
+one.
+
+**While a re-registered key awaits an approval, the whole node waits**, for
+every organisation with apps there, the token's own included: nothing is
+sealed to it, its assignment poll answers 409 with the command, it runs on as
+it last applied, deploys to it are refused with the reason, and runs queued
+for it fail. The way out is the approval of each organisation's owners: an
+organisation that holds out with apps on the node keeps it waiting, as nothing
+changes the node meanwhile (taking its apps off it would too), its grant can't
+be revoked while it uses the node, and no operator can approve for it. Ask its
+owners. An organisation that holds out with nothing on the node an operator
+can take off it (`sheerglass platform nodes revoke <node> <org>`), and the node
+goes on.
+
+**A grant waits for the organisation's approval too.** An operator's
+`sheerglass platform nodes grant <node> <org>` lets the organisation use the
+node only once an owner of it approves the node's key as it is (`none` for a
+node with no key), unless that organisation's own join token registered the
+node: `nodes approve-key`, as above, and its owners are told
+(`node.key_changed`, critical). Until then none of its apps is placed there (a
+deploy that only that node fits is refused with the command), nothing of its is
+sealed or sent to the node, and the node goes on for every other
+organisation. A grant revoked and made again waits again. A grant made before
+v0.20.0 is kept as it was, unheld: revoke and grant it again to have it wait.
+A move of an app
+grants its target organisation the app's node without waiting: an owner of
+that organisation makes the move. A move takes no approval of a key, though:
+while the target's approval of the node's key is awaited (its grant waits, or
+the node re-registered with a key that not every organisation granted it has
+approved), the move is refused with `nodes approve-key` and the key id, and
+changes nothing; approve, then move again. Another organisation's waiting
+grant stays its own: a move never makes the whole node wait.
+
+**What a node that awaits an organisation's approval still gets of it:** the
+stop of a run of that organisation (its id alone), nothing else: no
+assignment part, run, registry login, log read, volume copy, backup or import
+request, or audit log head of it. What the node sends is still taken: its
+reports, and the results of what it already runs.
+`--reset-state` sets the old assignment aside as
+`assignment.json.bak-<time>`; it holds secret values, so the agent overwrites
+and removes it once it has applied its new assignment without an error (from
+v0.20.0). To keep one, copy it elsewhere before the agent runs again. On an
+SSD or a copy-on-write file system (btrfs, ZFS) the old blocks may stay all
+the same, as with every file that is overwritten.
+
+The agent keeps what it made in `/var/lib/sheerglass/containers.json`: the
+ids of the containers it created and the names its assignments gave, with
+the id of each one's app. That, not a container's labels, which an image can
+carry, is how it knows its own. When the file is lost, the agent judges a
+container it does not know by its labels: one whose labels are all its
+image's, as one somebody made from that image would be, is not
+SheerGlass's, and stays as it is. A file that can't be parsed is set aside
+as `containers.json.bad-<time>` and reported in the agent's log; one that
+can't be read is reported and left in place, and nothing is written over it
+until the agent restarts.
+
+The agent's backup state (`backups.json`) names each repository by a keyed
+hash, with a random key in `/var/lib/sheerglass/names.key`, never by its URL
+or a plain hash of it, which would let anyone who reads the file test a
+guessed password. The first run of v0.20.0 renames what an older agent
+wrote, keeping every last run, prune, check and size, and overwrites the old
+file's blocks first (with the same caveat). If `names.key` is lost, a new one
+is made; one that can't be read is set aside as `names.key.bad-<time>`, with
+an error in the log. At worst a check or a size measurement runs early then.
 
 ## 8. Start the agent
 
@@ -448,6 +639,62 @@ recovery key alone opens it: write the target's `repo` down beside the
 recovery key, with whatever restic needs to reach it (for `s3:` the access
 keys, for `sftp:` the ssh key). See "Recovering a lost box".
 
+**Backup targets.** A target's `repo` is any restic repository. `sftp:`
+(the ssh key of the user the server or agent runs as) and `rest:` (a password
+in the URL is kept in the vault) need nothing more than the target's
+password. `s3:`, `b2:`, `azure:`, `gs:` and `swift:` also need the cloud's
+access keys, which SheerGlass doesn't keep: restic reads them from the
+environment it runs in.
+
+**Keys for a cloud repository.** Restic runs in the server's environment for
+the control plane's own backup (`backup.self_target`), and in each agent's
+for the backups of apps on its node, so the keys go to both units with a
+systemd drop-in. The variables are, for `s3:`, `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`; `b2:`, `B2_ACCOUNT_ID` and `B2_ACCOUNT_KEY`;
+`azure:`, `AZURE_ACCOUNT_NAME` and `AZURE_ACCOUNT_KEY` (or
+`AZURE_ACCOUNT_SAS`); `gs:`, `GOOGLE_PROJECT_ID` and
+`GOOGLE_APPLICATION_CREDENTIALS`; `swift:`, `OS_AUTH_URL` and the rest of
+restic's `OS_*` set. For `s3:` on the server:
+
+```sh
+sudo mkdir -p /etc/systemd/system/sheerglassd.service.d
+sudo install -m 600 /dev/null /etc/systemd/system/sheerglassd.service.d/backup-keys.conf
+sudoedit /etc/systemd/system/sheerglassd.service.d/backup-keys.conf
+#   [Service]
+#   Environment=AWS_ACCESS_KEY_ID=<access key id>
+#   Environment=AWS_SECRET_ACCESS_KEY=<secret access key>
+sudo systemctl daemon-reload && sudo systemctl restart sheerglassd
+```
+
+and the same in `/etc/systemd/system/sheerglass-agent.service.d/backup-keys.conf`
+on every node whose apps back up there, restarting `sheerglass-agent`. Restic
+also finds keys that an instance role or a credentials file in root's home
+gives it, so SheerGlass refuses nothing for want of them: where a unit's
+environment lacks the variables, the Backups page, `sheerglass backup status`
+and `sheerglass status` say so, naming the variables and the drop-in (never a
+value), until a backup to that target succeeds; and a run that fails there
+says it first, raising `backup.failed`. Restores and reads of a repository
+always run.
+
+A `repo` that is a local folder (a mounted second disk, say) works only
+once the unit that writes it may write there: the server's unit
+(`ProtectSystem=strict`) writes only `/var/lib/sheerglassd`, and the agent's
+only `/var/lib/sheerglass` and `/srv/sheerglass`. Until then a backup to it
+fails at once, naming the folder. For the state backup to
+`/mnt/offbox/restic`, owned by the server's user:
+
+```sh
+sudo mkdir -p /mnt/offbox/restic && sudo chown sheerglass:sheerglass /mnt/offbox/restic
+sudo mkdir -p /etc/systemd/system/sheerglassd.service.d
+printf '[Service]\nReadWritePaths=/mnt/offbox/restic\n' | sudo tee /etc/systemd/system/sheerglassd.service.d/20-backup-folder.conf
+sudo systemctl daemon-reload && sudo systemctl restart sheerglassd
+```
+
+For app backups to such a folder, give the agent the same line in
+`/etc/systemd/system/sheerglass-agent.service.d/20-backup-folder.conf`.
+A folder on the box's own disk is no off-box copy: mark it `offbox` only
+when the disk can be taken away from the box.
+
 To copy every app's volumes and databases off the box as well, set
 `backup.offbox_default` to an off-box target (the same one or another):
 each resource whose spec names no `backup.offbox` of its own is then backed
@@ -495,7 +742,81 @@ Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
 use, or 7 days after sign-in, whichever comes first. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
-account, in every organisation.
+account, in every organisation, denies the access you approved for an
+agent that has not taken it yet (and a sign-in under way at that moment gets
+no session), and ends every open invite you made. It leaves sign-in tokens and the access agents already hold:
+changing the password ends those.
+
+**The proof of who you are.** What leads to a secret's value from a web
+session needs a session that proved who you are within the last 15 minutes:
+the sign-in that started it, or a code from your authenticator entered there,
+which gives another 15. Switching organisation ends the proof (the session has
+proved nothing there yet), and a change of password ends the proof of the
+session it keeps. Past it, the form asks for a code, or the Env page takes
+one. Wrong codes count toward your account's limits as a sign-in's do. The
+proof covers, in the web UI:
+
+- showing a secret's value, and downloading an app's secrets as a `.env` file
+  (its Env page);
+- querying a database (its Resources page), and copying files out of a volume;
+- a run given secrets (Run a command, with a secret ticked), and reading the
+  output of a run whose env holds secrets or of a database query;
+- making a token, an integration token or an agent's access whose scopes
+  include `secrets` or `admin`, which could read the values on their own;
+- an invite, or a role given to a member, that reads secrets (owner or admin);
+- an operator's: a join token (a plain one, and above all one that replaces a
+  node), an operator invite, making an account an operator, granting a node
+  to an organisation, and approving a node's new key, which let a node or an
+  account receive the secrets;
+- an operator's recovery of an account: unlocking it, and resetting its
+  authenticator, which lets the next sign-in with the password alone set up
+  a new one;
+- moving an app into another organisation (its Move dialog): its secrets go
+  with it, and that organisation's members who read secrets then read them;
+- a webhook channel, and a new secret for one: its signing secret is shown
+  once;
+- a backup target that is new or has another repository, and another control
+  plane backup target (Settings): backups carry the apps' data, and the
+  control plane's the state and its recovery key.
+
+It doesn't cover:
+
+- a token's own use, and so the CLI and the API: a token is a credential of
+  its own, and is never asked;
+- what an app's own code does with its secrets: a deploy, a scheduled or
+  started job and a run given none still run with the service's env, so a
+  deployer's command or image can print or send it;
+- an app's logs, and the output of a run whose service holds no secret now:
+  `logs.read` is a deployer's, who holds no `secrets.read`, so the proof
+  could not keep from them what an app prints (keep secrets out of what an
+  app writes);
+- approving an agent's request, which asks for a code of its own, within
+  5 minutes, whatever the proof.
+
+A query's own session logs none of its SQL, and its statements end before the
+run's timeout, or when the run is stopped (postgres 14 and newer), unless its
+SQL sets those options otherwise, which a superuser's may; what other
+sessions and the server log can still name a statement (a deadlock's report, a
+crashed process), and a commit that went through before stays (see "Query a
+database" in docs/agents.md).
+
+Each value shown, download and query is in the audit log, by name (a query by
+a fingerprint of its SQL), never with a value.
+
+The **Account** page changes your password (**Change password**: the current
+one, a code from your authenticator and the new one, twice), as
+`sheerglass account password` does. The new one follows the invite's rules
+(at least 12 characters) and differs from the current one. A change ends your
+other sessions and sign-in tokens, in every organisation, and the access you
+granted agents (they ask you again), unless you tick **Keep the access I
+granted agents** (`--keep-grants`). Every open invite you made ends too, in
+every organisation. It keeps this session and the API tokens
+you created: review those on the Tokens page (`sheerglass tokens`) when the
+password was known to someone. Your verified address gets a mail
+saying the password was changed, and each of your organisations finds
+`account.password_changed` in its audit log. An operator of no organisation
+has no Account page and uses the command. No one, an operator included,
+changes another person's password.
 
 The same menu holds the **theme**: **System** (the default) follows the
 computer's light or dark setting, **Dark** and **Light** stay as chosen. The
@@ -563,6 +884,13 @@ the logs of at least one app, and a link to a log stream answers 403 as any
 missing permission does. Give a person who needs logs the deployer role. A
 viewer's token made before v0.19.0 is kept, and its log reads are refused.
 
+A **deployer** can make the app's code read the secrets the app already has:
+deploying runs the deployer's image with them, and its output reaches the logs
+a deployer reads. The `secrets.read` that `sheerglass run` needs for a service
+with secrets is no boundary against that. This is SheerGlass's current choice:
+deploying an app means being trusted with its secrets, so give the deployer
+role only to people who may have them.
+
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (what needs attention, and every
 node's disks, memory and state: see "Looking after the nodes" below),
@@ -572,7 +900,18 @@ and their state, and its counts: never env, secrets, logs or its own audit),
 **Accounts** and **Platform audit** (the `_platform` log, filtered by actor
 and action). An operator that belongs to no organisation (one made by an
 operator invite) lands on `/platform` after signing in and has only those
-pages. The account list has the row actions: unlock, reset the
+pages. The account list counts each account's wrong authenticator codes
+after its right password in the last 15 minutes (someone who sent them knows
+the password; ten from one address refuse that address's codes for 15
+minutes; a code from a place the account signed in from before, on the same
+listener, is checked at once; codes from new places are checked one at a
+time, at most one waiting from each network and four networks at once, so
+that a new place can be refused while strangers keep those taken, and once
+twenty wrong codes came from new places within a day, a network's next code
+waits a minute after its last and the account's are checked one a minute
+at most; see "Signing in while someone has the password") and has the row
+actions: unlock
+(clears the failed sign-ins and wrong codes), reset the
 authenticator, make or remove an operator; the page also makes an operator
 invite link (shown once). Each asks for a reason, then shows what it will do
 and waits for your confirmation; the reason is written with the change to the
@@ -908,8 +1247,48 @@ The client address comes from the ingress only: `CF-Connecting-IP` in tunnel
 mode, the `X-Forwarded-For` our own Caddy sets in direct mode, and only when
 the connection really comes from the ingress container. A header sent by a
 client is never believed. Sign-in, invite and every per-address limit count
-that address, IPv6 per /64. Session cookies on the public hostname are
-`Secure`, and HSTS is sent.
+that address, IPv6 per /64; what only slows an account's answers, and the
+sharing out of its codes from new places, counts an IPv6 address per /48.
+Session cookies on the public hostname are `Secure`, and HSTS is sent.
+
+A request's body must arrive within 60 seconds of its headers, on either
+listener, and a request is checked again once its body is in: a token
+revoked, or an access changed, meanwhile is refused. On the public hostname a
+request without a valid token or session (a sign-in) has 10 seconds and 64 KiB
+for its body, and such bodies coming at once are bounded: 8 from one address
+(IPv6 per /64), 16 from one network (an IPv4 /24, an IPv6 /48), 512 in all,
+and past that one more from each network that has none coming, up to 1024.
+Past a bound the request is answered 503 at once. A signed-in caller's
+requests are not counted.
+
+**Signing in while someone has the password.** Wrong authenticator codes
+after the right password (`account.codes_guessed`, mailed to the account and
+to the operators) mean that someone knows the password: change it
+(`sheerglass account password`, or the Account page) as soon as you are in.
+Meanwhile:
+
+- From a place the account signed in from before (the same address, IPv6
+  per /64, on the same listener, within 180 days), the right password and
+  code get in at once: the strangers' codes don't slow them. A known place
+  shared with others (a VPN exit, carrier-grade NAT, an office's address)
+  is known to everyone behind it, and can be refused when someone there
+  sends wrong passwords or codes; sign in from another known place then.
+- From a new place, a code can be refused (`sign-in refused`) while the
+  strangers keep the account's places for new codes taken, and once they
+  are slowed it waits a minute for each code queued ahead of it, which can
+  be longer than a tunnel's 100-second timeout. Each listener has its own: the private
+  listener's is not taken by what comes through the public hostname.
+- An operator clears the account's counts with
+  `sheerglass platform accounts unlock <account> --reason <why>` (or the
+  Accounts page's unlock); this lifts the slowing until the strangers have
+  sent 20 wrong codes again, and doesn't empty the queue, so change the
+  password too.
+- On a box reachable only through the tunnel, where no operator can sign
+  in from a known place, reach the private listener over SSH from your
+  own machine (`ssh -L 7700:<listen address> <box>`, read the pin on the
+  box with `sudo -u sheerglass sheerglassd tls fingerprint`, then
+  `sheerglass login --server https://127.0.0.1:7700 --pin <pin>`), sign in
+  there, and change the password.
 
 The public listener is not retried after a failed start: if it cannot open
 (a missing socket, an address not yet on the edge network), the log says so,
@@ -950,7 +1329,7 @@ Connecting an agent, from your side:
    session ending does not end it. It ends at once if you revoke it
    (Tokens page, "Agent access", or `sheerglass grants revoke <id>`), or if
    you are removed, your roles are lowered, you replace your authenticator
-   or end your tokens.
+   or end your tokens, or change your password (unless you keep it then).
 5. Each risky request the agent makes (revealing a secret, deleting,
    changing domains or members, and so on) waits on the Approvals page for
    your approval, again with a fresh authenticator code.
@@ -1065,7 +1444,120 @@ node applies, it reports nothing: a container of another app on it that goes
 down is told of once the apply is done. The 2 minutes of a container that was
 down before pause meanwhile and then go on, so frequent deploys delay its
 alert but do not prevent it. SheerGlass counts a node as applying for 2 hours
-at most without a break, whatever its agent says.
+at most without a break, whatever its agent says. A node that polls but has
+spent 90 minutes applying, its breaks of less than 15 minutes between
+applies not counting as an end, raises `node.apply_stuck` (a warning) to
+every organisation granted it, once until it is done, and the Platform page
+says so; `node.recovered` closes it.
+
+**One app a node can't apply.** A node applies its assignment app by app as
+far as it can: an app it can't apply is held back, and every other app, of
+any organisation, is applied. An app is held back when a network of it pins
+a range the node refuses (see "A pinned range the node uses"), or when the
+image of one of its services can't be had: the registry refuses it, it does
+not exist, the pull is given up, or the registry's address lies in the
+range of a network on the node (see "A pinned range the node uses"). It is
+held back too when one of its containers can't be created or started (a
+command that isn't in the image, a port taken), when a dependency does not
+get ready within 2 minutes, or when a roll's new container never gets
+healthy. Each app is applied in its own turn, beside the others (an app and
+those it depends on, or that depend on it, in one): one app's wait for a
+dependency never comes before another app's containers, and the apply ends,
+and is reported, once every turn has, 2 minutes after its start at most for
+a dependency's wait. What an app held in its turn keeps: a roll's old
+container, which serves on; for a stop-first update, the old container,
+which is stopped and set aside, not removed, until its replacement runs
+and is ready by its check (Docker's, or the agent's HTTP probe), waited for
+in the app's turn as long as a roll waits; it is started again under its
+name when the replacement can't be created or started or doesn't get ready
+in that time (the app is down for that moment, as for any stop-first
+update), and the deploy fails with why. The node records such an update
+before it stops anything: an agent that dies in the middle settles it at
+its next apply, the first after a restart included. Until then the app
+waits as it is and its deploy stays `deploying`; the node then removes the
+old container once the replacement is ready, or, when it isn't in time,
+removes the replacement and starts the old one again, and the deploy
+fails. The two never run at once, and an app removed meanwhile has both
+removed, the old one never started again; a
+new service's container that can't start is removed. Its routes stay as
+they were before the apply. The node does not try that container again for
+the same deploy until 15 minutes have passed, when it tries by itself; a
+stop-first update that failed is tried again only by a new deploy (or an
+agent restart), as each try stops what runs for a moment; a wait for a
+dependency that failed is tried again at the node's first apply after the
+dependency is ready (it applies a held app again a minute later, then
+after twice as long each time). Meanwhile any apply holds the app at once
+with the same reason, touching nothing.
+
+An app held in its turn may be partly changed. Its turn goes service by
+service, in dependency order, and stops at the one that fails: the
+services before it already run their new containers, the one that failed
+and those after it are as they were (or, new, absent), and a network of the
+app that had to be made again (a pin changed) was made again before the
+turns, its containers with it. Nothing is undone. What the operator sees:
+the deploy fails, with the reason of the service that failed; that service
+says the reason in `ps` and on the app's page, and each other one of the
+app, updated or not, says `Not changed: another service or resource of its
+app could not be applied, so the node left the app as it was.` until a
+deploy of the app goes through; `ps` shows which run the new image or
+digest. Fix the cause and deploy again: the services already updated are
+kept as they are.
+
+An apply never waits for a registry. An image the node lacks is pulled
+beside the apply, and so is a check, with an organisation's own registry
+login, that it may use an image the node already has (each organisation is
+checked for itself, whatever another's check came to). Meanwhile the app
+waits: it is held back as it was, its deploy stays `deploying` with
+`Not applied yet. The node is pulling ...`, and its containers raise no
+alert for up to 2 hours from the deploy's start (a pull's hour, and as long
+again for its turn); the node applies everything else at once. What the
+registry or Docker said of a failed pull is put in SheerGlass's own words
+on the node at once, and the node keeps nothing more of it. While an image
+of a repository is being pulled, or pulled and not yet applied, image
+cleanup removes no image of that repository. When the pull ends, the
+node applies again: the app is applied, or its deploy fails with the reason.
+A pull is given up once it has made no progress for 5 minutes (a registry
+that starts sending and then sends next to nothing), or after an hour from
+when it started; a registry's check is given up after 5 minutes without an
+answer. The node makes three at once. One organisation's take at most its
+share of them while another's wait, and one app's at most two, and one
+while another app's wait; a pull asked for by several organisations counts
+for whichever of them may start it, so it never waits behind the first
+asker's queue. Once one of an app's images is given
+up (another organisation's use of the same image is then checked on its
+own), the node pulls none of that app's for 15 minutes, then 30 after the
+next, doubling up to 4 hours, also after the agent restarts (it keeps this
+in its record) and also for a deploy of the app with another image; when
+it ends, the node tries again by itself at once. A pull refused for another
+reason (the image does not exist, the login is refused) is tried again 15
+minutes later, at once too. The operators get `node.pull_given_up`, naming
+the node, the app and its organisation, once a day while it goes on. The
+node also applies a held app again by itself, a minute after the apply
+that held it; when that retry holds it again for the same reasons, the next
+comes twice as long after, up to every 6 hours, and a change of reasons
+starts again from a minute (other applies meanwhile change nothing). So a
+pin refused because what the node reaches could not be told then is applied
+once it can be; a new assignment starts again from a minute. A held
+container's reason is logged and audited once, when it changes, not at
+each retry. A
+held app is left as it was, whole:
+none of its containers is created, changed, started or removed, a network
+one of them is on is not made again (what else joins it is held with it),
+and its health checks stay as they were, so what ran before the deploy runs
+on. Caddy keeps routing its domains where they went before, though the
+deploy changed a port or a service, with their redirect to https and the
+logging of their paths as they were. A held app's network is never Caddy's
+to wait for: Caddy keeps the network the app has, or joins none until the
+app's is made. When the platform itself is held
+(Caddy's new image can't be had), the running Caddy is kept and still takes
+the other apps' route changes; a new app's domain is served once Caddy is
+applied. Its deploy fails with the reason, and until a deploy of it goes
+through its containers say "Not applied yet." with it. An apply's length
+depends on no registry; if a node still applies for long
+(`node.apply_stuck`: the engine, a health check, a volume), `journalctl -u
+sheerglass-agent` on it says what it does; `sudo systemctl restart
+sheerglass-agent` ends the apply, and the agent applies its assignment again
+without touching a container that is as it should be.
 
 After a failed deployment, `service.down` waits 15 minutes for the containers
 it left down, since `deploy.failed` said it, and follows if they still are.
@@ -1123,19 +1615,28 @@ kept it.
    the same `sheerglassd.yaml` (in particular `state_dir` and `org_default`).
    Do not run `sheerglassd init`.
 2. **Restore the state**, as root, with restic's credentials for the
-   repository in the environment:
+   repository in the environment ("Keys for a cloud repository" names them;
+   `sudo -E` keeps them). For an `s3:` repository:
 
    ```sh
+   read -r AWS_ACCESS_KEY_ID && read -rs AWS_SECRET_ACCESS_KEY   # typed, the second not shown
+   export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
    sudo -E sheerglassd restore --repo 's3:https://s3.example.com/bucket'
    # Recovery key: (typed, not shown; or piped on stdin)
    ```
+
+   Without them, the restore fails and says which variables are missing.
 
    It writes `state.db` from the newest state snapshot (`--snapshot <id>`
    for another) and the master key from the recovery key, checks that the
    key decrypts the restored vault, and prints the next steps. It refuses
    to run over an existing `state.db` or master key, never creates a
-   repository, and removes what it wrote if anything fails. With a wrong
-   recovery key it fails without writing anything.
+   repository, and removes what it wrote if anything fails, as it does with a
+   wrong recovery key. If it is killed, it leaves files that the next run
+   refuses: early, an empty `state.db` and `state.db.restore`, which can hold
+   the whole database; later, a whole `state.db`, perhaps with `state.db-wal`
+   and `state.db-shm`, and the master key. Make sure that no restore is still
+   running, remove those that are there, then run it again.
 3. **Bring the server up.** `chown -R sheerglass:sheerglass` and
    `chmod -R go=` the state directory, mint the box token with
    `sudo sheerglassd box-token`, and start `sheerglassd`. The TLS key is
@@ -1143,6 +1644,15 @@ kept it.
    (`sudo -u sheerglass sheerglassd tls fingerprint`): `sheerglass login
    --pin <pin>` on the laptop, `sheerglass-agent pins add <pin>` on nodes
    that survived.
+
+   Then have the audit log signed again: `sudo -u sheerglass sheerglassd
+   audit-accept --reason "restored the backup of <date>"`. Until then new entries
+   have no signature, and `sheerglass audit --verify` reports it: the signing key
+   is in no backup, and what was logged after this one is gone ("The audit log's
+   signatures"). Every surviving node that kept a head of a log raises
+   `audit.broken` too, once for each node and log: it saw entries that the
+   restored database doesn't have. The alert names a backup that was put back
+   first; that is the cause here.
 4. **Re-register the lost nodes** with
    `sudo -u sheerglass sheerglassd join-token --replace <node-name>` and
    `sheerglass-agent join --token <join-token>` (step 7), then redeploy the
@@ -1294,7 +1804,7 @@ sheerglass upgrade --to v1.2.3 --yes
 
 or the UI's Updates page, or `updates.auto_patch` for patch releases. When
 the latest release is of a newer minor and the running one has a newer patch
-(a security fix goes to both for 30 days), the box offers that patch too:
+(from v1.0 on, a serious security fix goes to both for 30 days), the box offers that patch too:
 the command and the page name it, and `--to` installs it. The
 laptop sends nothing but the version: the box downloads the release,
 verifies its signatures and installs it (see "How a box upgrades itself"
@@ -1326,25 +1836,58 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    one must pass (its API, the audit chain and, for the agent, a report in the
    last 10 minutes), so a problem that predates the upgrade is never blamed on
    it. Only one upgrade runs at a time.
-3. Copies the current release aside to `/root/sheerglass-backups/<UTC time>/`:
-   the units, both binaries and the master key. It keeps the last 5 such
-   directories, counting agent-only upgrades (an agent upgrading itself,
-   `--agent-only`) apart from the others, so agent upgrades never push out
-   a backup the server could roll back to. `upgrade.log` there keeps the upgrade's output, and
-   `manifest.json` what was done.
-4. Records `upgrade.started` in the audit log, through the running release.
-5. Installs the new release into its own directory,
+3. If it replaces the server, makes sure that this can work, while the running
+   release goes on: the master key opens the database, and there is enough free
+   space. If the release changes the database's schema, it first does so to a
+   copy. The copy is in memory (`/run/sheerglass-upgrade`) if there is enough of
+   it, otherwise in `/root/sheerglass-backups/.sheerglass-work`, which the
+   upgrade then says in its log, and is overwritten with zeros and removed
+   again. That copy is plain text: on an SSD or a copy-on-write file system its
+   blocks on the disk may stay all the same. If the upgrade is killed, it stays until the
+   next `sheerglassd` command that runs as root (any of them removes it), or the
+   one in memory until a reboot. Without either, remove it yourself:
+   `umount /run/sheerglass-upgrade; rm -rf /run/sheerglass-upgrade /root/sheerglass-backups/.sheerglass-work`. From that it says for about how long the control plane (its API, web UI and
+   CLI) will pause, its restart included, and refuses when that estimate is
+   more than 2 minutes: `--max-pause 5m` (with `--ssh`) allows more. It checks
+   the estimate, not the pause itself, which can be a little longer (a cold
+   disk cache, the checks of the new server's first start). In the trial with real binaries
+   a 13 MB database paused the control plane for about 7 s, and one of 309 MB
+   for about 30 s. Apps keep running and serving during the pause. Whatever it refuses here, nothing was
+   stopped or changed, and the message says what to do.
+4. Installs the new release into its own directory,
    `/usr/local/lib/sheerglass/releases/<version>/`. A release directory is
    never written to again: `/usr/local/bin/sheerglassd` and
    `/usr/local/bin/sheerglass-agent` are links to the release that runs, and
    the upgrade only switches the links.
-6. Upgrades the server. It writes the units, takes a consistent snapshot of
-   the database into the backup directory, switches the link and restarts
+5. Records `upgrade.started` in the audit log, through the running release,
+   and copies that release aside to `/root/sheerglass-backups/<UTC time>/`
+   (`<UTC time>-0002` and on for another one of the same second, as after a
+   stopped run; after a rollback to v0.19.x or older, that release's prune and
+   rollback don't see the numbered folders: they stay until the next upgrade to
+   v0.20.0 or later prunes them, and the older release's rollback picks the
+   newest plain name, which is right for it): the units, both binaries and a consistent copy of the database, encrypted
+   with the master key (`state.db.enc`). The key itself isn't in it. The copy
+   is opened again and compared before anything changes. It keeps the last 5 such
+   directories, counting agent-only upgrades (an agent upgrading itself,
+   `--agent-only`) apart from the others, so agent upgrades never push out
+   a backup the server could roll back to. `upgrade.log` there keeps the upgrade's output, and
+   `manifest.v2.json` (`manifest.json` for an agent-only upgrade) what was done.
+6. Upgrades the server. It writes the units, switches the link and restarts
    sheerglassd. The socket holds the address meanwhile, so requests wait
-   instead of failing. It then waits up to 60 seconds
+   instead of failing. Right before the switch it asks SQLite whether the
+   server has written to its database since the copy of step 5, and if so
+   copies it again, up to three times while it still runs. So a rollback loses
+   only what the server wrote between that last look and its restart, and
+   `upgrade.log` says how long that was. Usually it is well under a second; on
+   a busy server with a large database it can be as long as one copy with its
+   encryption. Where the socket is new or
+   changes, the server is stopped first and copied then, so nothing is lost.
+   Older backups and releases are pruned only after the switch. It then waits up to 60 seconds
    (`--health-timeout` on the box) for the API to answer with the new
    version and the audit chain to verify, and checks that the server is
-   still running 3 seconds later.
+   still running 3 seconds later. While the new server brings its database up to
+   date, the 60 seconds begin again each time that it gets further, for 30
+   minutes at most.
 7. Upgrades the agent: it switches its link, restarts the agent, waits up to
    60 seconds for the node to report again, and checks that the agent is
    still running 3 seconds later.
@@ -1353,6 +1896,30 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    to the agent (`upgraded`, `unchanged`, `rolled_back`, `rollback_failed`,
    `not_attempted`), both versions and the backup directory. A release from
    before these records cannot write them; `upgrade.log` still has them.
+9. Once the server runs the new release, looks at the older backups of upgrades
+   to releases before v0.20.0. They hold the database as plain text, with a copy
+   of the master key beside it. Removing that copy leaves the recovery key as
+   the only way back when `master.key` is lost, so it happens only after you
+   have shown that you have the recovery key:
+
+   ```sh
+   sudo sheerglassd check-recovery-key     # type or paste the recovery key; it isn't shown
+   ```
+
+   It compares the key with `/var/lib/sheerglassd/master.key` and changes
+   nothing if they differ. If they match, it encrypts those backups in place
+   (`state.db` becomes `state.db.enc`) and removes the copies of the key, and
+   every later upgrade does the same for this key; the plain files are
+   overwritten with zeros before they are removed. Until then the upgrade leaves
+   them as they are, kept as a way back, and its last line says so, with how
+   many there are: **until you run it, a copy of that folder opens everything.**
+   `sheerglass status`, the Overview and the Updates page say so too, and the
+   operators get one notification (`upgrade.plain_backups`). **From then on only
+   `/var/lib/sheerglassd/master.key` and your recovery key open the database and
+   its backups.** `sheerglass rollback` goes back to them as before. One with
+   another master key in it, or that SheerGlass may not have made, stays as it
+   is; `upgrade.log` and `warnings` in the manifest name it. On an SSD the old
+   blocks keep their contents until they are used again.
 
 Apps keep running throughout: they run in Docker, not inside sheerglassd or
 the agent. **What an upgrade restarts:** sheerglassd and the agent, and no
@@ -1374,7 +1941,7 @@ stays intact.** A failed upgrade never changes the previous release's
 binaries: rolling back switches the links back.
 
 - If the server fails its check, the upgrade stops it, restores the units,
-  the link **and the database snapshot**, starts the previous release, and
+  the link **and the database as it was copied in step 5**, starts the previous release, and
   reports the failure and the backup directory. Restoring the database
   together with the binary matters: the previous binary must never run on a
   database the new one migrated (see Rolling back below). Anything the new
@@ -1390,14 +1957,14 @@ staged release.
 `/etc/sheerglass/release.yaml` with the release's defaults when the box has
 none (as `sheerglassd release-config` does; an existing file is never
 touched, and a failure to write it is a warning, not a failed upgrade). A
-server upgrade installs the five update units (see step 4) with the
+server upgrade installs the five update units (see step 6) with the
 server's own units, and copies them aside the same way. Once the new server
 is healthy, it enables and starts `sheerglass-update.path`,
 `sheerglass-update-check.timer` and `sheerglass-update-check.path`, each
 only if this upgrade installed it (the last one under a condition, below); units that
 were already there are only rewritten when they changed (and restarted if
 running), never enabled again, so a disabled one stays off. If enabling
-them fails, the upgrade still succeeds: `upgrade.log` and `manifest.json`
+them fails, the upgrade still succeeds: `upgrade.log` and the manifest
 (`warnings`) say so, and `systemctl enable --now sheerglass-update.path
 sheerglass-update-check.timer sheerglass-update-check.path` finishes the job. A rollback disables and
 removes the update units the upgrade installed, and puts back those that
@@ -1754,6 +2321,16 @@ snapshot: **anything done since is lost**. It is recorded as
 `upgrade.rolled_back`. On the box, the same is `sudo sheerglassd rollback
 [--yes]`.
 
+Apps keep running. But containers that changed since the upgrade are made again
+at the next deploy on their node, because the database that comes back doesn't
+know them. A database container is then restarted too, if it is one of them.
+
+The audit log goes back too. If the newer release ran for more than 15 minutes,
+its signing key has moved on and no longer fits the older database: `sheerglass
+audit --verify` says so until you run `audit-accept` ("The audit log's
+signatures"). Releases before v0.20.0 have no signatures. When you upgrade again
+after rolling back to one, do the same.
+
 Rollbacks go one upgrade at a time, newest first: an upgrade is rolled back
 only while the box still runs the release it installed, so run it again to
 go back further. `--server-only` and `--agent-only` limit it to one part (for
@@ -1765,6 +2342,17 @@ a server part to roll back does it take the newest agent upgrade. A newer
 agent upgrade that changed the same agent must then be rolled back first
 (`--agent-only`). An upgrade cut short (a reboot mid-upgrade) can be rolled
 back the same way.
+
+The database is opened with the box's master key before anything stops. If that
+fails, the server runs on and the message says how to go on ("Rolling back by
+hand"). A rollback that is stopped while it replaces the database (a reboot,
+say) leaves `.state.db-wal.aside` in the state folder; until it is gone the
+server refuses to start and says to run `sudo sheerglassd rollback`, which
+finishes the job. After a rollback to a release before v0.20.0, env values, old error
+texts and the like are in the database as plain text again, as that release
+keeps them. That release doesn't know the encrypted backups: its own `rollback`
+can't use them, and its upgrade to a v0.18.x patch prunes them among the oldest,
+and the v0.20.0 release folder with them (docs/follow-ups.md).
 
 A rollback uses `/etc/sheerglass/box.token` once it exists. A rollback that
 restores a database without that token gets 401 on its health check and
@@ -1780,16 +2368,680 @@ audit record; what to do depends on where it went back to:
   `/etc/sheerglass/owner.token` (0600, owned by root) for the older
   release's upgrade path. Never run a newer `sheerglassd` (`serve`,
   `box-token`, `claim-owner`) against the restored database: `serve` would
-  migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
-  database whose schema is not their own ("this database is schema N; run
-  the matching sheerglassd") and leave it untouched.
+  migrate it forward again. `box-token`, `claim-owner`, `join-token` and
+  `revoke-legacy-tokens` refuse a database whose schema is not their own
+  and leave it untouched.
+
+**Only the server brings a database up to date.** `serve` migrates the state
+database when it starts (`init` makes a new one, and `restore` migrates the
+one it restores). `join-token`, `claim-owner`, `box-token` and
+`revoke-legacy-tokens` work on an up-to-date database only. After you put a
+newer `sheerglassd` in place, they stop with "start sheerglassd first" until
+the server has started once, and change nothing.
+
+**If you swap the binaries by hand** and the new server fails to migrate, the
+database can be left with a schema that the old server doesn't know: from
+v0.15.3, for example, schema 22. Before you swap, stop the
+server and copy `state.db`, with `state.db-wal` if there is one. To go back, put
+the copy in place of both files before you start the old server.
+`sheerglass upgrade` does this by itself.
+
+**The master key is missing.** Every `sheerglassd` command that opens the
+state database needs `/var/lib/sheerglassd/master.key`. If the file is
+missing, can't be read or isn't 32 bytes long, the command stops, names the
+file and changes nothing. It never makes a new key, because a new key opens
+nothing in the database you have. If the file is there, check its owner
+(`sheerglass`) and its mode (0600). Otherwise put back this box's own key, as
+root. Write it to a new file first: a bad copy must not replace a key that
+may still be good.
+
+1. Get the key, in one of two ways:
+
+   - **From an upgrade backup, if one has it.** Only upgrades to a release before
+     v0.20.0 put it there, and the upgrade to v0.20.0 removes it again. So this is
+     for a box that didn't get that far, or a backup that was left as it was:
+
+     ```sh
+     ls -d /root/sheerglass-backups/*/master.key | tail -n 1     # the newest
+     install -m 0600 -o sheerglass -g sheerglass <that file> /var/lib/sheerglassd/master.key.new
+     ```
+
+   - **From the recovery key,** which is the same key written as text. Type or
+     paste it twice (it isn't shown). Run the two blocks one after the other: a
+     terminal may hand lines pasted after the first block to its question.
+
+     ```sh
+     cd /var/lib/sheerglassd && {
+       for f in master.key.new master.key.again; do
+         read -rs -p 'Recovery key: ' recovery; echo
+         (umask 077; printf '%s====' "$(printf %s "$recovery" | tr -d ' -' | tr a-z A-Z)" | base32 -d > $f)
+         unset recovery
+       done
+     }
+     ```
+
+     A wrong letter nearly always still gives 32 bytes, so the length doesn't
+     prove that the key is right. `different` means that you made a mistake in
+     one of the two: run the first block again.
+
+     ```sh
+     cmp master.key.new master.key.again && stat -c %s master.key.new || echo different     # want: 32
+     rm master.key.again
+     chown sheerglass:sheerglass master.key.new
+     ```
+
+2. If an upgrade backup has a key, compare: `cmp <that file>
+   /var/lib/sheerglassd/master.key.new` prints nothing when they are the same.
+   If they differ, only one of them can be this database's key: keep both files
+   until step 4 has told you which.
+3. Put it in place. The old file, if there is one, is kept as
+   `master.key.old`. When you come back here with another key, that file stays
+   as it is, because it may be the only copy of the right key:
+
+   ```sh
+   cd /var/lib/sheerglassd
+   [ ! -e master.key ] || [ -e master.key.old ] || mv master.key master.key.old
+   mv master.key.new master.key
+   systemctl restart sheerglassd
+   ```
+
+4. Check that the server started: `systemctl status sheerglassd`. With a key
+   that isn't this database's it refuses to start, says `the master key is not
+   this database's`, and changes nothing. If that happens, stop `sheerglassd`
+   and its socket, and begin again at step 1.
+5. Once the server runs, remove the old file: `rm
+   /var/lib/sheerglassd/master.key.old`.
+
+A database from before this version in which no secret was ever set has no
+key to check against: the upgrade then takes whatever master key is there.
+Make sure that it is the one your recovery key gives.
+
+**A damaged record.** When the stored state or the latest spec of an app can't
+be opened, only that app is affected, and the server's log names it. Its
+containers keep running as they are, and other apps deploy as before. Its
+scheduled jobs don't start while the spec can't be read. Deploy the app again
+from its `sheerglass.yaml`: that replaces the record. Compare the file with
+what runs first, because SheerGlass can't tell what a deploy over a damaged
+spec takes away. An agent's deploy is held for that reason.
+`sheerglass redeploy` needs the stored spec, so it is refused.
+
+Other damaged values are named when something needs them, and setting them
+again repairs them:
+
+- **A domain or an env value set in the dashboard:** the app can't be deployed
+  until you set the value again or reset it (`sheerglass domain`,
+  `sheerglass env`). Its containers and its host name stay as they are.
+- **A backup password:** the deploys of its organisation are refused. Set the
+  same password again. `RESTIC_LOCAL_PASSWORD` was generated. If nobody kept a
+  copy, it is in the backups of the state database. Backups made with the old
+  password still need the old one.
+- **A setting of an organisation:** after the next start of the server, that
+  organisation can't deploy and its backup jobs stay as they are, until the
+  setting is saved again. If several are damaged, save each.
+- **A setting of the default organisation:** the server still runs until it is
+  restarted, and saving the setting again repairs it. After that it doesn't
+  start, and names the setting. Since v0.20.0, put that one setting back to its
+  default, with the server stopped, as its user:
+
+  ```sh
+  sudo systemctl stop sheerglassd.socket sheerglassd
+  sudo -u sheerglass sheerglassd clear-setting <key>
+  sudo systemctl start sheerglassd.socket sheerglassd
+  ```
+
+  With the master key bound to the TPM, run it as root (`sudo sheerglassd
+  clear-setting <key>`). It asks first, and clears only a setting that can't be
+  opened; without a key it names those. What the setting held is lost, so set it again once the
+  server runs. The next start writes `settings.cleared` to the audit log, with
+  who ran the command. Or put back a backup of the state database ("Rolling
+  back by hand", "Recovering a lost box").
+- **A notification channel's URL or signing secret:** the channel is turned
+  off, its waiting messages are dropped, and its list entry says what to do.
+  Set the URL again, or make a new signing secret, and turn the channel on. The
+  organisation's other channels go on, and tell of it. A mail server's password
+  that can't be read is like a mail server that is down: mail is tried again for
+  a day.
+- **A run, an import or a request that waits for approval:** it can't be
+  carried out. Start it again. In a list, what can't be opened is shown as
+  `(can't be opened)`.
+
+A node's stored assignment that can't be opened is made again from its apps'
+records at its first use. No container is made again for it, except one whose
+change was still waiting. The server's log and the audit log
+(`node.assignment_repaired`) say so. It needs a report from the node since the
+upgrade to this version, and every other record of the node's apps intact.
+Otherwise nothing can be deployed to that node, its containers keep running,
+and the log names the reason.
+
+If the node's stored assignment can't stand in for an app's record, no other
+app on that node can be deployed until this one is, because its containers
+would be removed. The deploy fails with an internal error, and the server's log
+names the app and the reason.
+
+**An organisation's key is lost.** Each organisation's records are encrypted
+with a key of their own, which is stored in the state database, encrypted with
+the master key. If that entry is gone or altered, the organisation's records
+can't be opened and nothing encrypted can be written for it, its audit entries
+included. So it can't deploy or change anything. No new key is made, because
+that would keep the old one from being put back. The other organisations go on.
+
+- **If a backup of the state database still has the key,** restore that backup:
+  from an upgrade ("Rolling back by hand") or from off-box ("Recovering a lost
+  box"). What was done since that backup is lost, for every organisation.
+- **If none has it,** the records stay closed for good. The containers that run,
+  their volumes and the snapshots in the backup repositories aren't encrypted
+  with this key. Create another organisation, deploy the apps there from their
+  `sheerglass.yaml` files, set their secrets again, and copy the data from the
+  volumes, or from the repositories with `restic` and their passwords. The old
+  organisation can't be emptied or deleted, and its apps keep their host names
+  and subnets, so the new ones need others.
+
+**Rotating the data keys.** Each organisation's records and secrets, and the
+box's own, are encrypted with data keys kept in the state database.
+`sheerglassd rotate-keys` (as the server's user, `sudo -u sheerglass`, or as
+root) replaces every one of them but the hash key, and encrypts every value
+again with the new keys, 50 values to a transaction, while the server runs; a
+write waits for one such batch at most. Each old key is deleted once no value
+needs it. The hash key stays; `rotate-keys --master` replaces it too (below). A run that is
+stopped (a power cut, a full disk) loses nothing: run it again, or let the
+server finish it, at its start and once a minute. It is also the remedy for a
+key that has encrypted very many values: random nonces are safe for about 4
+billion values per key, which no box here comes near. A value that doesn't open
+keeps its old key, and the command names it. The upgrade backups and the
+off-box backups keep the old keys inside their copies of the database, so they
+open as before. Audited as `keys.rotated`, without any key.
+
+**Rotating the master key.** `sudo sheerglassd rotate-keys --master` makes a
+new master key, and with it a new recovery key, new data keys and a new hash
+key. Do it when the old key or the recovery key may have been seen by someone
+else: whoever has the old key and a copy of the database from before then opens
+nothing written after the rotation, nor tests a guess against a keyed hash made
+more than a minute after it. It asks you to confirm, then:
+
+1. writes the new key to `master.key.next` (the server's user's, mode 0600);
+2. shows the new recovery key, once, and asks you to type it back. Store it
+   outside this box first. Until you have typed it, nothing is under the new
+   key: a run you stop here is shown the same key again by the next one. To
+   give such a rotation up instead, remove `master.key.next`; that is safe
+   only now, before the key was typed back. Never remove it, or
+   `master.key.old.enc`, later;
+3. restarts the server, which then opens the database with either key, and
+   wraps the data keys with the new key, in one transaction with a new hash key
+   and new data keys under it (audited as `keys.master_rotated`, with the key's
+   id and no key). The old hash key is kept so that every hash made with it
+   still matches: no container is recreated, and the audit log checks out
+   across the rotation. The running server reads the hash keys again once a
+   minute, and at its restart: it makes no new hash with the old key more than
+   a minute after the new one was made. Then the command keeps the old key in
+   `master.key.old.enc`, encrypted with the new one, retires the old recovery
+   key (below), encrypts the audit log's
+   signing key (`audit.key`, and `audit.key.next` if it is there) with the new
+   key, puts the new key in place of `master.key` (or into the TPM's
+   credential, if the key is bound), and restarts the server with it alone.
+   The server opens the signing key with any of the keys meanwhile, so the log
+   keeps its log id and stays signed. A server that knows the new key seals
+   what it writes of the signing key with it, and notes at its start which key
+   that is (`master.key.sealing`, a key id, nothing secret);
+4. moves every upgrade backup in `/root/sheerglass-backups` to the new key: the
+   key its database opens with is kept in the folder
+   (`master.key.db.enc`, encrypted with the new key), and only then is the
+   backup's file rewrapped. A rollback, and `decrypt-backup`, make such a
+   database open with the box's key before it is used;
+5. encrypts the audit log's signing key with the new key once more (the server
+   may have moved it meanwhile), and removes `master.key.old.enc` once every
+   backup is done. While the running server started before the new key was
+   known, and so would seal the signing key with the old one, the old key is
+   kept instead, and the command says to restart the server and run it again;
+6. encrypts every value again with the new data keys, as `rotate-keys` does,
+   and deletes the old data keys (audited as `keys.rotated`). If it is stopped
+   here, the server finishes it, once a minute.
+
+The control plane restarts twice; apps keep running. Whatever stops it, the
+server starts with the keys that are there, every backup opens, and the next
+run of the command finishes the work and says so. Until then the server logs
+a warning, and an upgrade or a rollback is refused. A backup folder that can't
+be read, or is under a third key (copied from another box), keeps it
+unfinished: the command names it, and you move it out of
+`/root/sheerglass-backups`. It holds the upgrade's lock, so it waits
+for no upgrade or rollback, and they for it.
+
+A command's fingerprint in the audit log (`command_fp`) is made with the hash
+key, so the same command has another fingerprint after the rotation.
+
+What the old recovery key still opens:
+
+- **Off-box state backups taken before the rotation.** Their databases are
+  under the old key. The repository has a restic key that the old recovery
+  key gives; the next state backup adds the new one's and takes the old one
+  off (it waits, sealed with the new key, in the state folder until then, as
+  `retired-recovery-<id>.enc`). From then on the old recovery key alone no
+  longer opens the repository: to restore a snapshot from before the
+  rotation, give `sheerglassd restore` the target's own password
+  (`--repo-password-file`) and the old recovery key. Keep both for as long as
+  you may restore one of them. To keep the old recovery key's restic key
+  instead, so that it alone still opens the repository (and every snapshot in
+  it, also those taken after the rotation, whose databases it can't open), run
+  the rotation with `--keep-old-recovery`. A retired key's file is forgotten
+  only once restic says that the key opens nothing there; any other failure
+  keeps it for the next state backup. One that can't be opened is set aside as
+  `retired-recovery-<id>.enc.damaged`, said and audited
+  (`keys.retired_recovery_set_aside`), and stops no rotation; its restic key
+  then stays on the repository.
+
+  Taking the old recovery key off stops only someone who has that key and
+  nothing else. A restic repository has one master key of its own, which each
+  of its keys opens, and taking a key off doesn't change it: whoever opened
+  the repository with the old recovery key, or kept a copy of its key file
+  (anyone who can read the repository's files can), can still read the
+  repository and, where they can reach its files, write to it. So when the old
+  key or the recovery key may have been seen, also point `backup.self_target`
+  at a new, empty repository, which gets a master key of its own, and keep the
+  old one only to restore from, with `--repo-password-file` and the old
+  recovery key.
+- **Upgrade backups of before v0.20.0 that still hold a copy of the key**
+  (`master.key` beside `state.db`, waiting for `check-recovery-key`). They keep
+  their own copy; a rollback to one makes its database open with the box's key
+  and leaves the box's key in place.
+
+Nothing on this box opens with the old key alone after the rotation.
+
+**Binding the master key to the TPM.** By choice, and off by default:
+`sudo sheerglassd bind-key` moves the master key from `master.key` into a
+systemd credential that only this machine's TPM opens
+(`/etc/sheerglass/master.cred`, with the drop-in
+`/etc/systemd/system/sheerglassd.service.d/10-master-key.conf`). A stolen disk
+then holds no current copy of the key in a file. It is bound to the TPM alone, not to boot
+measurements (PCRs), so a firmware or Secure Boot update locks nobody out.
+What it doesn't do:
+
+- **The blocks of the old file may stay.** `master.key` is overwritten with
+  zeros before it is removed, but an SSD or a copy-on-write file system
+  (btrfs, ZFS) may keep the old blocks. A disk that held the key in a file
+  before may still give it away; on such a disk, think of binding as
+  protecting from now on, and rotate the master key after binding
+  (`rotate-keys --master` puts the new key straight into the credential).
+- **A rotation of a bound key keeps the new key in `master.key.next`** until it
+  reaches the credential, and for as long as an unfinished rotation waits.
+  Finish a rotation you start.
+- **Other copies.** bind-key refuses while an upgrade backup from before
+  v0.20.0 still holds a plain `master.key` (`check-recovery-key` removes
+  them). Copies you made yourself are yours to remove.
+- **The apps' secrets on the node.** Docker's own files still hold every
+  container's environment (see "Sealed secrets").
+- **Somebody who can write the disk.** Binding keeps a disk that is taken
+  from being read, not from being written: whoever can write the state folder
+  while the machine is away from you can take control of SheerGlass once it
+  runs again (see "The state database is encrypted with the master key").
+
+It needs:
+
+- **systemd 250 or newer.** An older one ignores `LoadCredentialEncrypted=` and
+  would start the server without its key; it is refused.
+- **A systemd that opens what it encrypted.** bind-key encrypts, opens the
+  result again and compares, before anything changes. systemd 252 to 254
+  (Debian 12) encrypt without PCRs but can't open the result: refused, with
+  the version named. Use 255 or newer (Debian 13, Ubuntu 24.04).
+- **A TPM, and the tpm2-tss libraries.** systemd reaches the TPM through
+  them, and a minimal or cloud image may lack one (Ubuntu 24.04's cloud image
+  lacks `libtss2-rc0t64`). Install them first: `sudo apt install
+  libtss2-rc0t64` on Ubuntu 24.04, `sudo apt install libtss2-rc0` on Debian (or
+  `tpm2-tools`, which brings them). `systemd-creds has-tpm2` shows
+  `+libraries` once they are there. Without them, or without a TPM, a plain
+  refusal that says which; nothing changes.
+- **Root, and the recovery key typed in.** Nothing changes without it.
+
+It then installs the credential, the drop-in and `master.key.bound` (which
+holds no secret, only the fact), restarts the server, and waits until the
+server says that its key came from the TPM and is ready. Only then is
+`master.key` overwritten and removed. If the server doesn't start so, the
+credential and the drop-in are taken away again and the server runs with the
+file as before. Whatever stops it, `master.key` is still there until that
+start, and the next run finishes.
+
+**If this machine or its TPM is lost, the recovery key is the only way back.**
+A TPM that is reset or replaced, or this disk in another machine, opens
+nothing: `sudo sheerglassd bind-key --undo` asks for the recovery key, checks
+that it opens the state database, writes `master.key` back, and removes the
+drop-in, the credential and `master.key.bound`. A server that has neither its
+file nor its credential (the drop-in was removed, or systemd ignored it)
+refuses to start before it opens anything, makes no key, and says this.
+
+When the TPM no longer opens the credential at boot, systemd itself stops the
+unit before SheerGlass runs, so SheerGlass's own message never shows:
+`systemctl status sheerglassd` says `status=243/CREDENTIALS`, and
+`journalctl -u sheerglassd` says "Failed to set up credentials", again every 5
+seconds. Apps keep running; the control plane is down until you run
+`sudo sheerglassd bind-key --undo` with the recovery key.
+
+With a bound key, the commands that open the state database (`join-token`,
+`claim-owner`, `box-token`, `rotate-keys`, `upgrade`) run as root, which opens
+the credential with `systemd-creds`; they leave the database's files the
+server's. `rotate-keys --master` puts the new key into the credential. A
+rollback to a release before v0.20.0, which doesn't know a bound key, writes
+`master.key` back, removes the drop-in and says so: bind it again after the
+next upgrade.
+
+`bind-key` and `bind-key --undo` each write an entry to the platform's audit
+log (`keys.master_bound`, `keys.master_unbound`), with where the key went and
+no key. While the server can't start, `sheerglass status` waits 30 seconds at
+most, then says that the server took the connection and didn't answer, and
+where to look.
+
+**The audit log's signatures.** Every entry's hash covers the entry before it,
+and the server signs the newest entry of each log as it writes it.
+`sheerglass audit --verify` checks both. The signing key is
+`/var/lib/sheerglassd/audit.key`, encrypted with the master key. It moves on
+every 15 minutes in which something was logged, otherwise once a day: a new key
+is made, the old one signs it together with the state of every log, and is then
+erased. The key is in no backup, so that nobody can sign another history with
+one.
+
+For the first 15 minutes after a start the key stays as it is, and after the
+upgrade to v0.20.0 there is none yet. (A key that is more than a day old, as
+after a long stop, moves after two minutes.) The same holds after a start that
+follows a rollback or a restore that put the key aside. Until the first key is
+made the log is **not signed yet**, which is no break: `sheerglass status` and
+`sheerglass audit verify` say so, with about when the server signs it, and
+change nothing. A computer or a node that saw the log signed before (as after a
+rollback) says that it can't compare until then; a node waits up to an hour
+for the signature, counted from when it first saw the log unsigned (a restart of
+the agent doesn't start it again), before it calls it a conflict, and warns when
+the log is then signed under another log id. The first key isn't made at
+once on purpose: an upgrade that fails in those 15 minutes is rolled back
+without a log id that a computer or node could have remembered, so it raises
+no alarm.
+
+Beside the key is `/var/lib/sheerglassd/audit.heads`, signed with it. It has the
+number and the hash of the newest entry of each log, and nothing secret. The
+server writes it once a minute while something is logged, when the key moves and
+when it stops, and compares the database with it when it starts. After the first
+signature, and after a break is accepted, the first one is `audit.heads.next`
+until `audit.heads` is written.
+
+**The server checks by itself:** everything once it has run for a quarter of an
+hour and then once a day, and what is new every 15 minutes. Once the check of
+everything takes longer than a minute, it is done once a week, and daily only
+what came since. A break raises `audit.broken` to the owners and admins of the
+organisation whose log it is, and `audit.box_broken` to the operators. The Audit
+pages say when the log was last checked. Nothing else stops: deploys, backups
+and upgrades go on.
+
+**What the check finds.** Somebody who can write the database, but has neither
+the keys nor control of the server, can't change what was logged unseen:
+
+- An entry that was changed, added, removed or put elsewhere is found.
+- Triggers and views in the database have no effect on the server, and the check
+  names everything in the database that SheerGlass didn't make. Until a person
+  has looked at it, nothing is signed.
+- An entry is read back before the action it is about goes through. If something
+  in the database keeps the entry out, the action fails.
+- When the newest entries are cut off, the running server notices, because it
+  remembers them, and a server that starts finds it with `audit.heads`. So it
+  does when entries that it could not sign are deleted later. Only after a crash
+  or a power cut can the last minute before it be missing unseen.
+
+**What it doesn't find:**
+
+- **The newest entries cut off by somebody who can also write to
+  `/var/lib/sheerglassd`:** the ones since the key last moved. They can put an
+  older `audit.heads` back. That is the server's user and root. The command line
+  tool on your own computer finds it, below.
+- **What somebody does who has taken over the server.** They can't change what
+  was logged before the key last moved: the signatures no longer fit. But they
+  can rewrite what came after, write false entries from then on, or leave entries
+  out, and they can make the server itself say that all is well. Nothing on the
+  server can prevent that. Somebody who was there for a moment can also leave
+  something behind that goes on working.
+- **A whole new log** with a key of their own. It has another log id, which only
+  somebody who noted the old one can notice: the command line tool does.
+- **What is done through SheerGlass by whoever could write its state.** Somebody
+  who can write the database, or a state snapshot that is later restored, can
+  take control of SheerGlass (see "The state database is
+  encrypted with the master key"). What they then do through the server is
+  logged and signed like any other action, in the name they act under. The
+  check shows what was changed in the log, not who should have been able to
+  act.
+
+**What your own computer remembers.** `sheerglass status`, `sheerglass audit`
+and `sheerglass audit verify` keep the newest entry they saw of the organisation's
+log, and its hash, in the file `audit-heads` beside `cli.yaml` (mode 0600, one line
+for each server and organisation, nothing secret). The organisation is the one
+you signed in to with `sheerglass login` (or, for a token file written by hand,
+the one the server first answered for): a server that answers for another one is
+a conflict, not a new log. Signing in again, as when the token runs out, changes
+nothing, and neither does switching between your organisations with `sheerglass
+org use`: each organisation's head is kept, and compared again when you switch
+back. Only a sign-in whose organisation has another id than the one whose log you
+saw under that name says so, and the log stays the old one's until you run
+`audit verify --accept-restart --reason "..."`, which checks the new one entry by
+entry. A line in the file that can't be read is passed over,
+and said. Each time they check that the
+server's log continues it: the tool computes the hashes itself, from what each
+entry since adds, and `audit verify` also checks every entry since against its
+hash. A server that is somebody else's can sign anything, but it can't show a log
+that continues what you saw unless it does. `audit verify` prints the time of
+the newest entry, so a log that stands still is noticed too.
+
+- **The first look** at a server trusts what it shows, and says so. A second
+  computer, or one whose file was lost, starts afresh; another server has lines
+  of its own, and signing in to it changes nothing of the first one's.
+- **A conflict** is never accepted by itself: the log went back, an entry has
+  another hash, the entries don't lead to the newest one, or the log id changed.
+  `audit verify` fails with exit code 1 and says what this computer saw;
+  `status` warns. What the server showed is kept in the file as a `refused` line.
+  A backup of the database that was put back explains the first two as well as
+  somebody removing entries; ask an operator before you think the worst.
+- **Another log id** comes with every accepted break, as after a restore, and with
+  a server that was installed anew at the same address. Once an operator has told
+  you of it, `sheerglass audit verify --accept-restart` checks that the entry you
+  saw is still in the new log, with its hash: an accepted break keeps every entry.
+  Then it remembers the new log; the old line stays as `replaced`. If the entry
+  isn't there (a reinstalled server, or a break accepted after entries were gone),
+  it asks for your reason: `--accept-restart --reason "..."`, kept in the file.
+- **A server that answered proofs before** to this sign-in, and now answers none,
+  whatever it answers instead (a refusal, an error, nothing), is reported: `audit
+  verify` fails and `status` warns. A sign-in that never saw the log, such as one
+  without `audit.read`, hears nothing. A token that lost its right, a server that is down,
+  an older release that was put back and a server that hides something all do
+  that. One that never answered is an older release, and nothing is kept.
+- **Text from the server** is shown with every character that a terminal acts on
+  escaped, line breaks too.
+- **A server that moves to another address** starts afresh there, as a new one.
+- **A sign-in that may no longer read the log,** because its permissions were
+  taken away, makes every `status` warn. If that is the cause, `sheerglass audit
+  forget` gives up this sign-in's head on this server (it shows the head and asks
+  first, or takes `--yes`); the line stays in the file, marked `forgotten`, and the
+  next look begins afresh. Don't use it to silence a warning whose cause you don't
+  know.
+- **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
+  head" on the Audit page, writes one line. `audit verify --head FILE` compares
+  the server with it later, from any computer, and leaves the memory as it is.
+- **Nodes remember too.** Every agent from v0.20.0 on keeps the newest head of
+  each log its node may see (its organisations', and the platform's on a node
+  of the default organisation) in `audit-heads` in its state folder, and checks
+  every quarter of an hour that each log only grew. A log that doesn't continue
+  what the node saw is an ERROR in the node's journal, stays in its file for
+  good, and is told to the server, which raises `audit.broken` once for each
+  node and log, and lists it on the Platform audit page. The node's journal and
+  `sheerglass-agent audit-heads` are the record that nothing on the server's
+  side can remove: what the server keeps of it is in memory and in alerts, which
+  whoever controls the server can silence. A node that is taken over can claim
+  a conflict in the logs of the organisations it is granted, and so raise one
+  alert for each of their logs in each window; it can't reach any other.
+- **What it can't see:** the part of the log before the first head it saw, and
+  what a power cut takes back: a head can be shown just before its entry is safe
+  on the server's disk, so after one the log may end a few entries before what you
+  saw. Without `audit.read` on the whole organisation nothing is compared.
+- **What happened before the log was first signed.** The first signature vouches
+  for the log as it was that day. Each log then has an entry `audit.sealed` with
+  the number of entries and the first broken one, if any, and `--verify` says up
+  to which entry that goes. The seal also makes one thing permanent: the time (in
+  the table `at_rest`) up to which old reasons for failures are hidden, because
+  they may hold secrets. Somebody who changed that time in the database before the
+  first seal has it sealed so, and whoever reads that organisation's log then sees
+  the old reasons.
+- **An old key that was left on the disk.** It is overwritten in its file, but an
+  SSD, a copy-on-write file system or a snapshot of the disk may keep the old
+  blocks. Whoever has those and the master key can sign for that period.
+
+A problem with the log's signatures or its key doesn't stop SheerGlass. Entries go
+on being written, without a signature where one isn't possible, and the server's
+journal and `--verify` say from which entry on. What each reason means, and what
+to do:
+
+- **`the signing key is missing or can't be opened`:** make the file readable
+  again. If you moved it, put it back, and give it to the server's user: `chown
+  sheerglass:sheerglass` and `chmod 600`. If it is gone, accept the break, below.
+- **`the signing key does not belong to this database`:** an older database was
+  put back, by a rollback, by restoring a backup, or by somebody else. The
+  entries written since that copy are gone. If it was you, accept the break.
+- **`the log was never signed`:** if there is an `audit.key`, the database is from
+  before v0.20.0, as after a rollback and a second upgrade. Accept the break.
+- **`the signing key has not moved for two days`:** the journal says why. Often the
+  file belongs to another user, or the disk is full. A wrong clock does it too,
+  when a command looks while the server is stopped. Nothing needs to be accepted,
+  and `audit-accept` refuses to: it goes on by itself when the cause is gone.
+- **`the file with the newest entries' numbers is missing, or can't be read or
+  written`:** `audit.heads`. If you moved it, or it belongs to another user, put
+  that right. If the disk is full, make room. A file that was gone or damaged when
+  the server started is made anew, but nobody can tell then whether the newest
+  entries are still there, so this stays until you accept it. A damaged one is
+  kept as `audit.heads.damaged`.
+- **`entries that this server wrote are gone`:** the log ends before the newest
+  entry that the server wrote. A backup of the database that was put back, or a
+  rollback, does that. If it was neither, somebody removed them.
+- **`the database is not as SheerGlass made it`:** something was added to the
+  database, or changed in it. The journal and `audit-accept` name it. This
+  includes an index that somebody made by hand to speed something up. While it is
+  there, nothing is signed, and the entries written meanwhile stay `not signed`
+  also when it is gone, until you accept that. Accepting removes what was added,
+  and keeps the text that made it in a file `audit.removed-….json` in the state
+  directory, which the entry names. The rows of an added table are gone then, so
+  copy the state directory first if you don't know where it came from. If the
+  text can't be kept whole, because it is very long or the disk is full, nothing
+  is removed. Then copy the directory, with the server stopped, and go on with
+  `--without-text`; the entry says that the text is incomplete. The file then has
+  triggers and views whole first, as far as 8 MiB go, and of everything else the
+  beginning and the end of each text. A table that was
+  changed can't be put right so: put a backup of the database back.
+- **`this version of SheerGlass expects the database's tables in other words`:**
+  the tables are word for word as they were when the server last found them right,
+  so it is probably a fault of the last update, and needn't be an attack. Nothing
+  was lost, but entries aren't signed until it is put right. Please report
+  it. Go back with `sheerglass rollback`, or wait for the next patch, and then
+  accept the break if it is still named. If the tables themselves changed around
+  an update, the server says `the database is not as SheerGlass made it` instead,
+  and that it can't tell who did it. Then copy the state directory, report it, and
+  treat it as a break-in if nobody can explain it.
+- **`the logs do not fit the list that was signed when the key moved`:** the list
+  is one hash over all logs, so every organisation's check says this, also when
+  only one log was changed.
+- **Any other reason** means that entries or signatures were changed or damaged.
+  Find out how before you accept it, and keep a copy of the state directory.
+
+To accept a break, run as the server's user, while the server runs:
+
+```sh
+sudo -u sheerglass sheerglassd audit-accept                        # lists the problems, changes nothing
+sudo -u sheerglass sheerglassd audit-accept --reason "restored the backup of 3 May"
+```
+
+Nothing is repaired in the log. Each log is sealed as it is now, and signed with
+a new key under a new log id. What changes after that is found again. The break
+stays visible: the platform's log has `audit.break_accepted` with the reason, the
+problems and the old log id, each log has another `audit.sealed`, and every later
+check names it. The entry also has the name of the user who ran `sudo`, but that
+name isn't proven: the server's user can set it to anything. Until you accept a
+break, the log it is in stays unsigned from there on.
+
+If an organisation's key is missing from the database, its entries can't be
+judged, and nothing is accepted. It may be back with a backup of the database. If
+it is lost for good, add `--leave-out-locked`.
+
+**After a rollback or a restore.** Both write
+`/var/lib/sheerglassd/audit.went-back.json`: when, why (`rollback` or `restore`),
+the backup folder or snapshot, the heads of the log they replaced, the entries of
+each log that the database put back lacks (`lost`), and the files they put aside.
+The rollback also writes the heads it replaces and the entries it takes away into
+its `upgrade.log`; the restore prints them. The file is an explanation for a
+person, never a proof: no check skips anything because of it. The state directory
+is the server's user's, so that user can write the record too. Root keeps a copy
+in `/var/lib/sheerglass-update/audit.went-back.json`, which that user can only
+read, and the sentence below says whether root's copy confirms the record, is
+missing (the record is then only the server user's word), or differs (somebody
+changed one of them; root's copy counts). The server's alert
+of entries that are gone, a node's alert and `sheerglass audit verify` say whether
+it fits what is missing, or that more is missing than it took, which you should
+treat as a break-in until somebody knows why.
+
+- **A rollback between two releases that both sign** (from v0.20.0 on) carries
+  the audit log over: the newer database's entries, signing periods and signed
+  heads, and the data keys they need, go into the database put back, when these
+  tables are alike in both. The log doesn't go back, the key still fits, and there
+  is nothing to accept; entries about things the older database doesn't have stay,
+  as they did happen. Their entries are sealed again with the older database's own
+  data keys. Those keys come back with any rollback: if the newer release ran
+  `rotate-keys`, run it again after rolling back. When the tables differ, the rollback puts the backup's heads
+  back with its database instead, and says why; the check then reports the entries
+  written since as gone, as the record says.
+- **A rollback to a release that signs nothing** (before v0.20.0) puts `audit.key`,
+  `audit.key.next`, `audit.heads` and `audit.heads.next` aside: each is renamed
+  `<name>.aside-<backup folder>` (`-2`, `-3` when that name is taken), never
+  deleted. The next upgrade begins a new log, and its first seal names the keys
+  that were put aside.
+- **A restore** puts the same files aside as `<name>.aside-restore-<snapshot>`, so
+  nothing is signed until you accept the break, which begins a new log. On a lost
+  box there is nothing to put aside, and nothing names the entries written after
+  the snapshot.
+
+The files put aside, `audit.heads.damaged` and `audit.removed-….json` stay in the
+state directory until you remove them; none of them is in a backup. Keep them as
+long as a break they tell of may still be looked into. An upgrade backup has
+`audit.heads` and `audit.heads.next` as they were when its database was copied,
+never `audit.key`; the state backup has the database alone.
+
+**Checking a copy on another machine.** `sheerglassd audit-check --state-dir DIR`
+checks the audit logs of a stopped server's state directory, or of a copy of it,
+and needs its master key (`master.key` in `DIR`, or `--master-key-file`). It
+changes no byte of the directory and migrates nothing: it works on a copy of its
+own in the temporary folder, which it removes, and refuses a database of another
+release's schema (use that release's `sheerglassd`). `--log-id ID` fails when the
+log id isn't the one you noted, and `--head FILE` when the log no longer holds an
+entry of a head line kept elsewhere (`sheerglass audit head`, `sheerglass-agent
+audit-heads`). It exits with 1 when anything doesn't check out. On a machine you
+trust, it shows what a server that was taken over can't hide from it.
+
+Take the copy while the server is stopped (`systemctl stop sheerglassd.socket
+sheerglassd`): a copy taken while it writes can catch the database and its WAL at
+different moments, and then reports a break that isn't one, or doesn't open.
+`audit-check`'s own copy is in the temporary folder (`$TMPDIR`, else `/tmp`), in a
+folder `sheerglass-audit-check-…` that only the user who ran it can read. It is
+removed when the check ends or is interrupted with Ctrl-C or SIGTERM; after a
+SIGKILL or a power cut, delete it yourself: it is a copy of the database.
+
+**Moving to another machine.** Stop the server, copy the whole state directory,
+`audit.key` included, and never start both. A copy made while the server runs may
+have a key that doesn't belong to its database.
+
+**The state database is missing.** `serve` doesn't start when
+`/var/lib/sheerglassd/state.db` is missing or empty while the master key is
+there. An empty control plane would look healthy with every organisation
+gone. If `state.db` is a link to another disk, check that the disk is mounted.
+Otherwise:
+
+- **If SheerGlass ran on this box,** put the database back, with its own key.
+  Either take it from the newest upgrade backup that has a `state.db.enc`, or a
+  `state.db` with its `master.key` ("Rolling back by hand"), or move every file of the state directory aside
+  and restore the off-box backup ("Recovering a lost box"). Keep the files you
+  moved until the box works again.
+- **On a new box,** where nothing has run yet, run `sheerglassd init` in an
+  empty state directory.
 
 **A database from a newer release.** A migration only goes forward, so from
 v0.18.0 on `sheerglassd` refuses a state database that holds a migration it
 does not know: `serve`, `join-token`, `claim-owner`, `box-token`,
 `revoke-legacy-tokens` and `restore` stop with "this database was written by
-a newer SheerGlass", name the migration and both versions (the database's
-release when its audit log has it), and change nothing in it. It happens
+a newer SheerGlass", name the migration, and change nothing in it. It happens
 when an older binary was put in place without its database, or an older
 release restores a state backup a newer one took. Run the newer release, or
 go back with `sheerglass rollback`, which puts the older release's own
@@ -1877,7 +3129,10 @@ assigns hostnames in the box's zones to organisations. In short:
   another organisation that served its own domain keeps running, but its
   next deploy is refused until the host is assigned. Details below.
 - **Nodes are shared with `sheerglass platform nodes grant <node>
-  <org>`**, and only once the node's agent runs v0.16.0: a grant to a
+  <org>`** (from v0.20.0 the grant waits for an owner of the organisation to
+  approve the node's key, unless that organisation's join token registered
+  the node: see "7. Join the agent"), and only once the node's agent runs
+  v0.16.0: a grant to a
   second organisation is refused until the agent has polled as this
   release (an older agent cannot keep two organisations' backups apart).
   It is refused too while one of the organisation's Docker names is one
@@ -1971,10 +3226,87 @@ the default organisation's: another organisation's `cloudflare.zones` save
 is refused unless it is empty (an empty save clears zones it listed
 before), and the default organisation is refused a zone another
 organisation still lists. `ingress.node` and `telemetry.node` must name a
-node the default organisation is granted; a name no node has yet saves, and
-takes effect only once a node of that name is granted to the default
-organisation (a node of that name registered under another organisation's
-join token never runs the box's platform).
+node the default organisation is granted, and whose grant doesn't await an
+owner's approval of the node's key (`sheerglass nodes approve-key`); a name no
+node has yet saves, and takes effect only once a node of that name is granted
+to the default organisation (a node of that name registered under another
+organisation's join token never runs the box's platform). A node's containers
+are set as one, so moving the ingress or telemetry can restart other
+organisations' containers on the nodes it leaves or reaches: the plan
+(`--dry-run`) says how many, and each of those organisations finds
+`node.platform_recompose` in its audit log, naming the node, the setting and
+its own containers.
+
+**A pinned range the node uses.** A node makes a network that pins an
+address range (`ipv4_subnet`, `ipv6_subnet`) only over a range it does not
+use or reach, and checks every such network it keeps again at each apply,
+against what it reads then: its addresses and routes, the gateway of each
+route (the default one's too), its other networks, the control plane's
+address, and what it reaches through a gateway: the DNS resolvers in
+`/etc/resolv.conf` (behind systemd-resolved's stub, the servers in
+`/run/systemd/resolve/resolv.conf`), the host of each backup target of its
+assignment and of each registry its images come from (Docker's registry
+mirrors included), resolved then, and, on a node granted to the default
+organisation, the host of the control plane's own backup target
+(`backup.self_target`). What it can't read or resolve, or a backup target
+whose host it can't tell (`rclone:`, or `swift:` and `azure:` without their
+endpoint in the agent's environment), refuses pins: a backup target or a
+registry of one organisation's refuses that organisation's pins only, and
+what is the node's (its resolvers, Docker's mirrors, the control plane's
+target) every pin on that node. The node checks again right before it
+connects: a pull, a registry's access check and every restic command
+resolve where they go first, and send nothing (no login, no repository
+password) to an address inside the range of any network SheerGlass made on
+the node, as Docker holds it (pinned or not, a pin made before v0.20.0
+included; the gateway Docker names of a network that pins nothing, the
+node's own address there, excepted: a pinned network's gateway is the pin's
+choice, and one made before v0.20.0 may be a pin's), nor, while one of those networks pins a range or may (one made
+before v0.20.0, until the node has applied its spec), to a host that can't
+be resolved or told. That
+app is held back, or that backup fails, with the reason, until the pin or
+the address changes. The control plane's own backups are not checked this
+way; a pin over its target, made before it, is reported as below.
+A pin it refuses is not made: the app it belongs to is held back as it was,
+its deploy fails with the reason, and the node applies every other app (see
+"One app a node can't apply"). A network made before v0.20.0 (pinned
+then, or with a pin taken away under v0.19, or whose range Docker chose
+around a host the node reaches, such as a backup store on its gateway), or
+before the node took the range (a VPN's route added later, a new backup
+server or registry), may overlap. The node keeps such a network as it is, so
+nothing stops, never makes it again by itself, sends no login, password or
+backup into its range, and says so: the operators get
+`node.network_conflict`, naming the node, the app, its organisation, the
+network and the range, once a day while it holds, and the agent's journal
+names it. The app's next deploy that pins the same range there is refused.
+A network is made again only by a deploy that changes or takes away its
+pinned range, and that deploy's answer says so ("... the node makes this
+network again, which stops and starts the app's containers on it once"), as
+does the approval of an agent's deploy that does it. A new network's pin
+restarts nothing and says nothing of it.
+What the operator does:
+
+1. Find what the range overlaps on the node: `ip addr`, `ip route show table
+   all`, `cat /etc/resolv.conf` (and `resolvectl status`), the hosts of the
+   backup targets and registries (`getent hosts <host>`), and `docker network
+   inspect` of its other networks.
+2. If the node's own use is right (its LAN, a VPN, the control plane, a
+   backup store), have the app's owner deploy with another range pinned that
+   is free on the node, or with none where the app pins one now (a network
+   made before v0.20.0 whose spec already pins nothing needs a free range
+   pinned; a later deploy may take it away): the network is made again,
+   which restarts its containers once. A backup store on that network's
+   own gateway (a `rest:` target at the address Docker gave the node there)
+   is the one case this does not fix by itself: the network made again on
+   another range takes that address away. Move the target to an address of
+   the node outside the range (its LAN address, or `docker0`'s gateway,
+   with the store listening there) and save the target, then deploy. Until
+   the target moves, every backup to it fails, with the reason: the node
+   sends no repository password into the range, its gateway included.
+3. If the app's range is the right one, change the node's side instead; its
+   next apply, at the next deploy to the node or when the agent restarts
+   (`sudo systemctl restart sheerglass-agent`, which applies the assignment it
+   has and touches no container that is as it should be), finds the
+   conflict gone.
 
 **Upgrading to v0.16.0 (Cloudflare is the default organisation's).** Until
 organisations have tunnels of their own, only the default organisation
@@ -2050,7 +3382,7 @@ changing records only: see "Rename or move an app" in
 - **Rolling back to v0.16.x needs the pre-upgrade database snapshot
   restored**, not only the old binaries over the v0.17.0 database. The
   upgrade copies the database aside before it migrates it, to
-  `/root/sheerglass-backups/<UTC time>/state.db`, and `sheerglass
+  `/root/sheerglass-backups/<UTC time>/`, and `sheerglass
   rollback` restores it with the binaries: every rename and move made
   since is forgotten, with anything else done since. The containers a
   rename or a move left running still carry the labels they were made
@@ -2157,20 +3489,127 @@ whether its version has a known security problem. See "Security updates" below.
   turned them on. To have security fixes install themselves from now on, run
   `sheerglass settings set updates.auto_patch=true`.
 
+**Upgrading to v0.20.0 (encryption at rest and a signed audit log).** v0.20.0
+is a minor release with a migration. What to do and expect, in order:
+
+- **Before the upgrade, know where your recovery key is** (`sheerglassd init`
+  showed it). From v0.20.0 the upgrade's backups no longer carry `master.key`,
+  so the recovery key is the way back when that file is lost. The release you
+  upgrade from has no command that checks the key; nothing is at risk in
+  between, as the older upgrade backups keep their copy of the key until the
+  key is checked.
+- **After the upgrade, check it:** `sudo sheerglassd check-recovery-key`. It
+  reads the key you type, and once it fits, encrypts the older upgrade backups
+  (from before v0.20.0) and removes their plain copies of the key (step 9 of
+  "Upgrading" above); until then the Encryption page and `sheerglass status`
+  say how many wait.
+- **Free space beside the database:** up to 5.5 times its size for the first
+  start, and as much again as 1 GB at most for the apps on that disk ("The
+  first start of v0.20.0 takes longer"). The upgrade checks it first and
+  refuses, changing nothing, when it isn't there.
+- **The control plane pauses once,** while the new server encrypts the
+  database and writes it anew. The upgrade says for about how long first, its
+  restart included, and refuses when that estimate is more than 2 minutes,
+  unless `--max-pause` allows it: it checks the estimate, not the pause itself. In the trial, a 13 MB database paused it for about 7 s and one of 309 MB
+  for about 30 s. Apps keep running and serving; the agents wait and go on.
+- **Telemetry:** once each telemetry node's agent is upgraded, `sg-otel` is
+  recreated once, without the Docker socket, and a few log lines of that
+  moment can be lost ("sg-otel and the Docker socket"). No app container is
+  recreated or restarted by the upgrade.
+- **The audit log is signed from this upgrade on.** For the first 15 minutes
+  it isn't yet, and `sheerglass audit verify` says so. New: `sheerglass audit
+  verify`, `audit head`, `audit forget`, `platform audit verify`, `platform
+  audit accept`, and on the box `sheerglassd audit-accept` and `audit-check`.
+  A rollback or a restore later raises an alert that an operator accepts, once
+  the cause is known ("After a rollback or a restore").
+- **Old error texts** from before v0.18.0 are gone or hidden ("Reasons from
+  before v0.18.0"). Off-box state backups from before v0.20.0 hold the database as
+  plain text inside restic's encryption until they age out of the retention.
+  Change existing secrets only if a copy of the database or an upgrade backup
+  may have left the box.
+- **A rollback to a release before v0.20.0** puts the database back as plain
+  text, as that release keeps it, and undoes what was changed since ("Rolling
+  back an upgrade"). That release's own `rollback` doesn't see the new
+  encrypted backups: use the `rollback` of v0.20.0 while it runs.
+- **By choice, afterwards:** bind the master key to the TPM (`sudo sheerglassd
+  bind-key`; install the tpm2-tss libraries first, see "Binding the master key
+  to the TPM"), and rotate the keys (`rotate-keys`, `rotate-keys --master`).
+- **Docker 25 or newer** on every node, as since v0.18.1.
+- **Settings saved in a form a save now refuses:** a release before v0.20.0
+  took a JSON key in another case than its field's (`CPUs` for `cpus`), or
+  given twice, and kept the last, a `backup.schedule` that never fires
+  (the 30th of February) or fires less than once a year, and a backup
+  target's repo URL with a port and an `@` in its path
+  (`rest:http://host:8000/alice@example.com/sg`), which a save reads as a
+  password holding a `/` (save it with the `@` written `%40`). Such a stored value
+  is still used, read as
+  that release read it, and the server starts; each start logs it, the first
+  start that finds it writes `settings.save_again` to the organisation's audit
+  log, and the operator's overview names the organisation and the setting.
+  Save that setting again (`sheerglass settings set <key>=<value>`, or its
+  page): it is then stored as a save writes it.
+- **Volumes an image asked for:** an agent of v0.20.0 removes, with each
+  container it removes, the volumes without a name that Docker made for its
+  image's `VOLUME`s ("Volumes without a name"). What an app wrote at such a
+  path, where no volume of its spec is mounted, never reached its next
+  container, and now goes with the old one: if it matters, copy it out before
+  the next deploy and mount a volume of the spec there. Those of containers
+  removed before stay on the node until you remove them.
+
+**Volumes without a name.** An image may declare a `VOLUME` that the app's
+spec doesn't mount. Docker then gives each container of it a volume of its
+own, without a name or a label, outside the data root; the container's
+writes there are kept only while it lives: a new container of the service,
+at a deploy or an update, never got them. From v0.20.0 a node removes those
+volumes with the container, whenever it replaces or removes one (Docker's
+`docker rm -v`), so what was written there is gone for good. Docker never
+removes a named volume with a container, and SheerGlass's own volumes are
+directories of the data root: neither is touched. To keep what an app
+writes at such a path, mount a volume of the spec there, by name. Before the
+deploy that does so (it replaces the container, and with it the old volume),
+copy what is there out, with `docker cp <container>:<path> <dir>` or from
+the volume's mountpoint (`docker inspect <container>` names it), and back
+into the new volume's directory afterwards. A container's volume of this
+kind is not limited while it runs.
+
+Volumes left by containers removed before v0.20.0 can no longer be told apart
+from anyone else's, so nothing removes them. To find them, on each node:
+
+```sh
+docker volume ls --filter dangling=true          # volumes no container uses
+docker volume inspect <name>                     # where its files are, when made
+sudo du -sh "$(docker volume inspect -f '{{ .Mountpoint }}' <name>)"
+```
+
+Look at each before you remove it (`docker volume rm <name>`): one of yours, or
+of another tool on the node, is listed there too.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
 
 **Rolling back by hand.** Only if `sheerglassd rollback` itself cannot run:
-`manifest.json` in the backup directory names the release directory each
-binary linked to before (`links`). With everything stopped:
+`manifest.v2.json` in the backup directory (`manifest.json` in one of an upgrade
+to a release before v0.20.0) names the release directory that the upgrade
+installed (`release`), and the one each binary linked to before (`links`). The
+database in it is encrypted. Write it to a file first, with the `sheerglassd` of
+v0.20.0 or later, while the server still runs:
+
+```sh
+b=/root/sheerglass-backups/<UTC time>
+/usr/local/lib/sheerglass/releases/<installed>/sheerglassd decrypt-backup $b --out /var/lib/sheerglassd/state.db.back
+```
+
+It uses the box's master key. If that is lost, add `--recovery-key-stdin`, and
+type or paste the recovery key. It needs `manifest.v2.json` in the same folder,
+because the label that opens the database is in it; the folder may have another
+name or be on another computer. Then, as root:
 
 ```sh
 systemctl stop sheerglassd.socket sheerglassd
-b=/root/sheerglass-backups/<UTC time>
 rm -f /var/lib/sheerglassd/state.db-wal /var/lib/sheerglassd/state.db-shm
-install -m 0600 -o sheerglass -g sheerglass $b/state.db /var/lib/sheerglassd/state.db
-install -m 0600 -o sheerglass -g sheerglass $b/master.key /var/lib/sheerglassd/master.key
+chown sheerglass:sheerglass /var/lib/sheerglassd/state.db.back
+mv /var/lib/sheerglassd/state.db.back /var/lib/sheerglassd/state.db
 ln -sfn /usr/local/lib/sheerglass/releases/<previous>/sheerglassd /usr/local/bin/sheerglassd
 #   (or, before release directories: install -m 0755 $b/sheerglassd /usr/local/bin/sheerglassd)
 install -m 0644 $b/sheerglassd.service /etc/systemd/system/
@@ -2181,8 +3620,10 @@ systemctl daemon-reload
 systemctl start sheerglassd.socket sheerglassd   # or just sheerglassd, without a socket
 ```
 
-Skip the `state.db` lines when `$b` has no `state.db` (the upgrade stopped
-before the server's turn: the database was never touched). Use the paths in
+Skip the lines about `state.db` when the manifest says `"db": false`: the
+database was never touched. A backup that has a `state.db` and a `master.key` is
+from before v0.20.0 and isn't encrypted: `install -m 0600 -o sheerglass -g
+sheerglass` both into `/var/lib/sheerglassd` instead of the line with `mv`. Use the paths in
 your `sheerglassd.yaml` if `state_dir` differs. The agent
 rolls back the same way, from its link (or `$b/sheerglass-agent`) and
 `$b/sheerglass-agent.service`.
@@ -2601,18 +4042,34 @@ passwords, and the secret values of runs sent to it. Only the agent holding
 What is stored in `state.db` for the node's assignment is the sealed form, so
 a copy of the database no longer shows those values for a keyed node.
 
-What is still plaintext, on purpose or for now:
+What is stored in `state.db` is also encrypted with the master key, for every
+node. What can still be read, on purpose or for now:
 
-- the **app fragments** in `state.db` (`app_fragments.fragment`) and the
-  **pending env of a queued run** (`runs.pending_env`);
-- the assignment of a node that has **no key yet** (an agent not upgraded);
-- SQLite free pages and the write-ahead log may still hold values written
-  before a node had a key. `VACUUM` is not run for you.
+- the assignment of a node that has **no key yet** (an agent not upgraded),
+  on its way to that node;
+- SQLite free pages and the write-ahead log hold values written before this
+  version until the scrub has written the file anew (`VACUUM`, run by the first
+  start, and tried again by later ones; "The first start of v0.20.0 takes
+  longer"). Status warns until then (`scrub-pending`);
 - the node itself: once opened, the values are in Docker's container config
-  and the running processes' environment, as with any Docker host.
+  and the running processes' environment, as with any Docker host. Docker
+  writes that config file anew often, so the node's disk also keeps old
+  copies in freed blocks, of earlier values too: a changed or deleted secret
+  can still be read there by whoever reads the raw disk, until the blocks are
+  used again. Treat a node's disk as holding its apps' secrets, also after a
+  change; full-disk encryption on the node keeps them from a disk that is
+  taken.
 
-Each is listed in [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
+See [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
 Keep `state.db` private as step 5 says.
+
+**Reasons from before v0.18.0.** Until then the error of a failed deployment,
+run, backup or import was kept as Docker or another tool gave it, and it could
+quote a secret. The upgrade that encrypts the database replaces these texts: a
+deployment's or a run's by SheerGlass's own words where it knows the reason, any
+other by `This reason was recorded before v0.18.0 and is not shown.` The old
+text is gone then. Only the audit log keeps it, encrypted, since its entries
+never change; it shows the same sentence instead.
 
 ### Upgrading a box and its nodes
 
@@ -2706,8 +4163,9 @@ sheerglass-agent join --token <join-token>                          # on the nod
 
 (`sheerglass join-token --replace <node-name>` from your laptop does the
 same.) The node keeps its id, gets a new key, and receives its assignment
-sealed to it. Its previous node token stops working. This also covers a wiped
-state directory.
+sealed to it once every other organisation granted the node has approved the
+key (see "7. Join the agent"). Its previous node token stops working. This
+also covers a wiped state directory.
 
 ### TLS on the private listener
 
@@ -2761,15 +4219,24 @@ step, and each step can be undone.
    under it. A CLI with a pin trusts only that key, never the system
    certificate roots, and never falls back to plain HTTP. (Without `--pin`, an
    `https://` server is checked against the system roots, which is what a
-   server on a public name wants.) An existing CLI config that points at
-   `http://` keeps working until step 6. See "Open the UI" for the browser:
+   server on a public name wants.) Since v0.20.0 the CLI speaks plain
+   `http://` only to this machine (`localhost`, `127.0.0.1`, `[::1]`): to
+   another address it refuses, `login` included, unless the command is given
+   `--insecure-http`, and then it warns on every command that the password,
+   codes and tokens cross the network in the clear. A host name over
+   `http://` is refused whatever the flag. See "Open the UI" for the browser:
    it must be told to trust the certificate.
 5. **Check that everything arrived over TLS.** Restart each agent and see it
    report: `sheerglass status` shows each node's LAST SEEN moving, and
    `journalctl -u sheerglass-agent -n 20` on a node shows no connection
    errors. Run `sheerglass status` from every laptop with the https address.
-   (SheerGlass does not yet record which transport a node used; see
-   follow-ups.)
+   A node that still polls over plain HTTP from another machine is marked
+   since v0.20.0: `sheerglass status` warns `node-plain-http` with the fix,
+   the Platform page has an item for it, and the operators get
+   `node.insecure` once. A node that joined with a token from before the pin
+   has none: re-join it with a new token (`sheerglass join-token --replace
+   <node>`, then `sheerglass-agent join --token <token>` on the node), or give
+   it the pin and the https address as above.
 6. **Turn plain HTTP off.**
 
    ```sh
@@ -2874,7 +4341,9 @@ passwords are harder to get, and the on-box backups need them.
   An app that writes meanwhile can leave such a volume copy half old, half new.
   If that matters, make it after the app has stopped (step 3).
 - **Secrets and settings** that exist nowhere else: `sheerglass env <app>`,
-  `sheerglass secret list <app>`, `sheerglass secret reveal <app> <NAME>`.
+  `sheerglass secret export <app> > <app>.env` (every value, as a `.env` file;
+  keep it as you would the vault), or one at a time with
+  `sheerglass secret reveal <app> <NAME>`.
 - **What to clean up elsewhere**: with Cloudflare on, the output of
   `sheerglass dns list`. And the list of images, for step 5:
 
@@ -2923,10 +4392,11 @@ docker network ls -q --filter label=sheerglass.managed=true | xargs -r docker ne
 
 Docker keeps a network that a container of yours is still connected to, and says
 so. Some images ask for a volume of their own that the app's spec doesn't name.
-Docker then made one without a name or a label, and keeps it: `docker volume ls
---filter dangling=true` lists those that no container uses, yours included.
+Docker then made one without a name or a label, and keeps it when the container
+is removed here (a node removes it with the container since v0.20.0): `docker
+volume ls --filter dangling=true` lists those that no container uses, yours included.
 `docker volume inspect` shows where its files are. Look before you remove one by
-its name.
+its name ("Volumes without a name").
 
 With Cloudflare on, remove in its dashboard, by hand: the DNS records with the
 comment `managed-by: sheerglass`, the tunnel `sheerglass-<node name>`, and the
@@ -2966,7 +4436,7 @@ secret and backup password. **After this the backups in
 password you kept in step 1**, or after restoring the control plane from its own
 off-box backup with the recovery key ("Recovering a lost box"). **With neither,
 all of them are lost.** `/root/sheerglass-backups` holds copies of the same
-database and key, made by upgrades.
+database, made by upgrades, which nothing opens without the key.
 
 ```sh
 rm -rf /var/lib/sheerglassd /root/sheerglass-backups
@@ -3265,7 +4735,7 @@ Example: `30 2 * * *`
 
 Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
 
-Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it.
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see "Keys for a cloud repository" in docs/install.md).
 
 Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
 
@@ -3273,7 +4743,7 @@ Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "p
 
 Control plane backup target. Type: string. Default: `""`. Scope: org. Applies: reschedule.
 
-The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box.
+The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box. A target whose repo is a local folder (a mounted disk) needs a drop-in that lets the server write it: its unit may write only its state folder.
 
 System setting in the default organisation: an operator saves it there.
 
@@ -3457,6 +4927,16 @@ System setting: an operator saves it.
 
 Example: `18428`
 
+#### `telemetry.collector_docker_socket`
+
+Collector reads Docker. Type: bool. Default: `false`. Scope: server. Applies: recompose.
+
+Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, and sg-otel has no Docker socket, which would let it read every container's environment. On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel.
+
+System setting: an operator saves it.
+
+Example: `true`
+
 #### `telemetry.vl_port`
 
 Logs store port. Type: int. Default: `19428`. Scope: server. Applies: recompose.
@@ -3480,6 +4960,41 @@ Example: `{"small": {"cpus": 0.5, "memory_mb": 512}, "medium": {"cpus": 1, "memo
 <!-- settings:end -->
 
 ## Notes
+
+**Core dumps.** `sheerglassd` and `sheerglass-agent` hold the master key,
+repository passwords and app secrets in memory, so they never write a core
+dump. Their units, and the update units, set `LimitCORE=0`. The programs also
+do three things first thing:
+
+- they mark themselves not dumpable (`PR_SET_DUMPABLE` 0). That is what works
+  where the kernel pipes dumps to a program (Ubuntu's Apport,
+  systemd-coredump), which ignores the core limit; it also makes their `/proc`
+  files root's, so another process of the same user can't read their
+  environment or memory;
+- they set their core limit, soft and hard, to 0;
+- they empty their `coredump_filter`.
+
+A program they run, such as restic with a repository's password, is dumpable
+again after its exec, as Linux does: it keeps only the core limit of 0 and the
+empty filter. If it crashes, systemd-coredump stores nothing for a limit of 0;
+Apport may still write a report to `/var/crash`, but the empty filter leaves
+its memory out (no environment, stack or heap), so the report holds the
+program's name and registers, not its secrets. `pg_dump` runs inside the
+app's database container (`docker exec`), not under these units: none of this
+applies to it. An agent that upgrades itself sets it all again after the
+exec. If you must debug a crash on purpose, on a box that holds no real
+secrets, allow dumps with a drop-in, for the unit you debug
+(`systemctl edit sheerglassd`, `systemctl edit sheerglass-agent`, or
+`systemctl edit sheerglass-update` for an upgrade):
+
+```ini
+[Service]
+LimitCORE=infinity
+Environment=SHEERGLASS_ALLOW_CORE_DUMPS=1
+```
+
+The program then logs a warning at every start. Remove the drop-in, and any
+dump, when you are done: a dump holds the master key.
 
 **App logs, with and without telemetry.** `sheerglass logs <app>
 [service|resource] [--since D]` and the UI's Logs page work with telemetry
@@ -3589,11 +5104,32 @@ node's fluentd containers cannot be read, so the node refuses the whole
 read and shows only `# node <name>: the node could not read the logs of
 container <container>`.
 
-**sg-otel and the Docker socket.** With telemetry on, the collector
-container `sg-otel` has `/var/run/docker.sock` mounted read-only to read
-container stats. Read-only refers to the file mount: anything that can talk
-to the Docker socket is root-equivalent on the box. Only enable telemetry
-with collector images you trust and pin.
+**sg-otel and the Docker socket.** Before v0.20.0 the collector container
+`sg-otel` had `/var/run/docker.sock` mounted read-only to read container
+stats. Read-only refers to the file mount: anything that can talk to the
+Docker socket is root-equivalent on the box, and can read every container's
+environment. From v0.20.0 the agent of the telemetry node measures the
+managed containers itself, every 30 seconds, and sends their CPU counter,
+memory and restarts to VictoriaMetrics on 127.0.0.1 (`telemetry.vm_port`),
+with the labels sg-otel gave them, so the graphs go on. An agent of v0.20.0
+says so on its poll (`stats=1`); the server then recomposes the telemetry
+node once: sg-otel is recreated without the socket and without its
+`docker_stats` receiver, and nothing else on the node changes; no app
+container restarts. Until the node's agent is upgraded, sg-otel keeps the
+socket, so the metrics never go dark. What the upgrade does to running
+things: sg-otel is stopped (with its grace time, so it sends what it holds)
+and started again, once. The apps' log driver keeps what it can't send
+meanwhile, but lines sg-otel had taken and not yet stored are lost: a
+handful, at most a few dozen. For a minute or two after the switch both
+sg-otel's last figures and the agent's are in the store; the summary and
+the graphs take one per container, and "Restarts (1h)" counts a series from
+its own first value, so the switch shows no restarts. Run containers
+(`sheerglass run`) are not measured any more: sg-otel measured them, but
+nothing showed their figures (a run has no series in an app's summary), and
+they come and go faster than one measurement every 30 seconds sees. To give sg-otel the socket again on purpose (a collector
+receiver of your own that needs it), set
+`telemetry.collector_docker_socket=true`: sg-otel is recreated with the
+socket and measures the containers as before, and the agent sends nothing.
 
 **Docker daemon settings.** SheerGlass never edits `/etc/docker/daemon.json`,
 never restarts Docker and only touches Docker objects labelled

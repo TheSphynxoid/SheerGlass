@@ -13,6 +13,11 @@ import (
 // returned only here and is never logged.
 func (s *Service) MintJoinToken(ctx context.Context, a Actor, replace string) (string, error) {
 	ctx = a.with(ctx)
+	// A node the token registers receives the assignment, and so the
+	// secrets, of the organisation's apps on it (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return "", err
+	}
 	var tok string
 	var err error
 	var pin string
@@ -26,6 +31,9 @@ func (s *Service) MintJoinToken(ctx context.Context, a Actor, replace string) (s
 	}
 	if errors.Is(err, errNoSuchNode) {
 		return "", serviceErr(KindNotFound, "no node named %q is registered", replace)
+	}
+	if he := (grantHeldError{}); errors.As(err, &he) {
+		return "", serviceErr(KindConflict, "%s", he.Error())
 	}
 	return tok, err
 }

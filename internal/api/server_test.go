@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"math"
@@ -86,6 +85,8 @@ type fixture struct {
 	node     *Client
 	nodeID   string
 	nodeTok  string
+	opts     Options       // the server's, for reopened
+	waits    *attemptWaits // the sign-in attempts' waits, recorded in place of waited
 }
 
 func galerieSpec(t *testing.T) string {
@@ -140,11 +141,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	ss := settings.NewStore(vault, log)
 	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	conf := fixtureConf{
@@ -163,6 +160,8 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	seedSettings(t, ss, st, conf.Settings)
 	opts := conf.Options
 	srv := New(opts)
+	waits := &attemptWaits{}
+	srv.Service().attemptClk = waits
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 
@@ -174,7 +173,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok)}
+	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok), opts: opts, waits: waits}
 	reg, err := NewClient(hs.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
 	}, "")
@@ -193,6 +192,32 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		t.Fatal(err)
 	}
 	return f
+}
+
+// reopened is a server started on the database at path, a copy of f's:
+// nothing is in memory yet, no setting and no key.
+func (f *fixture) reopened(t *testing.T, path string) *fixture {
+	t.Helper()
+	st, err := storetest.Open(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	log := audit.New(st)
+	vault := secrets.New(log)
+	ss := settings.NewStore(vault, log)
+	holder := settings.NewHolder(org, settingsLoad(ss, st))
+	opts := f.opts
+	opts.Store, opts.Audit, opts.Vault, opts.Settings, opts.SettingsStore = st, log, vault, holder, ss
+	if opts.Cloudflare != nil {
+		opts.Cloudflare = newFakeCloudflare()
+	}
+	srv := New(opts)
+	srv.Service().attemptClk = f.waits
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	return &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, opts: opts, waits: f.waits,
+		owner: testClient(t, hs.URL, f.owner.Token), node: testClient(t, hs.URL, f.node.Token), nodeID: f.nodeID, nodeTok: f.nodeTok}
 }
 
 // seedSettings stores values (setting key to a Go value; nil is skipped)
@@ -1014,6 +1039,34 @@ func TestReportRaisesGenerationAfterReset(t *testing.T) {
 	}
 }
 
+// A rollback of the server's upgrade can lose a deploy that a node has already
+// applied: the restored database's counter is behind the node. The node's next
+// report raises it, also when the node refused an assignment as not newer
+// meanwhile, and the deploy after that is applied.
+func TestRollbackThatLostADeployStopsNoNode(t *testing.T) {
+	f := newFixture(t, 50*time.Millisecond)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil || a == nil || a.Generation != 1 {
+		t.Fatalf("first assignment = %+v, %v", a, err)
+	}
+	// The node applied generation 2, a deploy that the rollback lost, and
+	// refused a 2 that the server, back at 1, offered meanwhile.
+	if err := f.node.Report(ctx, f.nodeID, Report{Generation: 2, Seen: 2, Containers: []ContainerState{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err = f.node.Assignment(ctx, f.nodeID, 2)
+	if err != nil || a == nil || a.Generation <= 2 || !slices.Contains(containerNames(a), objName(t, f.st, org, "blog", "site")) {
+		t.Fatalf("assignment after the report = %+v, %v; want one newer than 2", a, err)
+	}
+}
+
 func TestReportRaisesGenerationToSeen(t *testing.T) {
 	// The agent applied 7 and rejected 9; the next assignment must be 10.
 	f := newFixture(t, 50*time.Millisecond)
@@ -1105,14 +1158,14 @@ func TestAuditSourceFromTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := f.auditActions(t)
-	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV3 {
+	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV4 {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
 	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Source != audit.SourceAgent {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
-	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad != 0 {
-		t.Errorf("verify %d %v", bad, err)
+	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad.FirstBad != 0 {
+		t.Errorf("verify %+v %v", bad, err)
 	}
 	// The API exposes source and filters on it, newest first, with a cursor.
 	res, err := f.owner.AuditList(ctx, AuditQuery{Source: "agent", Newest: true})

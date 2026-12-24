@@ -353,6 +353,17 @@ func (s *Service) checkConsent(ctx context.Context, a Actor, asked, askedApps []
 	return out, nil
 }
 
+// consentProof asks a's web session for a recent proof (needProof) when
+// the access consented to reaches a secret's value.
+func (s *Service) consentProof(ctx context.Context, a Actor, got consented) error {
+	for _, sc := range got.scopes {
+		if scopesReadSecrets([]Scope{Scope(sc)}) {
+			return s.needProof(ctx, a)
+		}
+	}
+	return nil
+}
+
 // auditConsent records a's consent (approved or denied) to client, in
 // org, inside tx: the client, the flow, and for an approval the scopes,
 // the apps (when limited to apps) and the lifetime. Never a code.
@@ -418,7 +429,13 @@ func (s *Service) ConsentDevice(ctx context.Context, a Actor, userCode string, c
 	if err != nil {
 		return err
 	}
+	if err := s.consentProof(ctx, a, got); err != nil {
+		return err
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := consentSessionLives(ctx, tx, a); err != nil {
+			return err
+		}
 		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, got.scopes, got.appIDs, got.lifetimeS); err != nil {
 			return err
 		}
@@ -427,7 +444,22 @@ func (s *Service) ConsentDevice(ctx context.Context, a Actor, userCode string, c
 	if errors.Is(err, store.ErrNotFound) {
 		return errCodeDecided
 	}
+	if errors.Is(err, errCredentialGone) {
+		return errConsentSessionEnded
+	}
 	return err
+}
+
+// errConsentSessionEnded refuses a consent whose session ended while it was
+// checked: something ended every session of the account (a password
+// change, an authenticator replaced or reset, "sign out everywhere").
+var errConsentSessionEnded = serviceErr(KindConflict, "your session ended before the consent was saved; sign in again. Nothing was approved.")
+
+// consentSessionLives refuses, in the consent's transaction, a consent whose
+// session ended meanwhile (errCredentialGone): what ended it ends the
+// approvals it gave too, and one saved after would outlive it.
+func consentSessionLives(ctx context.Context, tx *store.Store, a Actor) error {
+	return ownCredentialLives(ctx, tx, a)
 }
 
 // matchRedirectURI reports whether got is one of registered: exactly, or,
@@ -614,12 +646,18 @@ func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest
 	if err != nil {
 		return "", err
 	}
+	if err := s.consentProof(ctx, a, got); err != nil {
+		return "", err
+	}
 	raw, err := newToken()
 	if err != nil {
 		return "", err
 	}
 	now := s.now()
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := consentSessionLives(ctx, tx, a); err != nil {
+			return err
+		}
 		if err := tx.PutCode(ctx, store.OAuthCode{Hash: hashToken(raw), Kind: "code", ClientID: chk.client.ID, OrgID: c.Org,
 			AccountID: a.Account, Scopes: got.scopes, RedirectURI: req.RedirectURI, Challenge: req.CodeChallenge,
 			Resource: chk.resource, Apps: got.appIDs, LifetimeS: got.lifetimeS, State: "approved", ExpiresAt: now.Add(codeTTL).UTC()}); err != nil {
@@ -627,6 +665,9 @@ func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest
 		}
 		return s.auditConsent(ctx, tx, a, c.Org, chk.client, "code", true, got)
 	})
+	if errors.Is(err, errCredentialGone) {
+		return "", errConsentSessionEnded
+	}
 	if err != nil {
 		return "", fmt.Errorf("api: consent: %w", err)
 	}

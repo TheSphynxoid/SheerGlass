@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -95,7 +96,14 @@ func (f *publicFixture) serve(t *testing.T) (stop func() error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	f.done = done
-	go func() { done <- f.s.serveListeners(ctx, h, ph) }()
+	private, public := newStartGate(clock.Real, nil), newStartGate(clock.Real, nil)
+	private.open(h)
+	if ph != nil {
+		public.open(ph)
+	}
+	go func() {
+		done <- serveListeners(ctx, f.s.cfg, private, public, privateTLS(f.s.cfg, f.s.plainHTTP, &bytes.Buffer{})...)
+	}()
 	t.Cleanup(cancel)
 	return func() error { cancel(); return <-done }
 }
@@ -539,8 +547,8 @@ func TestDocsTellStrangersNoVersion(t *testing.T) {
 		body string
 	}
 	var before map[string]answer
-	// Versions that no document names.
-	for _, running := range []string{"v7.31.4", "v7.31.55"} {
+	// A version that no document names, and the newest one they do.
+	for _, running := range []string{"v7.31.4", newestRelease(t)} {
 		version = running
 		f := newPublicFixture(t, "auto")
 		stop := f.serve(t)

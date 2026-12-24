@@ -80,7 +80,7 @@ func TestDeleteSecretUI(t *testing.T) {
 // The organisation's own secrets are deleted on the Secrets page.
 func TestDeleteOwnSecretUI(t *testing.T) {
 	f := newSecretsFixture(t)
-	if err := f.svc.SetBackupSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "OLD_PW", "v4lue-0007"); err != nil {
+	if _, err := f.svc.SetBackupSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "OLD_PW", "v4lue-0007"); err != nil {
 		t.Fatal(err)
 	}
 	if page := getPage(t, f, "/secrets"); !strings.Contains(page, `href="/secrets/OLD_PW/delete"`) || strings.Contains(page, backup.LocalPasswordSecret+"/delete") {

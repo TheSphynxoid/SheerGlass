@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 const (
-	platformUsage         = "platform status | platform orgs | platform nodes [show <node> | grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>]"
+	platformUsage         = "platform status | platform orgs | platform nodes [show <node> | grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit [verify | accept --reason \"...\"] | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>] | platform encryption"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -44,6 +45,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		args = args[1:]
 	case "cleanup":
 		return c.platformCleanup(ctx, args[1:])
+	case "encryption":
+		return c.platformEncryption(ctx, args[1:])
 	case "secret":
 		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret, (*api.Client).PlanDeletePlatformSecret, (*api.Client).DeletePlatformSecret)
 	}
@@ -155,17 +158,13 @@ func (c *CLI) listAccounts(ctx context.Context, f *flags, jsonOut bool) error {
 		return printJSON(c.Stdout, as)
 	}
 	t := newTable(c.Stdout)
-	fmt.Fprintln(t, "ACCOUNT\tOPERATOR\tTOTP\tEMAIL\tLOCKED UNTIL\tORGS")
+	fmt.Fprintln(t, "ACCOUNT\tOPERATOR\tTOTP\tEMAIL\tWRONG CODES\tORGS")
 	for _, a := range as {
-		locked := "-"
-		if !a.LockedUntil.IsZero() {
-			locked = when(a.LockedUntil)
-		}
 		email := a.Email
 		if email != "" && !a.EmailVerified {
 			email += " (unverified)"
 		}
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, yesNo(a.Operator), yesNo(a.TOTP), dash(email), locked,
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%d\t%s\n", a.Name, yesNo(a.Operator), yesNo(a.TOTP), dash(email), a.WrongCodes,
 			dash(strings.Join(a.Orgs, ", ")))
 	}
 	return t.Flush()
@@ -180,6 +179,14 @@ func yesNo(b bool) string {
 
 // platformAudit prints the platform audit log.
 func (c *CLI) platformAudit(ctx context.Context, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "verify":
+			return c.platformAuditVerify(ctx, args[1:])
+		case "accept":
+			return c.platformAuditAccept(ctx, args[1:])
+		}
+	}
 	f := c.newFlags("platform audit", "platform audit [--action A] [--json]")
 	action := f.String("action", "", "only entries with this action")
 	jsonOut := f.Bool("json", false, "print JSON")
@@ -188,7 +195,7 @@ func (c *CLI) platformAudit(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return f.usageError()
+		return unknownSub(pos, f.usageError())
 	}
 	cl, err := c.client(f)
 	if err != nil {
@@ -204,7 +211,144 @@ func (c *CLI) platformAudit(ctx context.Context, args []string) error {
 	t := newTable(c.Stdout)
 	fmt.Fprintln(t, "SEQ\tAT\tSOURCE\tACTOR\tACTION\tTARGET")
 	for _, e := range es {
-		fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, e.Target)
+		fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, auditTarget(e))
 	}
 	return t.Flush()
+}
+
+// platformAuditVerify checks every audit log of the server and fails unless all
+// are intact.
+func (c *CLI) platformAuditVerify(ctx context.Context, args []string) error {
+	f := c.newFlags("platform audit verify", "platform audit verify [--json]")
+	jsonOut := f.Bool("json", false, "print JSON")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	v, err := cl.PlatformAuditVerify(ctx)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		if err := printJSON(c.Stdout, v); err != nil {
+			return err
+		}
+	} else {
+		c.printPlatformAudit(v)
+	}
+	switch v.State {
+	case "intact":
+		return nil
+	case "broken":
+		return errors.New("the audit logs do not check out. If you know the cause, accept it: sheerglass platform audit accept --reason \"...\". " +
+			"If nobody does, treat it as a break-in, and copy the server's state folder first")
+	}
+	return errors.New("the audit logs can't all be checked")
+}
+
+// platformAuditAccept accepts what platform audit verify finds. Without a reason
+// it only shows that.
+func (c *CLI) platformAuditAccept(ctx context.Context, args []string) error {
+	f := c.newFlags("platform audit accept", "platform audit accept --reason \"...\" [--leave-out-locked] [--without-text]")
+	reason := f.String("reason", "", "what caused the break (recorded in the platform audit log)")
+	withoutText := f.Bool("without-text", false, "go on although the text of what is removed from the database can't be kept whole; copy the state folder first")
+	leaveOut := f.Bool("leave-out-locked", false, "go on although an organisation's key is missing from the database, because it is lost for good")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	v, err := cl.PlatformAuditVerify(ctx)
+	if err != nil {
+		return err
+	}
+	c.printPlatformAudit(v)
+	if v.State == "intact" {
+		return nil
+	}
+	if strings.TrimSpace(*reason) == "" {
+		return errors.New("nothing was changed. Find out first what happened, then accept it with --reason \"...\"")
+	}
+	now, err := cl.AcceptAuditBreak(ctx, api.PlatformAuditAcceptRequest{LogID: v.LogID, ProblemsID: v.ProblemsID, Reason: *reason, LeaveOutLocked: *leaveOut, WithoutText: *withoutText})
+	if err != nil {
+		var he *api.Error
+		if errors.As(err, &he) && he.Status == http.StatusConflict {
+			if now, verr := cl.PlatformAuditVerify(ctx); verr == nil && now.ProblemsID != v.ProblemsID {
+				fmt.Fprintln(c.Stdout, "\nThis changed while you looked. What is there now:")
+				c.printPlatformAudit(now)
+			}
+		}
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "Accepted. The logs are signed again from here on, under a new log id:\n  old: %s\n  new: %s\n", orDash(v.LogID), now.LogID)
+	if now.RemovedFile != "" {
+		fmt.Fprintf(c.Stdout, "What was removed from the database is in %s in the server's state folder.\n", now.RemovedFile)
+	}
+	if now.State != "intact" {
+		return errors.New("something is still wrong: look again with sheerglass platform audit verify")
+	}
+	return nil
+}
+
+// printPlatformAudit prints what the check of every log found.
+func (c *CLI) printPlatformAudit(v *api.PlatformAuditVerify) {
+	for _, b := range v.Breaks {
+		if b.By == "" {
+			fmt.Fprintf(c.Stdout, "! A break was accepted on %s. The entry that says by whom can't be read.\n", when(b.At))
+		} else {
+			fmt.Fprintf(c.Stdout, "! %q accepted a break on %s: %q\n", b.By, when(b.At), b.Reason)
+		}
+	}
+	fmt.Fprintf(c.Stdout, "log id: %s\n", orDash(v.LogID))
+	for _, w := range v.Witnesses {
+		log := "organisation " + w.Org
+		if w.Org == api.PlatformSessionOrg {
+			log = "the platform's log"
+		}
+		fmt.Fprintf(c.Stdout, "node %s holds %s up to entry %d (asked %s)\n", w.Node, log, w.Seq, when(w.At))
+		if w.Stale {
+			fmt.Fprintf(c.Stdout, "  ! node %s has not asked for over an hour\n", w.Node)
+		}
+		if len(w.Conflicts) > 0 {
+			fmt.Fprintf(c.Stdout, "  ! node %s saw entries %v of it that the log doesn't have now as it saw them\n", w.Node, w.Conflicts)
+		}
+	}
+	if v.State == "intact" {
+		fmt.Fprintln(c.Stdout, "all audit logs are intact")
+		return
+	}
+	for _, p := range v.Problems {
+		where := "all logs"
+		if p.Org != "" {
+			if where = "organisation " + p.Org; p.Org == api.PlatformSessionOrg {
+				where = "the platform's log"
+			}
+			if p.From > 0 {
+				where += fmt.Sprintf(", entries %d to %d", p.From, p.To)
+			}
+		}
+		fmt.Fprintf(c.Stdout, "  - %s: %s\n", where, p.Reason)
+	}
+	for _, s := range v.Foreign {
+		fmt.Fprintf(c.Stdout, "  - in the database: %s\n", s)
+	}
+	if !v.LastIntact.IsZero() {
+		fmt.Fprintf(c.Stdout, "The server's last check that found nothing wrong was on %s.\n", when(v.LastIntact))
+	}
+	if v.Hint != "" {
+		fmt.Fprintln(c.Stdout, v.Hint)
+	}
 }

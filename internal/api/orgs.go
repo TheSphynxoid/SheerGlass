@@ -639,6 +639,9 @@ func revokeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, accoun
 type MemberChange struct {
 	TokensRevoked   int `json:"tokens_revoked"`
 	SessionsRevoked int `json:"sessions_revoked"`
+	// InvitesRevoked are the open invites the member made that its access
+	// no longer lets it make.
+	InvitesRevoked int `json:"invites_revoked"`
 }
 
 // actorBy is who a binding or an invite is made by: the acting account,
@@ -799,7 +802,11 @@ func changeAccess(ctx context.Context, tx *store.Store, sc *store.Scoped, acc st
 	}
 	var ch MemberChange
 	var err error
-	ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, !managesTokens(bs))
+	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, !managesTokens(bs)); err != nil {
+		return MemberChange{}, false, err
+	}
+	p := principalOf(sc.Org(), acc.ID, bs)
+	ch.InvitesRevoked, err = voidInvites(ctx, sc, acc.ID, &p, time.Now())
 	return ch, true, err
 }
 
@@ -828,6 +835,12 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 	}
 	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
+	}
+	if readsSecrets(roleSet(req.Role)) {
+		// The member would read the values (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return MemberChange{}, err
+		}
 	}
 	scope, err := s.scope(ctx, a, authz.MembersManage)
 	if err != nil {
@@ -964,6 +977,9 @@ func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.S
 	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, true); err != nil {
 		return MemberChange{}, err
 	}
+	if ch.InvitesRevoked, err = voidInvites(ctx, sc, acc.ID, nil, time.Now()); err != nil {
+		return MemberChange{}, err
+	}
 	_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: account,
 		Data: withData(map[string]any{"role": accessLine(bs, names), "tokens_revoked": ch.TokensRevoked, "sessions_revoked": ch.SessionsRevoked}, extra)})
 	return ch, err
@@ -1095,6 +1111,12 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) 
 	if err := validRole(r); err != nil {
 		return "", err
 	}
+	if readsSecrets(roleSet(r)) {
+		// Whoever accepts it reads the values (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return "", err
+		}
+	}
 	// The caller's access is read in the invite's own transaction, so a
 	// demotion cannot land between the check and the insert.
 	check := func(tx *store.Store) error {
@@ -1134,8 +1156,35 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 	if err := checkReason(reason); err != nil {
 		return "", err
 	}
+	// An operator reaches the platform secrets (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return "", err
+	}
 	data := map[string]any{"inviter": a.Name, "org": a.Org, "reason": reason}
-	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
+	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data,
+		func(tx *store.Store) error { return freshOperator(ctx, tx, a) })
+}
+
+// outlivesNoParent refuses a token that would expire after (or never, when
+// expires is zero) the token a calls with: a token never makes one that
+// outlives it. A sign-in's own token (sheerglass login) and a web session
+// are the person, signed in: what they make may last as long as they ask.
+func outlivesNoParent(ctx context.Context, tx *store.Store, a Actor, expires time.Time) error {
+	if a.TokenHash == "" {
+		return nil
+	}
+	parent, err := tx.APIToken(ctx, a.TokenHash)
+	if err != nil {
+		return err
+	}
+	if parent.ExpiresAt.IsZero() || strings.HasPrefix(parent.Name, signInPrefix) && parent.Kind == kindPersonal {
+		return nil
+	}
+	if expires.IsZero() || expires.After(parent.ExpiresAt) {
+		return serviceErr(KindForbidden, "forbidden: this token expires %s, and a token it makes can't outlive it: ask for an expiry before then, or make it signed in (sheerglass login, or the Tokens page)",
+			parent.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // CreateToken issues an API token in a's org. A personal token acts as the
@@ -1187,6 +1236,12 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		return "", serviceErr(KindForbidden,
 			"forbidden: a personal token needs an account; run `sheerglassd claim-owner` on the server first, or create an integration token")
 	}
+	if scopesReadSecrets(req.Scopes) {
+		// The token would read the values on its own (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return "", err
+		}
+	}
 	tok, err := newToken()
 	if err != nil {
 		return "", err
@@ -1217,6 +1272,9 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		}
 		if req.Integration && !allows(p, a.Org, authz.TokensManage) {
 			return serviceErr(KindForbidden, "forbidden: creating an integration token needs the %s permission", authz.TokensManage)
+		}
+		if err := outlivesNoParent(ctx, tx, a, t.ExpiresAt); err != nil {
+			return err
 		}
 		// The apps, by the caller's access now: one it does not reach
 		// answers as an unknown one.

@@ -43,7 +43,7 @@ func TestOffboxDefaultCopiesAppBackupsOffTheBox(t *testing.T) {
 	if targetNames(db) != "local,b2" || targetNames(media) != "local,b2" {
 		t.Fatalf("with the default: db %s, media %s (effects %q)", targetNames(db), targetNames(media), res.Effects)
 	}
-	if b2 := db.Targets[1]; b2.Repo != "s3:https://s3.example.com/bucket" || b2.Password != b2Password || !b2.Offbox {
+	if b2 := db.Targets[1]; b2.Repo != "rest:https://backup.example.com/bucket" || b2.Password != b2Password || !b2.Offbox {
 		t.Errorf("b2 target %+v", b2)
 	}
 	noSecretsIn(t, f, res)

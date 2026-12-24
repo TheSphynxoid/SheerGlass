@@ -76,7 +76,7 @@ func TestPublicActorsNeverOperators(t *testing.T) {
 		t.Errorf("principal.as: private %v, public %v", p.as(priv).Operator, p.as(pub).Operator)
 	}
 	op := Actor{Org: org, Name: "opal", Account: id, Operator: true}
-	if err := svc.SetPlatformSecret(pub, op, "TUNNEL_TOKEN", "another-tunnel-token"); err == nil {
+	if _, err := svc.SetPlatformSecret(pub, op, "TUNNEL_TOKEN", "another-tunnel-token"); err == nil {
 		t.Error("SetPlatformSecret took a public request")
 	}
 	if vaultHas(t, f, org, "TUNNEL_TOKEN") {

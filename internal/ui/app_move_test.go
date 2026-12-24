@@ -294,8 +294,10 @@ func TestAppPageMovePlan(t *testing.T) {
 	if !appExists(t, f.secretsFixture, fixtureOrg, "shop") || len(f.auditOf(t, "app.move")) != before {
 		t.Fatal("an unticked confirmation of another plan moved the app")
 	}
-	// A digest of another plan: refused by the service, nothing moved.
-	bad := url.Values{"to": {"acme"}, "name": {"perline"}, "plan": {"sha256:" + strings.Repeat("0", 64)}, "understand": {"yes"}}
+	// A digest of another plan: refused by the service, nothing moved. The
+	// switch to this organisation ended the proof: the code goes with it.
+	bad := url.Values{"to": {"acme"}, "name": {"perline"}, "plan": {"sha256:" + strings.Repeat("0", 64)}, "understand": {"yes"},
+		"code": {totpAt(f.dana.Secret, f.clock.next())}}
 	if res, bb := f.hxPost(t, "/apps/shop/move", bad); res.StatusCode != http.StatusConflict || !strings.Contains(bb, "changed since it was planned") {
 		t.Errorf("another digest = %d %s", res.StatusCode, bb)
 	}
@@ -380,5 +382,36 @@ func TestMovePageOffersOnlyOwnedOrgs(t *testing.T) {
 	}
 	if !appExists(t, f.secretsFixture, fixtureOrg, "shop") {
 		t.Error("a refused move moved shop")
+	}
+}
+
+// Past the proof, the move's confirmation asks for a code, refuses without
+// one and moves with one; the plan alone asks for nothing.
+func TestMoveAsksForTheProof(t *testing.T) {
+	f := newMoveUI(t)
+	f.ui.now = f.clock.Now
+	f.signInHere(t)
+	f.clock.mu.Lock()
+	f.clock.t = f.clock.t.Add(api.SecretsProofFor + time.Minute)
+	f.clock.mu.Unlock()
+	res, pb := f.hxGet(t, "/apps/shop/move?to=acme&name=perline")
+	if res.StatusCode != http.StatusOK || !strings.Contains(pb, `name="code"`) {
+		t.Fatalf("the plan past the proof = %d, with no field for a code", res.StatusCode)
+	}
+	m := digestRE.FindStringSubmatch(pb)
+	if m == nil {
+		t.Fatal("the plan carries no digest")
+	}
+	form := url.Values{"to": {"acme"}, "name": {"perline"}, "plan": {m[1]}, "understand": {"yes"}}
+	res, nb := f.hxPost(t, "/apps/shop/move", form)
+	if res.StatusCode != http.StatusForbidden || !strings.Contains(nb, "enter a code from your authenticator first") {
+		t.Errorf("a move past the proof = %d %.300s", res.StatusCode, nb)
+	}
+	if !appExists(t, f.secretsFixture, fixtureOrg, "shop") {
+		t.Fatal("a move past the proof moved the app")
+	}
+	form.Set("code", totpAt(f.dana.Secret, f.clock.next()))
+	if res, db := f.hxPost(t, "/apps/shop/move", form); res.StatusCode != http.StatusOK {
+		t.Errorf("a move with a code = %d %.300s", res.StatusCode, db)
 	}
 }

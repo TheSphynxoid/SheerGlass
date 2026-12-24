@@ -14,6 +14,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
 
 // StateFile, in the agent's state dir, keeps each job's last run times so a
@@ -86,6 +87,13 @@ type due struct {
 // SetJobs and Request may be called from any goroutine; the work runs in
 // Run's (or the caller of Tick's) goroutine.
 type Scheduler struct {
+	// Secrets returns the held assignment's secret values (its containers'
+	// env), which a tool's text may quote. It is asked only when an error's
+	// text is to be logged or reported, and nothing it returns is kept
+	// beyond that: the scheduler holds no app secret between runs. An
+	// error from it withholds the text. Nil: no app secrets.
+	Secrets func() ([]string, error)
+
 	Restic   *Restic
 	Exec     Execer
 	DataRoot string // volume jobs' paths lie under <DataRoot>/volumes
@@ -138,6 +146,8 @@ type Scheduler struct {
 	// repoChecked is each repository's data check done in this round of
 	// work (a Tick or a Check), shared by the checks of its resources.
 	repoChecked map[string]error
+	// namesMigrated: migrateNames has run (once there were jobs).
+	namesMigrated bool
 }
 
 // NewScheduler returns a Scheduler that reports results through report.
@@ -176,6 +186,32 @@ func (s *Scheduler) SetJobs(jobs []model.BackupJob) {
 	s.mu.Lock()
 	s.jobs = append([]model.BackupJob(nil), jobs...)
 	s.mu.Unlock()
+}
+
+// scrubbed is text without the held assignment's secret values (Secrets)
+// and the jobs' targets' passwords, in every form (redact.Secrets). The
+// values live for this call only. When they can't be told, nothing of the
+// text goes on.
+func (s *Scheduler) scrubbed(text string) string {
+	if text == "" {
+		return ""
+	}
+	var values []string
+	if s.Secrets != nil {
+		v, err := s.Secrets()
+		if err != nil {
+			return redact.Marker
+		}
+		values = v
+	}
+	s.mu.Lock()
+	for _, j := range s.jobs {
+		for _, t := range j.Targets {
+			values = append(values, t.Password)
+		}
+	}
+	s.mu.Unlock()
+	return redact.New(values...).Text(text)
 }
 
 // Request queues an on-demand run. A request id already seen is ignored,
@@ -250,6 +286,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	jobs, reqs := s.jobs, s.reqs
 	s.reqs = nil
 	s.mu.Unlock()
+	s.migrateNames(jobs)
 
 	startup := !s.started
 	s.started = true
@@ -353,7 +390,7 @@ func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup b
 				continue
 			}
 			if err := s.pruneHeld(ctx, t); err != nil {
-				s.logf("sheerglass-agent: prune of target %s failed: %s", t.Name, scrubTargets(err, j))
+				s.logf("sheerglass-agent: prune of target %s failed: %s", t.Name, s.scrubbed(scrubTargets(err, j)))
 				continue
 			}
 			st.LastPrune = s.now()
@@ -413,7 +450,8 @@ func (s *Scheduler) missed(jobs []model.BackupJob, startup bool) map[string]catc
 
 // isDue reports whether work k on schedule spec is due at now, and moves
 // it to its next time. Work first seen (or whose schedule changed) is only
-// scheduled.
+// scheduled. A schedule with no next time (the 30th of February) is never
+// due: its zero time is no time past.
 func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 	sched, err := cron.ParseStandard(spec)
 	if err != nil {
@@ -425,7 +463,7 @@ func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 		s.next[k] = due{at: sched.Next(now), spec: spec}
 		return false
 	}
-	if now.Before(d.at) {
+	if d.at.IsZero() || now.Before(d.at) {
 		return false
 	}
 	s.next[k] = due{at: sched.Next(now), spec: spec}
@@ -436,6 +474,7 @@ func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 // returns them.
 func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
 	s.load()
+	s.migrateJobs()
 	return s.backup(ctx, j, "")
 }
 
@@ -443,6 +482,7 @@ func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
 // reports the results and returns them.
 func (s *Scheduler) Check(ctx context.Context, j model.BackupJob, full bool) []Result {
 	s.load()
+	s.migrateJobs()
 	s.repoChecked = nil
 	return s.check(ctx, j, full, "")
 }
@@ -494,7 +534,7 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID string, err error) Result {
 	r := Result{RequestID: reqID, Org: j.Org, App: j.App, Resource: j.Resource, Target: t.Name, Kind: kind, OK: err == nil, At: s.now().UTC()}
 	if err != nil {
-		r.Error = scrubTargets(err, j)
+		r.Error = s.scrubbed(scrubTargets(err, j))
 		s.logf("sheerglass-agent: %s of %s/%s on %s failed: %s", kind, j.App, j.Resource, t.Name, r.Error)
 	}
 	return r
@@ -504,10 +544,11 @@ func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID 
 // Restic's errors are scrubbed already; this catches one target's password
 // in another's message.
 func scrubTargets(err error, j model.BackupJob) string {
+	pws := make([]string, 0, len(j.Targets))
 	for _, o := range j.Targets {
-		err = scrub(err, o.Password)
+		pws = append(pws, o.Password)
 	}
-	return err.Error()
+	return scrub(err, pws...).Error()
 }
 
 // finish persists the state and reports out.
@@ -573,6 +614,14 @@ func (s *Scheduler) flushBackups(ctx context.Context) {
 		}
 		s.pending = s.pending[1:]
 	}
+}
+
+// migrateJobs is migrateNames of the jobs set now.
+func (s *Scheduler) migrateJobs() {
+	s.mu.Lock()
+	jobs := s.jobs
+	s.mu.Unlock()
+	s.migrateNames(jobs)
 }
 
 func (s *Scheduler) stateOf(k string) *jobState {

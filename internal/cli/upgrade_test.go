@@ -125,7 +125,7 @@ func upgradeCLI(t *testing.T, r *sshRunner) (*CLI, *bytes.Buffer, string) {
 func TestUpgradeStagesRunsAndCleansUp(t *testing.T) {
 	r := &sshRunner{stage: "/home/ubuntu/sg-stage/upgrade.Ab12Cd34"}
 	c, out, dir := upgradeCLI(t, r)
-	if code := c.Run(context.Background(), []string{"upgrade", "--ssh", "ubuntu@box", "--from", dir, "--agent-only"}); code != 0 {
+	if code := c.Run(context.Background(), []string{"upgrade", "--ssh", "ubuntu@box", "--from", dir, "--agent-only", "--max-pause", "5m"}); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 	var got []string
@@ -138,7 +138,7 @@ func TestUpgradeStagesRunsAndCleansUp(t *testing.T) {
 		`ssh -- ubuntu@box mkdir -p "$HOME/sg-stage" && mktemp -d "$HOME/sg-stage/upgrade.XXXXXXXX"`,
 		"scp -q -- sheerglassd sheerglass-agent ubuntu@box:" + r.stage + "/",
 		"ssh -- ubuntu@box chmod 0755 " + r.stage + "/sheerglassd " + r.stage + "/sheerglass-agent && sudo -n systemd-run --unit=sheerglass-upgrade --collect --wait --pipe --quiet " +
-			r.stage + "/sheerglassd upgrade --stage " + r.stage + " --agent-only",
+			r.stage + "/sheerglassd upgrade --stage " + r.stage + " --agent-only --max-pause 5m0s",
 		"ssh -- ubuntu@box rm -rf -- " + r.stage,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

@@ -20,6 +20,7 @@ import (
 	sheerglass "github.com/TheSphynxoid/sheerglass"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
@@ -467,7 +468,7 @@ func (u *updater) pruneStages() {
 			continue
 		}
 		p := filepath.Join(u.paths.StateDir, e.Name())
-		if err := os.RemoveAll(p); err != nil {
+		if err := removeAllInFolder(p); err != nil {
 			u.logf("upgrade request: pruning %s: %v", p, err)
 		} else {
 			u.logf("upgrade request: pruned %s", p)
@@ -484,7 +485,11 @@ func (u *updater) schemaVersion(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return store.SchemaVersion(ctx, filepath.Join(cfg.StateDir, stateDB))
+	db := filepath.Join(cfg.StateDir, stateDB)
+	if err := safefile.PlainFile(db); err != nil {
+		return 0, err
+	}
+	return store.SchemaVersion(ctx, db)
 }
 
 // loadSource reads release.yaml and, when it names one, the token file.
@@ -608,9 +613,16 @@ func newStatusReporter(p, to string) *statusReporter {
 	return r
 }
 
-func (r *statusReporter) start() {
+func (r *statusReporter) start() { r.progress("") }
+
+// progress reports that the upgrade goes on, with msg for who waits for it.
+func (r *statusReporter) progress(msg string) {
 	s := r.base
 	s.State, s.At = upgrade.StateUpgrading, time.Now().UTC()
+	for _, sec := range r.secrets {
+		msg = strings.ReplaceAll(msg, sec, "***")
+	}
+	s.Message = msg
 	if err := upgrade.WriteStatus(r.path, s); err != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd upgrade: writing %s: %v\n", r.path, err)
 	}

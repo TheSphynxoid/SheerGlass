@@ -250,6 +250,7 @@ func TestLastUsedFailureDoesNotFailTheRequest(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// A failing update is logged, not returned.
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER no_last_used BEFORE UPDATE OF last_used ON api_tokens
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
 		t.Fatal(err)

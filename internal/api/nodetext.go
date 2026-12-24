@@ -15,7 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -134,13 +137,14 @@ var (
 	requestForm = re(`^br-[0-9a-f]{1,32}$`)
 	imageRef    = re(`^(\[[0-9A-Fa-f:.]{2,45}\])?[A-Za-z0-9:][A-Za-z0-9._:/@-]*$`)
 	imageID     = re(`^(sha256:)?[0-9a-f]{1,64}$`)
+	digestForm  = re(`^sha256:[0-9a-f]{64}$`)
 )
 
 // Docker's container and health states.
 var (
 	containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 	healthStates    = []string{"none", "starting", "healthy", "unhealthy"}
-	eventKinds      = []string{"assignment.rejected", "apply.failed", eventKindRuntime} // the agent's
+	eventKinds      = []string{eventRejected, eventApplyFailed, eventKindRuntime} // the agent's
 	diskNames       = []string{"docker", "data"}
 )
 
@@ -170,6 +174,67 @@ func takeList(in []string, form *regexp.Regexp) []string {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(in), func(v string) bool { return !form.MatchString(v) })
+}
+
+// takeSchemes is the backends of in that read access keys from the
+// environment (backup.IsKeyedScheme, an exact name), once each, and no more
+// than there are: nothing else is kept.
+func takeSchemes(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if len(out) == backup.KeyedSchemes() {
+			break
+		}
+		if backup.IsKeyedScheme(s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// maxReportImages is the most images a report's intake takes.
+const maxReportImages = 4096
+
+// takeImages is what a node had of its containers' images: an entry naming
+// a container that has a container's name, with a digest that has a
+// digest's form (else none); nil stays nil.
+func takeImages(in []ImageReport) []ImageReport {
+	if in == nil {
+		return nil
+	}
+	out := []ImageReport{}
+	for _, im := range in {
+		if len(out) == maxReportImages {
+			break
+		}
+		if dockerName.MatchString(im.Container) {
+			im.Digest = formed(im.Digest, digestForm)
+			out = append(out, im)
+		}
+	}
+	return out
+}
+
+// maxNetworkConflicts is the most network conflicts a report's intake takes.
+const maxNetworkConflicts = 256
+
+// takeConflicts is what a node says of its networks in conflict: an entry
+// naming a network of its assignment (known), with a range that is an
+// address range written as netip writes it, once each; nothing else is
+// kept.
+func takeConflicts(in []NetworkConflict, known map[string]bool) []NetworkConflict {
+	var out []NetworkConflict
+	for _, c := range in {
+		if len(out) == maxNetworkConflicts {
+			break
+		}
+		p, err := netip.ParsePrefix(c.Range)
+		if err != nil || p.Masked().String() != c.Range || !dockerName.MatchString(c.Network) || !known[c.Network] || slices.Contains(out, c) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // takeDisks is the first figures of each disk an agent measures.
@@ -209,18 +274,68 @@ var containerPrefix = re(`^container (\S+): (.*)$`)
 // The agent names the container an error is about, but for that container's
 // own; an error of the whole assignment, which every container gets, is
 // worded as such. names are the node's.
+//
+// The agent marks the error once (NotAppliedPrefix); a mark repeated is
+// read as one, in a loop, and only after the text is known to be short
+// enough to be read at all, and charged to its report's budget.
 func takeContainerError(raw outsideText, s subject, names []string) string {
+	return readContainerError(raw, s, about{names: names})
+}
+
+// readContainerError is takeContainerError with a's budget.
+func readContainerError(raw outsideText, s subject, a about) string {
 	text := raw.raw()
 	if text == "" {
 		return ""
+	}
+	rest, notApplied := strings.CutPrefix(text, NotAppliedPrefix)
+	if !notApplied {
+		if len(text) > maxNodeText {
+			return reasonUnknown
+		}
+		if !a.budget.charge(text) {
+			return reasonUnread
+		}
+		return containerReason(text, s, a)
+	}
+	if len(rest) > maxNodeText {
+		return notAppliedYet + reasonUnknown
+	}
+	if !a.budget.charge(rest) {
+		return notAppliedYet + reasonUnread
+	}
+	for strings.HasPrefix(rest, NotAppliedPrefix) {
+		rest = rest[len(NotAppliedPrefix):]
+	}
+	why := containerReason(rest, s, a)
+	if why == "" {
+		why = reasonOther
+	}
+	return notAppliedYet + why
+}
+
+// maxNodeText is the longest text from a node that is read at all: a
+// reason's (maxReasonText) and the agent's prefixes before it. A longer one
+// has no reason SheerGlass can tell.
+const maxNodeText = maxReasonText + 1<<10
+
+// containerReason is takeContainerError of text without the not-applied
+// mark.
+func containerReason(text string, s subject, a about) string {
+	if text == "" {
+		return ""
+	}
+	if len(text) > maxNodeText {
+		return reasonUnknown
 	}
 	if m := containerPrefix.FindStringSubmatch(text); m != nil {
 		if m[1] != s.name && m[1] != s.prior {
 			return reasonOther
 		}
-		return classify(m[2], s, about{names: names})
+		return classify(m[2], s, a)
 	}
-	return classify(text, s, about{names: names, assigned: isAssignments(text)})
+	a.assigned = isAssignments(text)
+	return classify(text, s, a)
 }
 
 // startPrefix is how the agent begins the error of a run that did not start.
@@ -255,6 +370,7 @@ type nodeKnows struct {
 	containers        map[string]subject // by name, and by a pending rename's old name
 	networks, volumes map[string]bool
 	names             []string // all of them, and the images' forms
+	budget            *textBudget
 }
 
 // readNodeKnows reads it through tx; a node with no assignment knows none.
@@ -311,30 +427,28 @@ func (k nodeKnows) container(name string, gen int64) (subject, bool) {
 // takeReport is in with every text from outside replaced by SheerGlass's
 // own words. The upgrade outcome is not in it (takeUpgrade).
 func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string, in reportIn) Report {
-	rep := in.Report
-	rep.Upgrade = nil
+	rep, _ := s.takeReportOf(ctx, tx, nodeID, in)
+	return rep
+}
+
+// takeReportOf is takeReport, and the generation of the assignment whose
+// names its words use (-1 when it could not be read: the words name none).
+func (s *Service) takeReportOf(ctx context.Context, tx *store.Store, nodeID string, in reportIn) (Report, int64) {
 	k, err := readNodeKnows(ctx, tx, nodeID)
+	if reportWordingHook != nil {
+		reportWordingHook(in.Generation)
+	}
+	gen := k.generation
 	if err != nil {
-		// The sentences then name nothing.
+		// The sentences then name nothing, whatever the generation.
 		log.Printf("sheerglassd: node %s: its assignment could not be read for its report's reasons: %v", nodeID, err)
+		gen = -1
 	}
-	if in.Containers != nil {
-		rep.Containers = make([]ContainerState, len(in.Containers))
-	}
-	for i, c := range in.Containers {
-		subj, _ := k.container(c.Name, rep.Generation)
-		st := c.ContainerState
-		st.Error = takeContainerError(c.Error, subj, k.names)
-		st.State, st.Health = listed(st.State, containerStates, unknownState), listed(st.Health, healthStates, "")
-		rep.Containers[i] = st
-	}
-	rep.Containers = slices.DeleteFunc(rep.Containers, func(c ContainerState) bool { return !dockerName.MatchString(c.Name) })
-	rep.Volumes = slices.DeleteFunc(slices.Clone(in.Volumes), func(v VolumeUsage) bool { return !dockerName.MatchString(v.Name) })
-	rep.RegistryHosts = takeList(in.RegistryHosts, hostForm)
-	rep.Disks = takeDisks(in.Disks)
-	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
-		rep.EdgeGateway = ""
-	}
+	k.budget = newTextBudget()
+	rep := plainReport(in, func(c containerStateIn) string {
+		subj, _ := k.container(c.Name, in.Generation)
+		return readContainerError(c.Error, subj, about{budget: k.budget, names: k.names})
+	})
 	if in.Events != nil {
 		rep.Events = make([]Event, len(in.Events))
 	}
@@ -343,11 +457,81 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 		rep.Events[i].Message = k.takeEvent(e)
 		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
 	}
+	// Only of the networks its assignment names: the names are the
+	// server's.
+	rep.NetworkConflicts = takeConflicts(in.NetworkConflicts, k.networks)
+	if k.budget.unread > 0 {
+		// Counts and the node's id only: none of its text.
+		logOnce("sheerglassd: api: node " + nodeID + ": a report of it was too large to read whole; the reasons past its first " +
+			strconv.Itoa(reportTextBudget>>10) + " KiB were not read")
+	}
+	return rep, gen
+}
+
+// reportWordingHook, when set (tests), runs as a report's words are made,
+// once its node's assignment is read, with the generation the report says
+// it applied.
+var reportWordingHook func(gen int64)
+
+// failedAt reports, for a generation, whether in tells that it was not
+// applied, or not all of it; a failure that names no generation counts as
+// any's. in's events are read once, here, outside the report's transaction.
+func failedAt(in reportIn) func(gen int64) bool {
+	anyGen := false
+	var gens []int64
+	for _, e := range in.Events {
+		if e.Kind != eventApplyFailed && e.Kind != eventRejected {
+			continue
+		}
+		m := generationPrefix.FindStringSubmatch(e.Message.raw())
+		if m == nil {
+			anyGen = anyGen || e.Kind == eventApplyFailed
+			continue
+		}
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil {
+			anyGen = true
+			continue
+		}
+		gens = append(gens, n)
+	}
+	return func(gen int64) bool { return anyGen || slices.Contains(gens, gen) }
+}
+
+// plainReport is in without its events and its upgrade's outcome: what has the
+// form it should have, and why for each container's error.
+func plainReport(in reportIn, why func(containerStateIn) string) Report {
+	rep := in.Report
+	rep.Upgrade, rep.Events = nil, nil
+	if in.Containers != nil {
+		rep.Containers = make([]ContainerState, len(in.Containers))
+	}
+	for i, c := range in.Containers {
+		st := c.ContainerState
+		st.Error = why(c)
+		st.State, st.Health = listed(st.State, containerStates, unknownState), listed(st.Health, healthStates, "")
+		rep.Containers[i] = st
+	}
+	rep.Containers = slices.DeleteFunc(rep.Containers, func(c ContainerState) bool { return !dockerName.MatchString(c.Name) })
+	rep.Volumes = slices.DeleteFunc(slices.Clone(in.Volumes), func(v VolumeUsage) bool { return !dockerName.MatchString(v.Name) })
+	rep.RegistryHosts = takeList(in.RegistryHosts, hostForm)
+	rep.Disks = takeDisks(in.Disks)
+	rep.BackupKeysMissing = takeSchemes(in.BackupKeysMissing)
+	rep.Images = takeImages(in.Images)
+	rep.NetworkConflicts = nil // takeReportOf, which knows the node's networks
+	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
+		rep.EdgeGateway = ""
+	}
 	return rep
 }
 
-// eventKindRuntime is the kind of the driver's account of an apply.
-const eventKindRuntime = "runtime"
+// The kinds of an agent's events: an assignment it refused, one it could not
+// apply, and the driver's account of an apply.
+const (
+	eventRejected    = "assignment.rejected"
+	eventApplyFailed = "apply.failed"
+	eventKindRuntime = "runtime"
+)
 
 var generationPrefix = re(`^(?:persisted )?generation (\d+)(?: not applied)?: (.*)$`)
 
@@ -359,6 +543,15 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 	if text == "" {
 		return ""
 	}
+	if len(text) > maxNodeText {
+		if e.Kind == eventKindRuntime {
+			return eventUnknown
+		}
+		return reasonUnknown
+	}
+	if !k.budget.charge(text) {
+		return reasonUnread
+	}
 	if e.Kind == eventKindRuntime {
 		for _, f := range eventForms {
 			if m := f.match.FindStringSubmatch(text); m != nil {
@@ -367,7 +560,7 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 		}
 		// The agent's own listing failure has this kind too. It is logged.
 		if rest, ok := strings.CutPrefix(text, "cannot "); ok {
-			if why := classify(rest, subject{}, about{names: k.names}); why != reasonUnknown {
+			if why := classify(rest, subject{}, about{budget: k.budget, names: k.names}); why != reasonUnknown {
 				return why
 			}
 		}
@@ -382,14 +575,14 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 	}
 	m := containerPrefix.FindStringSubmatch(text)
 	if m == nil {
-		return classify(text, subject{}, about{names: k.names, assigned: true})
+		return classify(text, subject{}, about{budget: k.budget, names: k.names, assigned: true})
 	}
 	subj, ok := k.container(m[1], gen)
 	who := "A container"
 	if ok {
 		who = subj.name
 	}
-	return who + ": " + classify(m[2], subj, about{names: k.names})
+	return who + ": " + classify(m[2], subj, about{budget: k.budget, names: k.names})
 }
 
 // eventForm is one thing the driver says it did. In say, {c}, {d}, {n} and
@@ -458,7 +651,7 @@ func (k nodeKnows) fill(f eventForm, m []string) string {
 	}
 	var why string
 	if w := group("why"); w != "" {
-		why = classify(w, subject{}, about{names: k.names, unlogged: true})
+		why = classify(w, subject{}, about{budget: k.budget, names: k.names, unlogged: true})
 	}
 	return capital(strings.NewReplacer("{c}", container(group("c")), "{d}", container(group("d")),
 		"{n}", named("network", group("n"), k.networks), "{v}", named("volume", group("v"), k.volumes),
@@ -477,11 +670,27 @@ var (
 	driverSays = re(`^(\S+ exited with code \d+|container is not (managed by sheerglass|running)|container \S+ is managed by sheerglass|container (is managed by sheerglass|has no config)|container name "|container "[^"]*" is managed|empty command|"[^"]*" is not allowed)`)
 )
 
+// maxToolTextRead is how much of a tool's error text is read: its first
+// 16 KiB, of which the first maxRunError bytes are kept once redacted. The
+// redaction's cost grows with the text times the secrets' forms, so what is
+// read is bounded whatever the node sends.
+const maxToolTextRead = 16 << 10
+
 // takeToolText is the error of a backup, a check or an import about app
 // (see redactError), redacted and then cut to maxRunError. One that quotes
-// Docker is replaced as a whole by the reason.
+// Docker is replaced as a whole by the reason. Only its first
+// maxToolTextRead bytes are read: the redaction takes out the start of a
+// secret that a cut leaves at the end (redact.Set). It is called outside
+// any transaction (TestNoNodeTextInATransaction).
 func (s *Service) takeToolText(ctx context.Context, sc *store.Scoped, app string, raw outsideText) string {
 	text := raw.raw()
+	if len(text) > maxToolTextRead {
+		cut := maxToolTextRead
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
 	for rest := text; ; {
 		at := inContainer.FindStringIndex(rest)
 		if at == nil {
@@ -531,4 +740,115 @@ func (s *Service) takeUpgrade(ctx context.Context, in upgradeRecordIn) *UpgradeR
 	up.From, up.To, up.Backup = formed(up.From, versionForm), formed(up.To, versionForm), formed(up.Backup, pathForm)
 	up.Error = s.redactError(ctx, s.eventScope(s.settings.DefaultOrg(), nil), "", in.Error.raw())
 	return &up
+}
+
+// Text stored before v0.18.0, when a message of Docker's, or of another tool,
+// was kept as it came. Migration 0024 passes each through OldText as it
+// encrypts it: encrypting alone would still show it to every member.
+
+// OldReasonHidden is what is left of a reason from before v0.18.0 that has
+// none of SheerGlass's own.
+const OldReasonHidden = audit.OldReasonHidden
+
+// OldText is what is kept of text, a value of table's column that was written
+// before v0.18.0 (store.Options.OldText). The error of a deployment or a run
+// gets one of SheerGlass's reasons, or OldReasonHidden; that of a backup or an
+// import is OldReasonHidden, since other tools' text has no reasons. A node's
+// report keeps its figures and states, until the next one replaces it. Any
+// other column is kept.
+func OldText(table, column, text string) string {
+	if text == "" {
+		return ""
+	}
+	raw := fromOutside(text)
+	switch table + "." + column {
+	case "deployments.error":
+		return oldDeployError(raw)
+	case "runs.error":
+		return oldReason(takeRunError(raw, ""))
+	case "backup_runs.error", "imports.error":
+		return OldReasonHidden
+	case "imports.result":
+		return oldImportResult(raw)
+	case "node_reports.body":
+		return oldReport(raw)
+	}
+	return text
+}
+
+// oldReason is why, the sentence of an old text, unless it tells nothing.
+func oldReason(why string) string {
+	if strings.HasPrefix(why, reasonUnknown) {
+		return OldReasonHidden
+	}
+	return why
+}
+
+// oldContainer is where an old deployment's error goes on to the next
+// container: they were joined as "<container>: <its error>; ...".
+var oldContainer = re(`(?:^|; )(sg-[a-z0-9_.-]+): `)
+
+// oldDeployError is the reasons of an old deployment's error, each once. It
+// names no container: what looks like one may be a part of a message.
+func oldDeployError(raw outsideText) string {
+	text := raw.raw()
+	at := oldContainer.FindAllStringSubmatchIndex(text, -1)
+	if len(at) == 0 || at[0][0] != 0 {
+		return oldReason(takeContainerError(raw, subject{}, nil))
+	}
+	var names, out []string
+	for _, m := range at {
+		names = append(names, text[m[2]:m[3]])
+	}
+	for i, m := range at {
+		end := len(text)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		why := oldReason(takeContainerError(fromOutside(text[m[1]:end]), subject{name: names[i]}, names))
+		if why != "" && !slices.Contains(out, why) {
+			out = append(out, why)
+		}
+	}
+	if len(out) == 0 {
+		return OldReasonHidden
+	}
+	return strings.Join(out, " ")
+}
+
+// oldImportResult is an old import's result with its figures alone.
+func oldImportResult(raw outsideText) string {
+	var in importResultIn
+	if err := json.Unmarshal([]byte(raw.raw()), &in); err != nil {
+		return ""
+	}
+	res := in.ImportResult
+	if in.Error.given() {
+		res.Error = OldReasonHidden
+	}
+	res.Mismatched = takeList(res.Mismatched, tableForm)
+	if !backup.ValidSnapshotID(res.Snapshot) {
+		res.Snapshot = ""
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// oldReport is an old report without the texts in it. One that does not parse
+// is an empty report.
+func oldReport(raw outsideText) string {
+	var in reportIn
+	if err := json.Unmarshal([]byte(raw.raw()), &in); err != nil {
+		in = reportIn{}
+		in.ContainersUnknown = true
+	}
+	in.PublicKey, in.KeyProof = "", ""
+	b, err := json.Marshal(plainReport(in, func(containerStateIn) string { return "" }))
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }

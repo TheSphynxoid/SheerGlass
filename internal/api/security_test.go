@@ -63,7 +63,7 @@ func newSecFixture(t *testing.T, running string, settings map[string]any) *secFi
 	t.Helper()
 	dir := t.TempDir()
 	s := &secFixture{paths: UpdatePaths{Request: dir + "/request.json", Status: dir + "/status.json", Latest: dir + "/latest.json",
-		Skipped: dir + "/skipped.json", Security: dir + "/security.json"}}
+		Skipped: dir + "/skipped.json", Security: dir + "/security.json", OldBackups: dir + "/old-backups.json"}}
 	s.routeFixture = newRouteFixture(t, func(c *fixtureConf) {
 		c.Version, c.UpdatePaths = running, s.paths
 		for k, v := range settings {
@@ -72,6 +72,9 @@ func newSecFixture(t *testing.T, running string, settings map[string]any) *secFi
 	})
 	s.now = time.Now().UTC().Truncate(time.Second)
 	s.svc.clock = func() time.Time { return s.now }
+	// The list built in is the tests' own, of serial 1, whatever the
+	// release's list holds by now.
+	s.svc.builtinNotice = noticeJSON(t, 1)
 	s.follows(t, running)
 	return s
 }
@@ -1171,5 +1174,43 @@ func TestDamagedSkippedIsSaid(t *testing.T) {
 		if m, n := said(); (n == 1) != auto || strings.Contains(m, "sudo rm ") != auto {
 			t.Errorf("damaged, automatic updates %v: %q, %d", auto, m, n)
 		}
+	}
+}
+
+// Older upgrade backups that wait for the recovery key are said where the
+// operators look: sheerglass status and the Updates page, of the default
+// organisation alone.
+func TestOldBackupsWaitingAreSaid(t *testing.T) {
+	ctx := context.Background()
+	s := newSecFixture(t, "v0.4.0", nil)
+	said := func(o string) (string, []Warning) {
+		info, err := s.svc.UpdateInfo(ctx, adminOf(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.svc.Status(ctx, adminOf(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.OldBackups, warningsOf(st.Warnings, WarnOldBackups)
+	}
+	if m, w := said(org); m != "" || len(w) != 0 {
+		t.Errorf("without a note: %q, %v", m, w)
+	}
+	if err := upgrade.WriteOldBackupsNote(s.paths.OldBackups, 2); err != nil {
+		t.Fatal(err)
+	}
+	m, w := said(org)
+	if !strings.Contains(m, "2 older upgrade backups") || !strings.Contains(m, "sudo sheerglassd check-recovery-key") || len(w) != 1 || w[0].Message != m {
+		t.Errorf("waiting: %q, %v", m, w)
+	}
+	if m, w := said(s.o1); m != "" || len(w) != 0 {
+		t.Errorf("another organisation: %q, %v", m, w)
+	}
+	if err := upgrade.WriteOldBackupsNote(s.paths.OldBackups, 0); err != nil {
+		t.Fatal(err)
+	}
+	if m, w := said(org); m != "" || len(w) != 0 {
+		t.Errorf("once checked: %q, %v", m, w)
 	}
 }

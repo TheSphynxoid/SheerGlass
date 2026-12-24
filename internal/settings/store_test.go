@@ -38,16 +38,8 @@ func newStoreFixture(t *testing.T) storeFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	keyPath := filepath.Join(dir, "master.key")
-	if _, err := secrets.InitMasterKey(keyPath); err != nil {
-		t.Fatal(err)
-	}
-	master, err := secrets.LoadMasterKey(keyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	log := audit.New(st)
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	return storeFixture{s: NewStore(vault, log), st: st, vault: vault, log: log}
 }
 
@@ -221,7 +213,7 @@ func leaks(t *testing.T, f storeFixture, org string, extra ...any) []string {
 			where = append(where, fmt.Sprintf("audit entry %d (%s)", e.Seq, e.Action))
 		}
 	}
-	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT key, value FROM settings`)
+	rows, err := storetest.Read(t, f.st).QueryContext(context.Background(), `SELECT key, value FROM settings`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +426,15 @@ func TestImported(t *testing.T) {
 	if ok, err := f.s.Imported(ctx, allApps(f.st, "other")); err != nil || ok {
 		t.Fatalf("other org = %v, %v", ok, err)
 	}
+	// A damaged marker is a marker still: the server starts, and imports
+	// nothing again.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE audit SET data_enc=(SELECT old_hashes_enc FROM audit WHERE org_id='default')
+		WHERE org_id='default' AND action='settings.imported'`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.s.Imported(ctx, allApps(f.st, "default")); err != nil || !ok {
+		t.Fatalf("damaged = %v, %v", ok, err)
+	}
 }
 
 func TestServerScopeIsIngressPublicTelemetryAndAutoPatch(t *testing.T) {
@@ -515,7 +516,7 @@ func TestHolderLoadError(t *testing.T) {
 func (f storeFixture) localPortRow(t *testing.T, org string) string {
 	t.Helper()
 	var v string
-	err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
+	err := storetest.Read(t, f.st).QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
@@ -633,6 +634,7 @@ func TestCommitRollsBackAfterVaultWrite(t *testing.T) {
 	ctx := context.Background()
 	// The settings.change append is the last write of a commit; make it
 	// fail after the row and the vault write (with its secret.set entry).
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `CREATE TRIGGER fail_settings_change BEFORE INSERT ON audit
 		WHEN NEW.action = 'settings.change' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
 		t.Fatal(err)
@@ -896,4 +898,80 @@ func TestSettingsOtherOrgInvisible(t *testing.T) {
 // all-apps handle.
 func (f storeFixture) snapshot(ctx context.Context, org string) (*Snapshot, error) {
 	return f.s.Snapshot(ctx, allApps(f.st, org))
+}
+
+// A setting that is stored and doesn't open fails the read. The default in
+// its place could, for one, open a listener the owner closed.
+func TestSettingsReadFailureIsAnError(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	for _, v := range []map[string]json.RawMessage{vals(t, "ingress.local_port", 20001), vals(t, "domain", "example.net")} {
+		if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE settings SET value_enc=(SELECT value_enc FROM settings WHERE key='domain')
+		WHERE key='ingress.local_port'`); err != nil {
+		t.Fatal(err)
+	}
+	for what, read := range map[string]func() error{
+		"Snapshot": func() error { _, err := f.s.Snapshot(ctx, allApps(f.st, "default")); return err },
+		"Holder": func() error {
+			_, err := NewHolder("default", f.snapshot).For(ctx, "default")
+			return err
+		},
+	} {
+		err := read()
+		if err == nil || !strings.Contains(err.Error(), "ingress.local_port") {
+			t.Errorf("%s = %v, want an error that names the setting", what, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "example.net") || strings.Contains(err.Error(), "20001")) {
+			t.Errorf("%s: the error carries a value", what)
+		}
+	}
+}
+
+// Two settings that can't be read are repaired by saving each, in either
+// order, or by a reset. Until the last one is, no snapshot is published, so
+// none has a default in the place of a value that is there.
+func TestSaveRepairsADamagedSetting(t *testing.T) {
+	ctx := context.Background()
+	fix := map[string]map[string]json.RawMessage{
+		"ingress.local_port": vals(t, "ingress.local_port", 20002), "domain": vals(t, "domain", "example.org"),
+	}
+	reset := map[string]map[string]json.RawMessage{
+		"ingress.local_port": {"ingress.local_port": json.RawMessage("null")}, "domain": {"domain": json.RawMessage("null")},
+	}
+	for name, how := range map[string]map[string]map[string]json.RawMessage{"save": fix, "reset": reset} {
+		for _, order := range [][2]string{{"domain", "ingress.local_port"}, {"ingress.local_port", "domain"}} {
+			t.Run(name+" "+order[0]+" first", func(t *testing.T) {
+				f := newStoreFixture(t)
+				sc := allApps(f.st, "default")
+				for _, v := range []map[string]json.RawMessage{vals(t, "ingress.local_port", 20001), vals(t, "domain", "example.net"), vals(t, "registry", "ghcr.io/x")} {
+					if _, _, err := f.s.Commit(ctx, "owner", sc, v); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE settings SET value_enc=(SELECT value_enc FROM settings WHERE key='registry')
+					WHERE key IN ('ingress.local_port','domain')`); err != nil {
+					t.Fatal(err)
+				}
+				h := NewHolder("default", f.snapshot)
+				then := 0
+				snap, changes, err := f.s.Save(ctx, "owner", sc, how[order[0]], h, func(old, _ *Snapshot, _ []Change) { then++ })
+				if err != nil || len(changes) != 1 || !changes[0].Unread || !slices.Equal(snap.Unread, []string{order[1]}) {
+					t.Fatalf("the first: %+v, %v", changes, err)
+				}
+				if _, err := h.For(ctx, "default"); err == nil || !strings.Contains(err.Error(), order[1]) || then != 0 {
+					t.Errorf("with %s still damaged: %v, applied %d times", order[1], err, then)
+				}
+				if snap, _, err = f.s.Save(ctx, "owner", sc, how[order[1]], h, func(old, _ *Snapshot, _ []Change) { then++ }); err != nil || len(snap.Unread) != 0 || then != 1 {
+					t.Fatalf("the second: %v, applied %d times", err, then)
+				}
+				if got, err := h.For(ctx, "default"); err != nil || got.Registry != "ghcr.io/x" || (name == "save") != (got.Domain == "example.org") {
+					t.Errorf("the settings after it: %+v, %v", got, err)
+				}
+			})
+		}
+	}
 }

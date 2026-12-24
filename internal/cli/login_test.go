@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base32"
 	"encoding/binary"
@@ -93,12 +92,8 @@ func newSignInServer(t *testing.T, opts ...func(*api.Options)) *signInServer {
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
 	clock := &fakeClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
-	o := api.Options{Store: st, Audit: log, Vault: secrets.New(log, master), Now: clock.Now}
+	o := api.Options{Store: st, Audit: log, Vault: secrets.New(log), Now: clock.Now}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -484,7 +479,7 @@ func TestLoginAppScopedMember(t *testing.T) {
 	secret := s.account(t, "pat", api.RoleViewer)
 	owner := api.OwnerActor(api.DefaultOrg, audit.SourceCLI)
 	for _, app := range []string{"x", "y"} {
-		if err := s.svc.SetSecret(ctx, owner, app, "KEY", "value-of-"+app); err != nil {
+		if _, err := s.svc.SetSecret(ctx, owner, app, "KEY", "value-of-"+app); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -547,5 +542,115 @@ func TestLoginAppScopedMember(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(s.h.tokenFile); string(after) != string(before) {
 		t.Error("a refused login changed the token file")
+	}
+}
+
+// account password --stdin reads the current password, a code and the new
+// password on three lines; the token used keeps working, the new password
+// signs in, and nothing typed is printed. Without --stdin it reads only a
+// terminal.
+func TestAccountPassword(t *testing.T) {
+	s := newSignInServer(t)
+	secret := s.account(t, "dana", api.RoleDeployer)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("login: exit %d: %s", code, s.h.stderr)
+	}
+	const next = "a brand new passphrase for dana"
+	s.clock.Add(30 * time.Second)
+	s.h.stdout.Reset()
+	s.h.cli.Stdin = strings.NewReader(loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n")
+	if code := s.h.run("account", "password"); code == 0 || !strings.Contains(s.h.stderr.String(), "--stdin") {
+		t.Errorf("off a terminal without --stdin: exit %d, stderr %q", code, s.h.stderr)
+	}
+	// At a terminal it asks for the new password twice.
+	old := stdinIsTerminal
+	t.Cleanup(func() { stdinIsTerminal = old })
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	s.h.stderr.Reset()
+	s.h.cli.Stdin = strings.NewReader(loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n" + next + "x\n")
+	if code := s.h.run("account", "password"); code == 0 || !strings.Contains(s.h.stderr.String(), "differ; nothing was changed") ||
+		!strings.Contains(s.h.stderr.String(), "new password again: ") {
+		t.Errorf("two new passwords that differ: exit %d, stderr %q", code, s.h.stderr)
+	}
+	stdinIsTerminal = old
+	s.h.stderr.Reset()
+	s.h.cli.Stdin = strings.NewReader("wrong password here\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n")
+	if code := s.h.run("account", "password", "--stdin"); code == 0 || !strings.Contains(s.h.stderr.String(), "refused") ||
+		!strings.Contains(s.h.stderr.String(), "nothing was changed") {
+		t.Errorf("a wrong password: exit %d, stderr %q", code, s.h.stderr)
+	}
+	s.h.stderr.Reset()
+	s.clock.Add(30 * time.Second)
+	s.h.cli.Stdin = strings.NewReader(loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n")
+	if code := s.h.run("account", "password", "--stdin"); code != 0 {
+		t.Fatalf("account password: exit %d: %s", code, s.h.stderr)
+	}
+	out := s.h.stdout.String()
+	for _, want := range []string{"Your password was changed", "this token stays", "sheerglass tokens revoke"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out+s.h.stderr.String(), loginPassword) || strings.Contains(out+s.h.stderr.String(), next) {
+		t.Error("output carries a password")
+	}
+	if a := s.tokenOrg(t); a.Name != "dana" {
+		t.Errorf("token acts as %+v", a)
+	}
+	s.clock.Add(30 * time.Second)
+	if _, err := s.svc.SignIn(context.Background(), api.SignInRequest{Account: "dana", Password: next, TOTP: totpCode(secret, s.clock.Now())}); err != nil {
+		t.Errorf("the new password does not sign in: %v", err)
+	}
+}
+
+// The sign-in refusal names the password change, for a password whose
+// codes were guessed.
+func TestSignInRefusalNamesThePasswordChange(t *testing.T) {
+	if !strings.Contains(errSignInRefused.Error(), "sheerglass account password") {
+		t.Errorf("errSignInRefused = %q", errSignInRefused)
+	}
+}
+
+// account password --stdin takes exactly three lines, the second a 6-digit
+// code: lines out of place are refused before anything is sent, so they
+// count as no wrong code. --keep-grants keeps the agents' access; without
+// it the output names the agents whose access ended.
+func TestAccountPasswordInputAndGrants(t *testing.T) {
+	s := newSignInServer(t)
+	secret := s.account(t, "dana", api.RoleDeployer)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("login: exit %d: %s", code, s.h.stderr)
+	}
+	const next = "a brand new passphrase for dana"
+	s.clock.Add(30 * time.Second)
+	for name, in := range map[string]string{
+		"new password where the code goes": loginPassword + "\n" + next + "\n" + next + "\n",
+		"a fourth line":                    loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n" + next + "\n",
+	} {
+		s.h.stderr.Reset()
+		s.h.cli.Stdin = strings.NewReader(in)
+		if code := s.h.run("account", "password", "--stdin"); code == 0 || !strings.Contains(s.h.stderr.String(), "nothing was sent") {
+			t.Errorf("%s: exit %d, stderr %q", name, code, s.h.stderr)
+		}
+	}
+	s.h.stdout.Reset()
+	s.h.cli.Stdin = strings.NewReader(loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n")
+	if code := s.h.run("account", "password", "--stdin", "--keep-grants"); code != 0 {
+		t.Fatalf("account password --keep-grants: exit %d: %s", code, s.h.stderr)
+	}
+	if out := s.h.stdout.String(); !strings.Contains(out, "Agents you granted access keep it (0 grants).") {
+		t.Errorf("output %q does not say the agents' access was kept", out)
+	}
+	// Without the flag, it says which agents' access ended: none here.
+	s.clock.Add(30 * time.Second)
+	s.h.stdout.Reset()
+	s.h.cli.Stdin = strings.NewReader(next + "\n" + totpCode(secret, s.clock.Now()) + "\n" + loginPassword + "\n")
+	if code := s.h.run("account", "password", "--stdin"); code != 0 {
+		t.Fatalf("account password: exit %d: %s", code, s.h.stderr)
+	}
+	if out := s.h.stdout.String(); !strings.Contains(out, "No agent had access to end.") {
+		t.Errorf("output %q does not say what became of the agents", out)
 	}
 }

@@ -345,9 +345,79 @@ listed.
   is already running holds back every dump due while it runs, until it
   ends. Fix: two lanes (database jobs, volume jobs and imports), with the
   scheduler's state behind a lock and one lock per repository for prune.
-- **The recovery key's restic key is never removed.** Rotating the master
-  key (not possible today) would leave the old derived key on the state
-  repository. Fix: remove it with `restic key remove` when rotation lands.
+- **A snapshot from before `rotate-keys --master` needs two secrets to
+  restore.** Once the old recovery key's restic key is taken off the state
+  repository, `sheerglassd restore` opens the repository with the target's own
+  password (`--repo-password-file`) and the database with the old recovery key.
+  Fix, if wanted: let restore take the new recovery key for the repository and
+  the old one for the database.
+- **Upgrade backups of before v0.20.0 that wait for `check-recovery-key` keep
+  their copy of the old master key after `rotate-keys --master`.** Their copy
+  is no longer the box's key, so `check-recovery-key` leaves them alone as
+  "another master key". A rollback to one still works (its database is made to
+  open with the box's key). Fix: let them be encrypted under the present key
+  with their old key kept as `master.key.db.enc`.
+- **After `rotate-keys --master`, `bind-key` stays refused while older
+  upgrade backups hold a plain copy of the old key.** Their copy is no longer
+  the box's key, so `check-recovery-key` leaves them alone (see above), and
+  `bind-key` refuses while any `master.key` copy is on the disk. Today the
+  operator moves those backups off the disk first. Fix: with the item above,
+  encrypt them under the present key so their copies go.
+- **A rotation of a bound key keeps the new key in plain `master.key.next`**
+  until it reaches the credential (install.md says so). Fix: write `.next` as
+  a credential too when the key is bound.
+- **A cloud backup target's access keys are set on the box by hand.**
+  SheerGlass gives restic the repository and its password only; the keys of an
+  `s3:`, `b2:`, `azure:`, `gs:` or `swift:` repository come from a drop-in in
+  each unit's environment (install.md, "Keys for a cloud repository"), and
+  SheerGlass only says when they are missing. Fix, the owner wants it: the
+  keys in the vault, the endpoint and region with the target, passed to restic
+  in its environment on the server and the nodes, sealed for the nodes, and the
+  "a stored secret doesn't follow a changed destination" rule for the keys.
+- **A local folder as a backup target needs a drop-in by hand.** The units
+  write only their own folders, so install.md gives the `ReadWritePaths=`
+  drop-in. Fix, if it matters: `sheerglassd install-units --backup-folder DIR`
+  writes it for both units.
+- **Only `status` waits a bounded time for a server that took the
+  connection.** Behind the socket, a server that can't start (a TPM that no
+  longer opens the key) takes every connection and never answers: `status`
+  says so after 30 seconds, other commands wait until Ctrl-C, and so do the
+  agents' polls. Fix: a response-header timeout on the CLI's client for
+  requests that don't stream, and the same message.
+- **Encryption at rest protects the state against reading, not writing.**
+  Whoever can write the state folder, or a state snapshot that is later
+  restored, can take control of SheerGlass. That has been so since v0.8.0, and
+  install.md says it.
+- **Root opens the server's database with SQLite.** An upgrade and a
+  rollback, which run as root, open `state.db` (its schema version, its key
+  check, a snapshot, a watch, the WAL folded in), a file of the server's user,
+  with SQLite's defensive settings. Hardening: make these opens in a child
+  process that runs as the state folder's user and hands back only a small
+  answer, so that root parses none of it. Until then, the WAL fold checks the
+  WAL and shared memory SQLite opened through their descriptors, after SQLite
+  opened them; files with a second name are kept out by
+  `fs.protected_hardlinks`, the distributions' default.
+- **The private listener's TLS key lies in the state folder unencrypted.**
+  Whoever reads the folder (a copy of it, or a disk taken from a box whose key
+  is bound to the TPM) holds the key that clients and nodes pin.
+- **A password's hash can be tried against guesses with the database alone.**
+  The column is argon2id, which makes each guess slow, but nothing in it needs
+  the master key.
+- **An encrypted value is bound to its app's name, not the app.** A rename
+  frees a name, and a new app may take it. Needs somebody who can write the
+  database, who has the larger problem above anyway. Fix: bind the app's id
+  (or its data identity) in the value's place.
+- **Audit entries that no node pins while a log isn't signed.** While a log isn't
+  signed (up to an hour after a start that found no key), nodes don't move
+  their heads, so the entries of that stretch and up to one round after are
+  pinned by no node. A node warns when the log comes back under another log
+  id. Fix, if it matters: let the server make its first key sooner when no
+  upgrade can still be rolled back.
+- **The vault process and file delivery are the next steps of encryption at
+  rest.** Today the server opens every secret itself and holds the audit
+  signing key; a separate vault process would take both over (with
+  `audit.key`), and delivering secrets to containers as files instead of env
+  would take them out of Docker's records on the nodes.
 
 ## Agent data path (performance pass, v0.16.0)
 
@@ -553,13 +623,28 @@ listed.
   stop being published (their records and routes stay), as the default
   organisation's own do. Fix, if it matters: warn in that save when hosts
   are assigned.
-- **The audit chain is not anchored.** Each entry's hash covers the one
-  before it with plain SHA-256 and no key, and nothing records the head
-  outside the database. `audit --verify` finds an entry changed or removed
-  through SheerGlass, but someone who can write the database can rewrite
-  entries and recompute every hash after them unseen. Fix: send the head
-  hash off the box (the state backup target, or a signed note) at each
-  backup, and have `--verify` compare against the newest one.
+- **Nobody outside the box keeps a head unless a CLI or a node does.** A box
+  with one node and nobody running the CLI keeps its heads on itself only.
+  Fix, if it matters: the newest head of each log in a digest email to the
+  operators, so a copy lies in a mailbox.
+- **Most of the CLI's output still shows a server's text as it is.** Every table
+  escapes what a terminal acts on, and `status`, `apps`, `ps`, `audit` and
+  `platform nodes` also keep a server's line breaks and tabs in their cells
+  (`TestServerTextIsEscaped`). The lines that commands print outside tables still
+  print a server's text raw, control codes included, and the other tables keep
+  its line breaks: the tables of `app`, `dns`, `docs`, `env`, `grants`, `notifications`,
+  `notify`, `orgs`, `platform` (accounts, orgs, audit), `platform cleanup`,
+  `platform hosts`, `secret`, `metrics`, `tokens` and `zones`, and the lines that
+  commands print outside tables (`app`, `deploy`, `backup`, `logs` and others).
+  Fix: move their rows to `table.row`, and their free lines to `termLine`.
+- **What "the same log" is for the CLI.** The memory is kept by the server's
+  address, the sign-in (the token file) and the organisation it was signed in
+  to. A server that moves to another address starts afresh, and a token file
+  written by hand trusts the organisation of the first answer. That trust goes
+  on to its first real sign-in: its sign-in line has no name, so a later `login
+  --org acme` that the server maps to another id is taken as a first look. Fix, if it
+  matters: the log id of the first head is shown at sign-in, for the person to
+  compare with one they keep.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no
@@ -573,9 +658,6 @@ listed.
   matters: renumber the entries in the answer for a reader below
   organisation scope, and leave out `PrevHash` (it cannot verify a partial
   chain anyway).
-- **Refused sign-ins are audited without a bound.** Each refusal appends
-  `signin.refuse` to the `_platform` log, including from an address that is
-  already limited. Fix: coalesce refusals per address and window.
 - **Password checks queue behind four slots.** At most four argon2id
   hashes (64 MiB each) run at once; a flood of attempts from many
   addresses makes honest sign-ins wait (until their request is cancelled)
@@ -623,12 +705,6 @@ listed.
   database (`box-token` and `revoke-legacy-tokens` refuse a schema not
   their own; `serve` would migrate it). Fix: have rollback re-mint the
   box token into the restored database, or fall back to a working token.
-- **A failed `init` cannot simply be re-run.** `init` refuses once
-  `state.db` exists, so a failure after it opened the database (writing the
-  invite or the box token, say) blocks a retry; the error names the files
-  to remove (`state.db` and its `-wal`/`-shm`, the invite and box token
-  files when present) before running it again. Fix: make `init` resumable,
-  or undo what it made on failure.
 - **The UI shows write buttons to a viewer on the older pages.** Members,
   Tokens and Account show a control only to a session whose role allows it;
   the app, backups, DNS, secrets, nodes, settings and updates pages still
@@ -679,11 +755,6 @@ listed.
   `/v1/account/totp` differs by a few milliseconds between its refusals.
   Neither is exploitable without an invite or a password, and sign-in
   itself answers one way for every reason.
-- **`claim-owner` still opens the database with migrations.** Unlike
-  `box-token` and `revoke-legacy-tokens`, a newer `claim-owner` run on a
-  database restored to an older schema would migrate it. Low risk (it runs
-  as `sheerglass`, and older releases have no `claim-owner`). Fix: use the
-  same no-migrate open and refuse on a schema mismatch.
 - **The UI log stream re-checks only the session**, not membership or
   role. It holds because removing a member or changing a role ends their
   sessions; a future path that changes access without ending sessions
@@ -886,6 +957,35 @@ listed.
 
 ## Shared nodes and assigned hosts (v0.16.0)
 
+- **A pin over what the node uses is refused when the node applies it, not
+  when it is deployed.** The server does not know a node's addresses and
+  routes, so the deploy is stored and the node's whole apply fails with the
+  reason until the pin is changed (the freeze of one app's fault, A10).
+  Fix: the node reports the ranges it uses, and the deploy is refused
+  against them, the agent's check staying as the last one.
+- **A kept pin over what the node uses is reported, not undone.** The node
+  checks a pinned network it keeps at each apply, so a conflict is found at
+  the node's next apply (a deploy to the node, or the agent's restart, which
+  applies the assignment it has without touching a container that is as it
+  should be), not before; it keeps the network, and the range,
+  until the app's owner changes the pin (`node.network_conflict`, its next
+  deploy with the pin refused). Nothing stops meanwhile, but what the node
+  sends into that range still reaches the app's network. Fix: an operator's
+  action that makes the network again without its pin, restarting its
+  containers once.
+- **A network made before v0.20.0 says nothing of its pin.** Taking its pin
+  away makes it again only when its range holds an address of the node's
+  own links or the control plane's; otherwise it keeps its range until it
+  is made again for another reason. Fix: none planned; a later network
+  carries the label.
+- **A service or resource named `sg-...` before v0.20.0 keeps that name on
+  the node until its app is deployed again**, when the deploy is refused
+  until it is renamed; and sg-otel names the stores by their short names
+  where it keeps the Docker socket (an agent before v0.20.0, or
+  `telemetry.collector_docker_socket`), so that it is not recreated. Fix:
+  compose a stored fragment without such an alias, or list such apps in
+  `sheerglass platform status`.
+
 - **Still to come from the old A2 plan's Task 12.** Per-organisation
   quotas (apps, nodes, members, disk), an operator's emergency actions on
   an organisation (stop its apps, suspend it), the Platform pages for
@@ -966,6 +1066,23 @@ listed.
 
 ## Runs and jobs
 
+- **An old run's output follows the service's spec as it is now.** A run
+  that held only its service's own secrets (no `--secret`) needs
+  `secrets.read`, and from the web UI the proof, while the current spec gives
+  the service secrets; once a deploy or an env override no longer does, the
+  old output opens to whoever holds `logs.read`. Fix: record the names of the
+  secrets a run's env held when it starts, and decide on them.
+- **`db query`'s session options are the session's.** Its SQL runs as a
+  superuser and can `SET` the log and timeout options back, or `ALTER
+  SYSTEM`; another session's deadlock report and a crashed backend's line
+  can still name the statement; and on postgres 13 and older a stopped run's
+  statement runs to its own end (bounded by the statement timeout). Fix, if
+  wanted: a role for queries that is not the owner.
+
+- **`runs logs` and `logs` print an app's output as it is,** as `docker logs`
+  does: a container can put what a terminal acts on into it. Fix: an option
+  that escapes control characters, and the escaped form by default when the
+  output is a terminal.
 - **A run is delivered once.** If the agent takes a run and dies before it
   starts it, the run is not offered again: it is marked failed ("lost")
   an hour later (the hour leaves room for a slow image pull). Its `--env` values are already gone (they are cleared
@@ -993,9 +1110,6 @@ listed.
   writes through `s.st`, `s.vault` or `s.log` directly is not seen by the
   static permission check; only calls to exported `*Service` methods are.
   Fix: keep handlers thin, or extend the check to those fields.
-- **Refused writes are audited without a bound.** Every refused write
-  appends an `auth.refuse` entry, so a token hammering a route it lacks
-  grows the audit log without limit. Fix: rate-limit or coalesce them.
 - **No redactor for app logs.** Since v0.19.0 a viewer reads no app logs
   or run output, because an app that logs secrets would show them; deployers
   and above still read them as they are. Fix: redact known secret values in
@@ -1221,11 +1335,6 @@ listed.
 
 ## Sealed secrets (a node's key)
 
-- **Fragments and queued runs are not sealed at rest.** `app_fragments.fragment`
-  and `runs.pending_env` still hold plaintext, and SQLite free pages and the
-  WAL may hold the plaintext of values stored before a node had a key. Fix:
-  seal fragments to a server key; clear the pending env when a run is
-  queued for a keyed node (seal it to the node's key at queue time).
 - **A changed backup password is not noticed by a recompose.** Sealed
   passwords are random, so a recompose compares assignments without them; a
   new password reaches a keyed node at its next deploy or key change. Fix:
@@ -1242,10 +1351,6 @@ listed.
   with its first report, after the first assignment may have been served
   plaintext (it is re-sealed at once). A joined agent sends its key at
   registration and has no such window.
-- **`ConfigHash` is an unkeyed SHA-256 over the plaintext env.** Anyone who
-  can read the stored assignments can test a guess for a low-entropy secret
-  against it. Fix: key it (HMAC with a server secret) when fragments are
-  sealed.
 - **The edge network's gateway depends on when it was made.** An `sg-edge`
   created before 0.11.1 has its gateway at the first address of its dynamic
   range (`.128`), a new one at the subnet's first host (`.1`). The public
@@ -1265,12 +1370,11 @@ listed.
   vault values (an env value holding a vault value is secret). An override
   that referenced a secret at deploy time, was removed since, and whose
   secret was then changed, is not found. A redeploy seals by the spec.
-  Values those apps sent before 0.11.1 may remain in SQLite free pages and
-  the WAL.
 - **An app the backfill could not check is stored unsealed.** Its
   containers are sealed whole when served to a keyed node (in memory, for
-  the process that failed), but the stored assignment keeps the plaintext
-  until a redeploy or a start whose backfill succeeds.
+  the process that failed), but the stored assignment is encrypted with the
+  master key only, not to the node's key, until a redeploy or a start whose
+  backfill succeeds.
 - **A fragment stored by 0.11 with no secret env looks like one stored
   before it.** Nothing in the fragment tells "never named" from "nothing
   secret", so such a fragment is checked again at every start (its app's
@@ -1285,9 +1389,10 @@ listed.
   certificate pair is staged** (only `sheerglassd join-token` does: the service
   has no state directory). Such a token carries the old pin only; the node
   needs `sheerglass-agent pins add <new pin>` before `tls rotate --activate`.
-- **The Nodes page does not show which transport a node used.** Turning
-  plain HTTP off is checked by hand (last seen, agent journals). Record the
-  transport per report and show it.
+- **A node over plain HTTP is marked by its polls only** (since v0.20.0:
+  `node-plain-http`, the Platform page, `node.insecure`). Its other requests
+  (reports, runs, copies) are not looked at, and the Nodes page has no column
+  for it.
 - **TLS-only is not the default.** `listen.plain_http` defaults to true so an
   upgrade changes nothing. Make TLS-only the default for new boxes, then
   remove plain HTTP from the private listener.
@@ -1296,10 +1401,61 @@ listed.
   --pin ...`. `login` could offer the pin of a listener it reaches.
 - **The self-backup does not hold `tls/server.key`.** A box rebuilt from
   backup gets a new key and a new pin, and every client needs the new pin.
-- **SQLite free pages and the WAL** may hold plaintext secrets written before
-  a node had a key or before fragments are sealed. Run `VACUUM` (and
-  checkpoint the WAL) after every node is keyed and fragments are sealed;
-  nothing does it yet.
+- **What a damaged record still stops.** `columnCases` in
+  `internal/api/damaged_columns_test.go` has every encrypted column, what a
+  damaged value of it stops, and how it is repaired. More than its own app or
+  organisation:
+  - A node's stored assignment, where it can't be made again
+    (`repairAssignment` in `internal/api/confighash.go`): with the record of
+    what the node runs (`assignments.applied_enc`) missing or damaged too, or
+    another record of its apps. Every deploy to the node and its polls then
+    fail, and its containers keep running.
+  - A setting of the default organisation. The server doesn't start, and there
+    is no command that sets one setting while it is stopped.
+  - The box's own secrets (the tunnel token, the DNS challenge token) stop
+    every composition until they are set again.
+- **After a rollback to a release before v0.20.0, that release's own `rollback`
+  can't go back further.** It doesn't know the encrypted backups. Use the newer
+  `sheerglassd` (`/usr/local/lib/sheerglass/releases/<version>/sheerglassd rollback
+  --backup <folder>`), or upgrade again.
+- **An upgrade to a v0.18.x patch after such a rollback prunes encrypted
+  backups.** v0.18's pruning counts a folder without a readable `manifest.json`
+  among the server's backups, so it deletes the oldest of them beyond its 5,
+  encrypted ones too, and with them the v0.20.0 release folder, which it
+  doesn't know is still named by one. Neither harms the v0.18 that runs. Copy
+  the encrypted backups elsewhere first if you want to keep them.
+- **Containers from before v0.20.0 keep an unkeyed config hash** as a label
+  until their config changes, and the server compares with it in one place
+  (`sameConfig`). On a node that was upgraded, the first change is still sent
+  with an unkeyed hash, because nothing tells what the node last failed to
+  apply before. Once no such label can be left, `MatchesOldOrKeyed`,
+  `mayBeUnkeyed` and the prior hashes can go.
+- **Registry and DNS token scopes are not checked.** The Encryption page tells
+  a Cloudflare token that reaches zones SheerGlass doesn't manage, because it
+  lists them; a registry pull token or a DNS challenge token is taken as it
+  is, and install.md only asks for a narrow one. No check works at every
+  registry.
+- **On a node where some app always fails,** that first generation is never
+  applied as a whole, so every change goes on getting an unkeyed hash. Deciding
+  it for each container would end that.
+- **A container from before v0.14.0 that is changed and changed back before its
+  node has reported once since the upgrade** is made again, as v0.18 does it
+  too: nothing is recorded yet of what it runs.
+- **A rollback to v0.18 makes containers again that changed since the
+  upgrade,** once, at the next deploy on their node: their label is a keyed
+  hash, which v0.18 can't compute. The others are kept.
+- **Two damaged apps on one node whose key changed** (or whose stored
+  assignment doesn't have them): neither can be deployed, since each deploy
+  needs the other's part.
+- **A damaged app's own page, env, rename and move** fail with an internal
+  error until it is deployed again, and DNS records can't be deleted.
+  A deploy doesn't replace an older spec, or a record of the app's history (a
+  run, an import, a backup's error). With one of those damaged the app can't be
+  moved, and with an older spec damaged not renamed either: nothing is changed,
+  and nothing repairs it but a backup.
+- **An organisation whose key is lost and in no backup can't be removed,** so
+  its host names and subnets stay taken. An operator's command that gives up
+  the organisation's records would free them.
 - **The first recompose after upgrading raises every node's generation once**
   (the assignment gains `secret_env`); no container is recreated.
 
@@ -1491,6 +1647,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Agent access
 
+- **A deploy's risk rule compares a list of keys.** A key left off the list
+  changes without approval: `health.path`, `health.port`, `limits`, `size` and
+  `stop_grace` still do. Fix: hold any change of a service or job that the
+  rule doesn't name as free, so that a new key is held until it is judged.
 - **"What will run" shows a request's characters as they are.** One that turns
   the text around (U+202E), takes room without being seen (U+2800) or looks
   like another (a Cyrillic letter in a host name) can mislead whoever reads
@@ -1951,12 +2111,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   move do, so people with the whole organisation still read them there. A
   rule or a mute limited to the app also stays, and matches nothing. Fix:
   move or delete them in the move's transaction, and name them in its plan.
-- **Errors stored before v0.18.0 may still quote a secret.** Docker's
-  messages are replaced, and other tools' redacted, since v0.18.0; the audit entries, deployments,
-  runs, backup runs and imports from before keep the text the node sent. The
-  audit log is hash-chained, so its entries are never changed. What an owner
-  can do: look through them, and set a new value for any secret they quote.
-  Fix for the other records: redact them once, at an upgrade.
+- **The audit log keeps reasons from before v0.18.0,** which may quote a
+  secret. They are encrypted and not shown (the other records lost them in the
+  upgrade), but whoever has the database and the master key can read them: set
+  a new value for a secret that one may quote.
 - **A secret in another form is not removed from an error.** Values are
   matched as they are, so one printed as base64, URL-encoded or JSON-escaped
   stays in the stored text and in the message. Fix: also match those forms of
@@ -2118,3 +2276,142 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   tells a box channel by its URL prefix; and the held request of a new
   channel has a trailing space in its summary. None changes what a person
   can do. Fix: when the code is next touched.
+
+## Telemetry without the Docker socket (v0.20.0)
+
+- **A recreated sg-otel can lose a few log lines.** What sg-otel had taken
+  and not yet stored is gone when it is recreated (2 of 3,730 lines when it
+  was stopped first, in Task 1's measurement). The fluentd log driver can
+  wait for a receipt (`fluentd-request-ack`), but a container's log options
+  can't change without recreating it, so turning it on would restart every
+  app. Fix: set it for new containers, so it spreads as apps are redeployed.
+
+
+## Sign-in limits and upgrade records (v0.20.0)
+
+- **Recovering an account keeps what its integration tokens made.** A reset
+  or a rotation of the authenticator, a password change and "sign out
+  everywhere" end the account's sessions, sign-in tokens and invites, but the
+  integration tokens it made stay (as documented), and so do the invites
+  made with them. Fix: name them in the recovery's answer, and offer to
+  revoke them with it.
+
+- **No operator can reset another person's password.** A person who lost
+  their password but has their authenticator has no way back in but a new
+  account (an invite) and removing the old one; `account password` needs
+  the current password. Fix: an operator's reset, as `reset-totp` does for
+  the authenticator: the account's sign-ins end and its next sign-in sets a
+  new password with a code, audited and mailed to the account.
+- **An operator of no organisation changes their password with the CLI
+  only.** The web UI's Account page needs an organisation, as "Replace
+  authenticator" does. Fix: the form on a platform page too.
+- **The account list doesn't show an account whose answers wait.** `platform
+  accounts` and the Accounts page show only a lock an older release set
+  (`locked_until`). Fix: show the end of the account's wait, from its count.
+- **Many networks can still make strangers' sign-ins wait.** The public
+  listener keeps 8 bodies of strangers from one address, 16 from one network,
+  512 in all and then one more for each network that has none, up to 1024.
+  Some 64 IPv4 /24s or IPv6 /48s at once fill it and refuse other strangers'
+  sign-ins (503) until their bodies time out (10 s); signed-in callers are not
+  counted. Fix, if it matters: a smaller per-network share once the pool is
+  half full, or Cloudflare's own buffering (tunnel mode) as the default.
+- **Refusal counts live in memory.** A refused sign-in, or a refused write, is
+  written once per key and 15 minutes, and the rest counted in memory. A
+  restart forgets the counts of the window it cuts and writes each key once
+  more (at most 22,000 entries a window); the window's total is written only
+  by the next refusal into the same log. Fix: keep the counts in a pruned
+  table, and write a window's total when it ends.
+- **One audit entry larger than a page's budget is still loaded whole.** A
+  read of the audit log stops once it loaded 4 MiB of stored entries, but
+  loads at least one, of any size; entries of up to about 1 MB were possible
+  before v0.20.0. Fix: read the size first, and load a large entry's data
+  only to cut it.
+- **The documents tell their release to whoever compares them.** On the
+  public address a stranger reads every document but the list of changes and
+  the list of releases, with release names left out, and their fingerprint;
+  compared with the published releases' documents, either names the release.
+  Fix, if it matters: serve strangers only `llms.txt` and the sign-in
+  guidance, the same in every release.
+- **A write's recheck comes before its transaction.** A request is judged
+  again once its body is in, before the handler runs; a token revoked while
+  the handler works (seconds at most, for a deploy's DNS checks) does not stop
+  it. Fix: check the credential again in the transaction that commits.
+- **An upgrade's outcome that no server took waits for the next upgrade or
+  rollback.** The release check every 6 hours runs as root too, and could
+  record it sooner. Fix: let `upgrade --check` record what is pending.
+
+## Node and Docker hardening (v0.21.0)
+
+- **Pin images by digest.** Each deployment records the digest its node
+  pulled (`app`, `ps`), and `deploy.image_changed` says when a tag names
+  another image than at the app's last deployment. Next: a spec setting, or a
+  deploy option, that resolves each tag once at the server and sends the
+  node `ref@digest`, so that every node of a deploy, and a rollback, runs the
+  same image.
+- **Image `VOLUME`s as app volumes.** Since v0.20.0 the unnamed volume
+  Docker makes for an image's `VOLUME` goes with its container, but it grows
+  without a limit while the container runs, outside `data_root`. Plan: a path
+  an image declares as a `VOLUME` becomes a volume of the app under
+  `data_root`, sized and counted like the ones the spec declares, and the
+  deploy names what the image declares.
+- **Fewer privileges by default.** Containers drop the capabilities a spec
+  does not ask for (`cap_add`), run with `no-new-privileges`, and run as a
+  non-root user by default where the image allows.
+- **Removing the last app of a node.** The server confirms the removal of a
+  node's last containers (`confirm_remove_all`) when each is of an app it
+  moved, removed or placed elsewhere on purpose, as it does for platform
+  containers, so that the agent's guard against emptying a node lets it
+  through.
+- **Apply per app.** A node applies each app's containers as a unit of its
+  own, with its own report. Since v0.20.0 a node holds back an app it can't
+  apply and applies the others, within one apply; what is left:
+  - **The control plane's own backups are not checked as they go.** A node
+    sends no pull, login or restic command into a range a network on it
+    pins, checked right before it connects; the server's own restic (the
+    `backup.self_target` backups) is checked only when a pin is made on a
+    node of the box, and a pin over its target made before is reported
+    (`node.network_conflict`), not stopped. Fix: the server checks the
+    target's addresses against the pins of the box's nodes before each run.
+  - **A node behind a proxy.** The node resolves a registry's and a backup
+    server's host itself before it connects while a network on it pins a
+    range; where Docker or restic reach them through a proxy and the node
+    can't resolve them, those pulls and backups are refused. Fix: read
+    Docker's and restic's proxy settings and check the proxy's address.
+  - **A held platform waits for its own changes.** A running Caddy that is
+    held (its new image can't be had) still takes its config and the app
+    networks that exist, but a change of its own (a new image, `sg-edge`'s
+    range) waits, and so does a new app's domain on a network Caddy can't
+    join yet. Likewise `ingress.edge_subnet` is not applied while an app
+    held back runs on `sg-edge`: Caddy and cloudflared stay as they run.
+    An app's own refused network never holds Caddy (it stays off it).
+  - **A pull can wait for a slot.** A node pulls three images at once.
+    An organisation takes at most its share of them while another's wait,
+    one app at most two, and one while another app's wait; a pull asked
+    for by several organisations counts for whichever may start it, so it
+    never waits behind the first asker's queue. A slot is never taken back
+    from a pull under way: a new app's pull can still wait for one, up to
+    an hour (a pull's limit) when the pulls holding them come from
+    registries that trickle (three apps of any organisations, or one app
+    with two and another with one, suffice). Its deploy waits; nothing
+    else does. Fix: a slot per organisation beside the shared ones, or
+    pulls that yield.
+  - **An apply reports once its slowest app is done.** Each app is applied
+    in its own turn, beside the others, but the apply is reported once
+    every turn has ended: a dependency that never gets ready delays the
+    report of the others' deploys by up to 2 minutes (the wait's bound),
+    once per deploy of that app (later applies hold it at once). Fix:
+    report each app as its turn ends.
+  - **A pull no assignment names any more.** A pull beside the apply goes
+    on until it ends (an hour at most) though a later assignment no longer
+    names its image, and keeps its slot meanwhile; it is not tied to the
+    agent's stop either (the process ends). Fix: cancel a job whose image
+    no use waits for.
+  - **A registry's token server is not checked.** The pull's guard checks
+    the registry's host and Docker's mirrors; the host a registry sends
+    Docker to for a token (its `WWW-Authenticate` realm), which gets the
+    login, is not checked against the pinned ranges. Fix: read the realm
+    before the pull and check it too.
+  - **`node.apply_stuck` counts busy as stuck.** It sums a node's work
+    across breaks of less than 15 minutes; a node kept busy for 90 minutes by many short applies
+    raises it too. Fix: count the time a pending deployment waited, per
+    deployment, once every deploy reports its own progress.

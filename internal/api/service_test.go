@@ -92,10 +92,10 @@ func TestServiceErrorKinds(t *testing.T) {
 		t.Errorf("secret.reveal_refused = %+v (found %v)", e, ok)
 	}
 	const pw = "l0cal-restic-p4ss"
-	if err := svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw); err != nil {
+	if _, err := svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw); err != nil {
 		t.Fatal(err)
 	}
-	err = svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw+"-new")
+	_, err = svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw+"-new")
 	if kindOf(err) != KindConflict {
 		t.Errorf("local password overwrite: err = %v", err)
 	}
@@ -313,8 +313,8 @@ func TestServiceAudit(t *testing.T) {
 	if _, err := svc.Audit(ctx, OwnerActor(org, SourceCLI), AuditQuery{App: "Bad_App"}); kindOf(err) != KindInvalid {
 		t.Errorf("bad app: err = %v", err)
 	}
-	if bad, err := svc.VerifyAudit(ctx, OwnerActor(org, SourceCLI)); err != nil || bad != 0 {
-		t.Errorf("VerifyAudit = %d, %v", bad, err)
+	if bad, err := svc.VerifyAudit(ctx, OwnerActor(org, SourceCLI)); err != nil || bad.FirstBad != 0 {
+		t.Errorf("VerifyAudit = %+v, %v", bad, err)
 	}
 }
 
@@ -695,6 +695,7 @@ func TestChecklistItems(t *testing.T) {
 		t.Error("offbox-backup done with no self target")
 	}
 	b2 := b2Conf.Targets[0]
+	b2.Repo = "rest:https://backup.example.com/bucket" // a new s3: target is refused
 	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, b2.PasswordSecret, b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +763,7 @@ func TestChecklistNoNodes(t *testing.T) {
 	}
 	defer st.Close()
 	log := audit.New(st)
-	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(log, make([]byte, secrets.KeySize))})
+	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(log)})
 	items, err := svc.Checklist(context.Background(), OwnerActor(DefaultOrg, SourceCLI))
 	if err != nil {
 		t.Fatal(err)

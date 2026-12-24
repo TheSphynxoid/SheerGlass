@@ -5,25 +5,31 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 //go:embed migrations/*.sql
-var migrationFS embed.FS
+var embeddedMigrations embed.FS
+
+// migrationFS holds migrations/. Tests replace it.
+var migrationFS interface {
+	fs.ReadDirFS
+	fs.ReadFileFS
+} = embeddedMigrations
 
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("store: not found")
@@ -38,40 +44,163 @@ type Querier interface {
 // Store is the state store. A Store passed to a Tx callback is bound to the
 // transaction; repository methods behave identically on both.
 type Store struct {
-	db *sql.DB
-	q  Querier
-	tx bool
+	db   *sql.DB
+	q    Querier
+	tx   bool
+	ring *keyring // shared with every copy bound to a transaction
+	path string   // the database's file, its links followed
+	// after is what to do once the transaction is committed (AfterCommit).
+	after *[]func()
+	// encrypted is set when this open encrypted the database (EncryptedNow).
+	encrypted bool
+}
+
+// EncryptedNow reports whether the open that made s encrypted the database:
+// its schema was older than v0.20.0's, so the old plain text it left is this
+// open's to scrub (or a new file was made, with all of the schema).
+func (s *Store) EncryptedNow() bool { return s.encrypted }
+
+// AfterCommit calls fn once the transaction that s is bound to is committed,
+// never if it isn't; at once when s is bound to none.
+func (s *Store) AfterCommit(fn func()) {
+	if s.after == nil {
+		fn()
+		return
+	}
+	*s.after = append(*s.after, fn)
+}
+
+// Options is what opening a database needs.
+type Options struct {
+	Master     []byte // the master key; required
+	MasterNext []byte // a rotation's new master key, if one was interrupted
+	// OldText rewrites a text from before v0.18.0 as migration 0024 encrypts
+	// it (oldTextTimes); column is the plain column's name. nil keeps the
+	// text: whoever migrates a real database gives api.OldText.
+	OldText func(table, column, text string) string
+	// Progress hears how far a migration's Go step is; it may be nil.
+	Progress func(phase string, done, total int64)
+
+	// allOld: migration 0023 was applied in this very transaction, so every
+	// text is from before it, whatever the clock said.
+	allOld bool
+}
+
+// check refuses keys that can't be a master key. It can't tell whether
+// they are this database's.
+func (o Options) check() error {
+	if _, err := atrest.MasterKey(o.Master); err != nil {
+		return fmt.Errorf("store: the master key can't be used: %w", err)
+	}
+	if o.MasterNext != nil {
+		if _, err := atrest.MasterKey(o.MasterNext); err != nil {
+			return fmt.Errorf("store: the next master key can't be used: %w", err)
+		}
+	}
+	return nil
 }
 
 // Open opens (creating if needed) the database at path and applies
-// migrations. It refuses a database that holds a migration this build does
-// not know (a *NewerDatabaseError), before it changes anything in it.
-func Open(path string) (*Store, error) {
-	if err := refuseNewer(context.Background(), path); err != nil {
+// migrations. Only the server (serve, init and restore) uses it; every
+// other command uses OpenCurrent. It refuses a database that holds a
+// migration this build does not know (a *NewerDatabaseError), whatever the
+// key, and then a key that isn't this database's (ErrWrongMasterKey), before
+// it changes anything.
+//
+// Before it encrypts an old database it wants the free space for that
+// (CheckSpace), and stops if the space runs low: a *NoSpaceError, and nothing is
+// changed.
+func Open(path string, o Options) (*Store, error) {
+	return OpenContext(context.Background(), path, o)
+}
+
+// OpenContext is Open that stops when ctx ends. The migration that runs then
+// is undone, and the next open begins it again.
+func OpenContext(ctx context.Context, path string, o Options) (*Store, error) {
+	path, err := resolvePath(path)
+	if err != nil {
 		return nil, err
+	}
+	have, err := checkSchema(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckKey(ctx, path, o); err != nil {
+		return nil, err
+	}
+	ring, err := newKeyring(o)
+	if err != nil {
+		return nil, err
+	}
+	migs, err := loadMigrations()
+	if err != nil {
+		return nil, err
+	}
+	encrypts := have > 0 && have < encryptMigration
+	if encrypts {
+		if err := CheckSpace(path, SpaceToEncrypt); err != nil {
+			return nil, fmt.Errorf("store: the database can't be encrypted yet, and nothing was changed: %w", err)
+		}
 	}
 	db, err := openDB(path)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, q: db}
-	applied, err := s.migrate(context.Background())
+	s := &Store{db: db, q: db, ring: ring, path: path, encrypted: have < encryptMigration}
+	s.noteSchema(context.Background(), &s.ring.schemaBefore)
+	mctx, done := ctx, func(err error) error { return err }
+	if encrypts {
+		size, err := databaseSize(path)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		mctx, done = watchSpace(ctx, path, SpaceToEncrypt, size)
+	}
+	if err := done(s.migrate(mctx, migs, o)); err != nil {
+		db.Close()
+		return nil, err
+	}
+	latest, err := LatestMigration()
+	if err == nil {
+		err = s.openKeys(ctx, latest)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	if slices.Contains(applied, sharedNodesMigration) {
-		// Best effort: the migration is committed; a failed report must not
-		// keep the store from opening (and would not run again).
-		if err := s.logSkippedObjects(context.Background()); err != nil {
-			log.Printf("sheerglassd: store: migration 0021's report of unrecorded object names failed: %v", err)
-		}
-	}
-	if err := s.FillOrgPrefixes(context.Background()); err != nil {
+	if err := s.FillOrgPrefixes(ctx); err != nil {
 		db.Close()
 		return nil, err
 	}
+	s.noteSchema(context.Background(), &s.ring.schemaAfter)
+	s.logSchemaChanges(context.Background())
 	return s, nil
+}
+
+// resolvePath is path with its links followed, so that the check of a
+// database and SQLite use the same file and the same WAL: SQLite keeps the
+// WAL beside the file a link leads to. A link to nothing is refused: a new
+// database would hide the one that should be there.
+func resolvePath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	target, err := filepath.EvalSymlinks(abs)
+	if err == nil {
+		return target, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("store: %w", err)
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return "", fmt.Errorf("store: the database %s is a link to a file that isn't there", abs)
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(dir, filepath.Base(abs)), nil
+	}
+	return abs, nil // without its folder, opening it says what is wrong
 }
 
 // openDB opens the database at path read-write with the store's pragmas,
@@ -81,65 +210,98 @@ func openDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := useTempDir(abs); err != nil {
+		return nil, err
+	}
 	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	// What is deleted or replaced is overwritten with zeros in the file.
+	// The setting is a connection's own, so every way in needs it.
+	q.Add("_pragma", "secure_delete(ON)")
 	// BEGIN IMMEDIATE: write transactions wait on busy_timeout instead of failing
 	// with SQLITE_BUSY_SNAPSHOT when a read-then-write tx is upgraded.
 	q.Add("_txlock", "immediate")
 	u.RawQuery = q.Encode()
-	return sql.Open("sqlite", u.String())
+	return sql.Open(driverName, u.String())
 }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrate applies the migrations not yet applied and returns their
-// versions.
-func (s *Store) migrate(ctx context.Context) ([]int, error) {
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
-		return nil, err
-	}
-	migs, err := migrationFiles()
-	if err != nil {
-		return nil, err
-	}
-	var applied []int
-	for _, m := range migs {
-		body, err := migrationFS.ReadFile("migrations/" + m.name)
-		if err != nil {
-			return nil, err
+// migrate applies those of migs not yet applied. Each is one transaction, its
+// Go step included; but 0023 and 0024 are one together. 0024 takes the time of
+// 0023 for the end of the old texts (at_rest.old_text_before): were 0023 kept
+// when 0024 fails, an older server that goes on with the database would write
+// more of them after that time, and they would stay. Every
+// transaction first looks for a migration this build does not know, which
+// another server may have applied since the file was checked.
+func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) error {
+	if err := s.Tx(ctx, func(tx *Store) error {
+		if _, err := checkVersions(ctx, tx.q); err != nil {
+			return err
 		}
-		ran := false
-		err = s.Tx(ctx, func(tx *Store) error {
-			var n int
-			if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil {
+		_, err := tx.q.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`)
+		return err
+	}); err != nil {
+		return err
+	}
+	for i, m := range migs {
+		ran, failed := false, m.name
+		err := s.Tx(ctx, func(tx *Store) error {
+			if _, err := checkVersions(ctx, tx.q); err != nil {
 				return err
 			}
-			if n > 0 {
-				return nil
-			}
-			if _, err := tx.q.ExecContext(ctx, string(body)); err != nil {
+			var err error
+			if ran, err = m.apply(ctx, tx, o); err != nil || !ran || m.version != notifyMigration || i+1 == len(migs) {
 				return err
 			}
-			_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
-				m.version, m.name, time.Now().UnixNano())
-			ran = err == nil
+			o := o
+			o.allOld = true
+			failed = migs[i+1].name
+			_, err = migs[i+1].apply(ctx, tx, o)
 			return err
 		})
-		if err != nil {
-			return nil, fmt.Errorf("store: migration %s: %w", m.name, err)
+		var newer *NewerDatabaseError
+		if errors.As(err, &newer) {
+			return newer // no fault of this migration's
 		}
-		if ran {
-			applied = append(applied, m.version)
+		if err != nil {
+			return fmt.Errorf("store: migration %s: %w", failed, err)
+		}
+		if ran && m.version == sharedNodesMigration {
+			// Now, because migration 0024 encrypts the fragments it reads.
+			// Best effort: the migration is committed; a failed report must
+			// not keep the store from opening (and would not run again).
+			if err := s.logSkippedObjects(ctx); err != nil {
+				log.Printf("sheerglassd: store: migration 0021's report of unrecorded object names failed: %v", err)
+			}
 		}
 	}
-	return applied, nil
+	return nil
 }
+
+// apply runs m on tx unless it was applied before, and records it.
+func (m loadedMigration) apply(ctx context.Context, tx *Store, o Options) (ran bool, err error) {
+	var n int
+	if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	if err := m.body.run(ctx, tx, o); err != nil {
+		return false, err
+	}
+	_, err = tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
+		m.version, m.name, time.Now().UnixNano())
+	return err == nil, err
+}
+
+// notifyMigration is 0023_notifications.sql, the first of v0.18.0, which
+// replaced the last raw texts of Docker and of other tools.
+const notifyMigration = 23
 
 // sharedNodesMigration is 0021_shared_nodes.sql, which records every
 // object stored fragments name (objects).
@@ -200,11 +362,23 @@ func (s *Store) Tx(ctx context.Context, fn func(*Store) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&Store{db: s.db, q: tx, tx: true}); err != nil {
+	return s.runTx(tx, fn)
+}
+
+// runTx runs fn in tx, commits it, and then does what fn left for after that.
+func (s *Store) runTx(tx *sql.Tx, fn func(*Store) error) error {
+	var after []func()
+	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring, path: s.path, after: &after}); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, f := range after {
+		f()
+	}
+	return nil
 }
 
 // Backup writes a consistent snapshot of the database to destPath, which must
@@ -231,7 +405,7 @@ func fromTS(n int64) time.Time {
 // PutSpec stores a new version of an app's spec and returns its version.
 // It makes the app's apps row first, in the same transaction, so a new
 // app is in every scoped list from its first spec.
-func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest string) (int, error) {
+func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte) (int, error) {
 	var v int
 	err := sc.Tx(ctx, func(tx *Scoped) error {
 		if _, err := tx.EnsureApp(ctx, app); err != nil {
@@ -242,9 +416,13 @@ func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest st
 			sql.Named("app", app)).Scan(&v); err != nil {
 			return err
 		}
-		_, err := tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw,digest,created_at)
-			VALUES(@sg_org,@app,@version,@raw,@digest,@at)`,
-			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", raw), sql.Named("digest", digest),
+		sealed, err := tx.st.sealText(ctx, "specs", "raw_enc", tx.Org(), string(raw), app, v)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw_enc,created_at)
+			VALUES(@sg_org,@app,@version,@raw,@at)`,
+			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", sealed),
 			sql.Named("at", time.Now().UnixNano()))
 		return err
 	})
@@ -256,34 +434,48 @@ func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest st
 
 // LatestSpec returns the newest spec for an app.
 func (sc *Scoped) LatestSpec(ctx context.Context, app string) ([]byte, int, error) {
-	var raw []byte
+	var raw atrest.Sealed
 	var v int
-	err := sc.Q().QueryRowContext(ctx, `SELECT raw,version FROM specs
+	err := sc.Q().QueryRowContext(ctx, `SELECT raw_enc,version FROM specs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
 		ORDER BY version DESC LIMIT 1`, sql.Named("app", app)).Scan(&raw, &v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrNotFound
 	}
-	return raw, v, err
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := sc.openSpec(ctx, app, v, raw)
+	return b, v, err
+}
+
+// openSpec opens the raw_enc of version v of app's spec.
+func (sc *Scoped) openSpec(ctx context.Context, app string, v int, raw atrest.Sealed) ([]byte, error) {
+	s, err := sc.st.openText(ctx, "specs", "raw_enc", sc.Org(), raw, app, v)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(s), nil
 }
 
 // Spec returns one version of an app's spec; ErrNotFound if there is none.
 func (sc *Scoped) Spec(ctx context.Context, app string, version int) ([]byte, error) {
-	var raw []byte
-	err := sc.Q().QueryRowContext(ctx, `SELECT raw FROM specs
+	var raw atrest.Sealed
+	err := sc.Q().QueryRowContext(ctx, `SELECT raw_enc FROM specs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
 		sql.Named("app", app), sql.Named("version", version)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return raw, err
+	if err != nil {
+		return nil, err
+	}
+	return sc.openSpec(ctx, app, version, raw)
 }
 
 // RewriteSpecs replaces every stored version of the handle's app app with
 // fn's rewrite of it, in one transaction (the caller's, inside Tx). Each
-// version keeps its number; its digest becomes "sha256:" and the hex of
-// the new raw's SHA-256, as a deploy computes it. An error from fn is
-// returned and rolls the transaction back: on its own, no version changes;
+// version keeps its number. An error from fn is returned and rolls the transaction back: on its own, no version changes;
 // inside a caller's transaction, the caller must return the error (the
 // versions rewritten before it stay written until then). An app with no
 // stored version is left as it is; an app
@@ -293,7 +485,7 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 		return err
 	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
-		rows, err := tx.Q().QueryContext(ctx, `SELECT version, raw FROM specs
+		rows, err := tx.Q().QueryContext(ctx, `SELECT version, raw_enc FROM specs
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
 			ORDER BY version`, sql.Named("app", app))
 		if err != nil {
@@ -301,7 +493,7 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 		}
 		type version struct {
 			n   int
-			raw []byte
+			raw atrest.Sealed
 		}
 		var vs []version
 		for rows.Next() {
@@ -319,15 +511,21 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 			return err
 		}
 		for _, v := range vs {
-			raw, err := fn(v.raw)
+			old, err := tx.openSpec(ctx, app, v.n, v.raw)
+			if err != nil {
+				return err
+			}
+			raw, err := fn(old)
 			if err != nil {
 				return fmt.Errorf("store: rewrite spec version %d: %w", v.n, err)
 			}
-			sum := sha256.Sum256(raw)
-			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw=@raw, digest=@digest
+			sealed, err := tx.st.sealText(ctx, "specs", "raw_enc", tx.Org(), string(raw), app, v.n)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw_enc=@raw
 				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
-				sql.Named("raw", raw), sql.Named("digest", "sha256:"+hex.EncodeToString(sum[:])),
-				sql.Named("app", app), sql.Named("version", v.n)); err != nil {
+				sql.Named("raw", sealed), sql.Named("app", app), sql.Named("version", v.n)); err != nil {
 				return err
 			}
 		}
@@ -339,6 +537,9 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 type Override struct {
 	Path, Value, Actor string
 	At                 time.Time
+	// Err is why the value can't be opened (IsUnreadable): Value is then "",
+	// which is not the override's. Set again or reset, it is replaced.
+	Err error
 }
 
 // PutOverride sets (or replaces) an override. It makes the app's apps row
@@ -348,18 +549,22 @@ func (sc *Scoped) PutOverride(ctx context.Context, app, path, value, actor strin
 		if _, err := tx.EnsureApp(ctx, app); err != nil {
 			return err
 		}
+		sealed, err := tx.st.sealText(ctx, "overrides", "value_enc", tx.Org(), value, app, path)
+		if err != nil {
+			return err
+		}
 		at := time.Now().UnixNano()
-		res, err := tx.Q().ExecContext(ctx, `UPDATE overrides SET value=@value, actor=@actor, at=@at
+		res, err := tx.Q().ExecContext(ctx, `UPDATE overrides SET value_enc=@value, actor=@actor, at=@at
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND path=@path`,
-			sql.Named("value", value), sql.Named("actor", actor), sql.Named("at", at), sql.Named("app", app), sql.Named("path", path))
+			sql.Named("value", sealed), sql.Named("actor", actor), sql.Named("at", at), sql.Named("app", app), sql.Named("path", path))
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n > 0 {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(@sg_org,@app,@path,@value,@actor,@at)`,
-			sql.Named("app", app), sql.Named("path", path), sql.Named("value", value), sql.Named("actor", actor), sql.Named("at", at))
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO overrides(org_id,app,path,value_enc,actor,at) VALUES(@sg_org,@app,@path,@value,@actor,@at)`,
+			sql.Named("app", app), sql.Named("path", path), sql.Named("value", sealed), sql.Named("actor", actor), sql.Named("at", at))
 		return err
 	})
 }
@@ -380,9 +585,10 @@ func (sc *Scoped) DeleteOverride(ctx context.Context, app, path string) error {
 	return nil
 }
 
-// Overrides lists an app's overrides ordered by path.
+// Overrides lists an app's overrides ordered by path, damaged ones too
+// (Override.Err).
 func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT path,value,actor,at FROM overrides
+	rows, err := sc.Q().QueryContext(ctx, `SELECT path,value_enc,actor,at FROM overrides
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY path`,
 		sql.Named("app", app))
 	if err != nil {
@@ -392,8 +598,14 @@ func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error)
 	var out []Override
 	for rows.Next() {
 		var o Override
+		var value atrest.Sealed
 		var at int64
-		if err := rows.Scan(&o.Path, &o.Value, &o.Actor, &at); err != nil {
+		if err := rows.Scan(&o.Path, &value, &o.Actor, &at); err != nil {
+			return nil, err
+		}
+		if o.Value, err = sc.st.openText(ctx, "overrides", "value_enc", sc.Org(), value, app, o.Path); IsUnreadable(err) {
+			o.Value, o.Err = "", err
+		} else if err != nil {
 			return nil, err
 		}
 		o.At = fromTS(at)
@@ -426,6 +638,15 @@ type Node struct {
 	// PublicKey (base64) and KeyID are the node's sealing key; empty for a
 	// node that sent none. UpsertNode never writes them (SetNodeKey does).
 	PublicKey, KeyID string
+	// KeyHold is the key id (or NoKeyHold) whose approval the node awaits
+	// from the organisation it was listed for (Nodes), "" when none;
+	// GrantHeld says the hold came from the grant (HoldNodeGrant). Nodes
+	// alone sets them.
+	KeyHold   string
+	GrantHeld bool
+	// PlainHTTPAt is when the node was last found polling over plain HTTP
+	// from another machine; zero when it uses TLS (SetNodePlainHTTP).
+	PlainHTTPAt time.Time
 }
 
 // UpsertNode inserts or replaces a node of the box. It grants nothing
@@ -504,13 +725,35 @@ func (s *Store) NodeRenames(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "renames", nodeID)
 }
 
-// nodeFlag reads a node's flag column col (rolling or renames).
+// SetNodeStats stores whether a node's agent measures its containers and
+// sends the figures to VictoriaMetrics itself (stats=1 on its poll), and
+// reports whether that changed what was stored. A node that does not exist
+// is ErrNotFound.
+func (s *Store) SetNodeStats(ctx context.Context, nodeID string, on bool) (changed bool, err error) {
+	return s.setNodeFlag(ctx, "stats", nodeID, on)
+}
+
+// NodeStats reports whether a node's agent said it measures its containers.
+// A node that does not exist is ErrNotFound.
+func (s *Store) NodeStats(ctx context.Context, nodeID string) (bool, error) {
+	return s.nodeFlag(ctx, "stats", nodeID)
+}
+
+// nodeFlagQueries are, by flag column, its read and its conditional write.
+var nodeFlagQueries = map[string][2]string{
+	"rolling": {`SELECT rolling FROM nodes WHERE id=?`, `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`},
+	"renames": {`SELECT renames FROM nodes WHERE id=?`, `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`},
+	"stats":   {`SELECT stats FROM nodes WHERE id=?`, `UPDATE nodes SET stats=? WHERE id=? AND stats<>?`},
+}
+
+// nodeFlag reads a node's flag column col (rolling, renames or stats).
 func (s *Store) nodeFlag(ctx context.Context, col, nodeID string) (bool, error) {
 	var v int
-	q := `SELECT rolling FROM nodes WHERE id=?`
-	if col == "renames" {
-		q = `SELECT renames FROM nodes WHERE id=?`
+	qs, ok := nodeFlagQueries[col]
+	if !ok {
+		return false, fmt.Errorf("store: no node flag %q", col)
 	}
+	q := qs[0]
 	err := s.q.QueryRowContext(ctx, q, nodeID).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
@@ -531,11 +774,7 @@ func (s *Store) setNodeFlag(ctx context.Context, col, nodeID string, on bool) (b
 	}
 	// One conditional statement, so two polls at once cannot both see a
 	// change.
-	q := `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`
-	if col == "renames" {
-		q = `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`
-	}
-	res, err := s.q.ExecContext(ctx, q, v, nodeID, v)
+	res, err := s.q.ExecContext(ctx, nodeFlagQueries[col][1], v, nodeID, v)
 	if err != nil {
 		return false, err
 	}
@@ -546,12 +785,13 @@ func (s *Store) setNodeFlag(ctx context.Context, col, nodeID string, on bool) (b
 	return n > 0, nil
 }
 
-const nodeCols = `n.id,n.name,n.arch,n.location,n.availability,n.cpus,n.memory_mb,n.disks,n.gpus,n.last_seen,n.public_key,n.key_id`
+const nodeCols = `n.id,n.name,n.arch,n.location,n.availability,n.cpus,n.memory_mb,n.disks,n.gpus,n.last_seen,n.public_key,n.key_id,n.plain_http_at`
 
 // Nodes lists the nodes granted to org, ordered by name (then id).
 func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
-	return scanNodes(s.q.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes n
-		JOIN node_grants g ON g.node_id=n.id AND g.org_id=? ORDER BY n.name, n.id`, org))
+	rows, err := s.q.QueryContext(ctx, `SELECT `+nodeCols+`, g.key_hold, g.grant_hold FROM nodes n
+		JOIN node_grants g ON g.node_id=n.id AND g.org_id=? ORDER BY n.name, n.id`, org)
+	return scanNodesWith(rows, err, func(n *Node) []any { return []any{&n.KeyHold, &n.GrantHeld} })
 }
 
 // AllNodes lists every node of the box, ordered by name (then id).
@@ -560,6 +800,12 @@ func (s *Store) AllNodes(ctx context.Context) ([]Node, error) {
 }
 
 func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
+	return scanNodesWith(rows, err, nil)
+}
+
+// scanNodesWith is scanNodes of rows with the columns extra gives after
+// nodeCols.
+func scanNodesWith(rows *sql.Rows, err error, extra func(*Node) []any) ([]Node, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -568,8 +814,12 @@ func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
 	for rows.Next() {
 		var n Node
 		var disks, gpus string
-		var seen int64
-		if err := rows.Scan(&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID); err != nil {
+		var seen, plain int64
+		dst := []any{&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID, &plain}
+		if extra != nil {
+			dst = append(dst, extra(&n)...)
+		}
+		if err := rows.Scan(dst...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(disks), &n.Disks); err != nil {
@@ -578,7 +828,7 @@ func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
 		if err := json.Unmarshal([]byte(gpus), &n.GPUs); err != nil {
 			return nil, err
 		}
-		n.LastSeen = fromTS(seen)
+		n.LastSeen, n.PlainHTTPAt = fromTS(seen), fromTS(plain)
 		out = append(out, n)
 	}
 	return out, rows.Err()
@@ -588,10 +838,19 @@ func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
 // which strictly increases per node.
 func (s *Store) PutAssignment(ctx context.Context, nodeID string, a []byte) (int64, error) {
 	var g int64
-	err := s.q.QueryRowContext(ctx, `INSERT INTO assignments(node_id,generation,body) VALUES(?,1,?)
-		ON CONFLICT(node_id) DO UPDATE SET generation=generation+1, body=excluded.body
-		RETURNING generation`, nodeID, a).Scan(&g)
-	return g, err
+	err := s.Tx(ctx, func(tx *Store) error {
+		body, err := tx.sealText(ctx, "assignments", "body_enc", "", string(a), nodeID)
+		if err != nil {
+			return err
+		}
+		return tx.q.QueryRowContext(ctx, `INSERT INTO assignments(node_id,generation,body_enc) VALUES(?,1,?)
+			ON CONFLICT(node_id) DO UPDATE SET generation=generation+1, body_enc=excluded.body_enc
+			RETURNING generation`, nodeID, body).Scan(&g)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return g, nil
 }
 
 // RaiseGeneration lifts a node's generation counter to gen when it is lower,
@@ -602,31 +861,46 @@ func (s *Store) PutAssignment(ctx context.Context, nodeID string, a []byte) (int
 // so the next PutAssignment hands out a generation the agent accepts.
 func (s *Store) RaiseGeneration(ctx context.Context, nodeID string, gen int64) (int64, bool, error) {
 	var old int64
-	err := s.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE node_id=?`, nodeID).Scan(&old)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, false, err
-	}
-	if gen <= old {
-		return old, false, nil
-	}
-	_, err = s.q.ExecContext(ctx, `INSERT INTO assignments(node_id,generation,body) VALUES(?,?,'{}')
-		ON CONFLICT(node_id) DO UPDATE SET generation=excluded.generation
-		WHERE assignments.generation < excluded.generation`, nodeID, gen)
+	raised := false
+	err := s.Tx(ctx, func(tx *Store) error {
+		err := tx.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE node_id=?`, nodeID).Scan(&old)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if gen <= old {
+			return nil
+		}
+		empty, err := tx.sealText(ctx, "assignments", "body_enc", "", "{}", nodeID)
+		if err != nil {
+			return err
+		}
+		raised = true
+		_, err = tx.q.ExecContext(ctx, `INSERT INTO assignments(node_id,generation,body_enc) VALUES(?,?,?)
+			ON CONFLICT(node_id) DO UPDATE SET generation=excluded.generation`, nodeID, gen, empty)
+		return err
+	})
 	if err != nil {
 		return 0, false, err
 	}
-	return old, true, nil
+	return old, raised, nil
 }
 
 // Assignment returns a node's current assignment and generation.
 func (s *Store) Assignment(ctx context.Context, nodeID string) ([]byte, int64, error) {
-	var b []byte
+	var body atrest.Sealed
 	var g int64
-	err := s.q.QueryRowContext(ctx, `SELECT body,generation FROM assignments WHERE node_id=?`, nodeID).Scan(&b, &g)
+	err := s.q.QueryRowContext(ctx, `SELECT body_enc,generation FROM assignments WHERE node_id=?`, nodeID).Scan(&body, &g)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrNotFound
 	}
-	return b, g, err
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := s.openText(ctx, "assignments", "body_enc", "", body, nodeID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return []byte(b), g, nil
 }
 
 // Deployment records one rollout of an app. State is "pending", "running",
@@ -644,6 +918,10 @@ type Deployment struct {
 	FinishedAt time.Time
 	// Warnings are what the deploy could not do outside the machines.
 	Warnings []string
+	// Digests are what each service's or resource's image was when a node
+	// had it for this deployment: name -> "<reference>@<digest>"
+	// (NoteDeploymentDigest). PutDeployment never writes them.
+	Digests map[string]string
 }
 
 // PutDeployment inserts or updates a deployment keyed by its ID in the
@@ -662,20 +940,31 @@ func (sc *Scoped) PutDeployment(ctx context.Context, d Deployment) error {
 		return err
 	}
 	args := []any{sql.Named("id", d.ID), sql.Named("app", d.App), sql.Named("spec_version", d.SpecVersion),
-		sql.Named("images", string(images)), sql.Named("state", d.State), sql.Named("error", d.Error), sql.Named("actor", d.Actor),
-		sql.Named("started_at", ts(d.StartedAt)), sql.Named("finished_at", ts(d.FinishedAt)), sql.Named("warnings", warnings),
+		sql.Named("images", string(images)), sql.Named("state", d.State), sql.Named("actor", d.Actor),
+		sql.Named("started_at", ts(d.StartedAt)), sql.Named("finished_at", ts(d.FinishedAt)),
 		sql.Named("commit_sha", d.Commit)}
 	return sc.Tx(ctx, func(tx *Scoped) error {
+		errText, err := tx.st.sealText(ctx, "deployments", "error_enc", tx.Org(), d.Error, d.ID)
+		if err != nil {
+			return err
+		}
+		warned, err := tx.st.sealText(ctx, "deployments", "warnings_enc", tx.Org(), warnings, d.ID)
+		if err != nil {
+			return err
+		}
+		args := append(args, sql.Named("error", errText), sql.Named("warnings", warned))
 		res, err := tx.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=@spec_version, images=@images, state=@state,
-			error=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings=@warnings, commit_sha=@commit_sha
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`, args...)
+			error_enc=CASE WHEN @keep_error THEN error_enc ELSE @error END, actor=@actor, started_at=@started_at, finished_at=@finished_at,
+			warnings_enc=CASE WHEN @keep_warnings THEN warnings_enc ELSE @warnings END, commit_sha=@commit_sha
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`,
+			append(args, sql.Named("keep_error", d.Error == Unreadable), sql.Named("keep_warnings", slices.Equal(d.Warnings, []string{Unreadable})))...)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n > 0 {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha)
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error_enc,actor,started_at,finished_at,warnings_enc,commit_sha)
 			VALUES(@sg_org,@id,@app,@spec_version,@images,@state,@error,@actor,@started_at,@finished_at,@warnings,@commit_sha)`, args...)
 		return err
 	})
@@ -687,16 +976,53 @@ func (sc *Scoped) SetDeploymentWarnings(ctx context.Context, id string, warnings
 	if err != nil {
 		return err
 	}
-	res, err := sc.Q().ExecContext(ctx, `UPDATE deployments SET warnings=@warnings
-		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
-		sql.Named("warnings", w), sql.Named("id", id))
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		sealed, err := tx.st.sealText(ctx, "deployments", "warnings_enc", tx.Org(), w, id)
+		if err != nil {
+			return err
+		}
+		return found(tx.Q().ExecContext(ctx, `UPDATE deployments SET warnings_enc=@warnings
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+			sql.Named("warnings", sealed), sql.Named("id", id)))
+	})
+}
+
+// AddDeploymentWarnings appends more to deployment id's warnings, in one
+// transaction with the read of those already there: two writers (the deploy
+// itself, and a node's report of its images) each keep the other's. A
+// deployment whose warnings can't be opened is left as it is (nothing is
+// written over a value the right key may still open); one that is not there
+// is ErrNotFound.
+func (sc *Scoped) AddDeploymentWarnings(ctx context.Context, id string, more []string) error {
+	if len(more) == 0 {
+		return nil
+	}
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		d, err := tx.Deployment(ctx, id)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(d.Warnings, []string{Unreadable}) {
+			return nil
+		}
+		return tx.SetDeploymentWarnings(ctx, id, append(slices.Clone(d.Warnings), more...))
+	})
+}
+
+// NoteDeploymentDigest records that, for deployment id of app, the image of
+// name (a service or a resource) was image, "<reference>@<digest>", unless
+// one is recorded for name already. It reports whether it recorded it; a
+// deployment that is not there records nothing.
+func (sc *Scoped) NoteDeploymentDigest(ctx context.Context, app, id, name, image string) (bool, error) {
+	res, err := sc.Q().ExecContext(ctx, `UPDATE deployments SET digests=json_set(digests, '$.' || json_quote(@name), @image)
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND id=@id
+		AND json_type(digests, '$.' || json_quote(@name)) IS NULL`,
+		sql.Named("app", app), sql.Named("id", id), sql.Named("name", name), sql.Named("image", image))
 	if err != nil {
-		return err
+		return false, err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrNotFound
-	}
-	return err
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func marshalWarnings(w []string) (string, error) {
@@ -707,22 +1033,40 @@ func marshalWarnings(w []string) (string, error) {
 	return string(b), err
 }
 
-const deploymentCols = `id,org_id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha`
+const deploymentCols = `id,org_id,app,spec_version,images,state,error_enc,actor,started_at,finished_at,warnings_enc,commit_sha,digests`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
-func scanDeployment(r rowScanner) (Deployment, error) {
+func (s *Store) scanDeployment(ctx context.Context, r rowScanner) (Deployment, error) {
 	var d Deployment
-	var images, warnings string
+	var images, digests string
+	var errText, warned atrest.Sealed
 	var st, fin int64
-	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &d.Error, &d.Actor, &st, &fin, &warnings, &d.Commit); err != nil {
+	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &errText, &d.Actor, &st, &fin, &warned, &d.Commit, &digests); err != nil {
 		return d, err
+	}
+	var err error
+	if d.Error, _, err = s.openRecord(ctx, "deployments", "error_enc", d.OrgID, errText, d.ID); err != nil {
+		return d, err
+	}
+	warnings, ok, err := s.openRecord(ctx, "deployments", "warnings_enc", d.OrgID, warned, d.ID)
+	if err != nil {
+		return d, err
+	}
+	if !ok {
+		warnings = `["` + Unreadable + `"]`
 	}
 	if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
 		return d, err
 	}
 	if err := json.Unmarshal([]byte(warnings), &d.Warnings); err != nil {
 		return d, err
+	}
+	if err := json.Unmarshal([]byte(digests), &d.Digests); err != nil {
+		return d, err
+	}
+	if len(d.Digests) == 0 {
+		d.Digests = nil
 	}
 	if len(d.Warnings) == 0 {
 		d.Warnings = nil
@@ -733,7 +1077,7 @@ func scanDeployment(r rowScanner) (Deployment, error) {
 
 // Deployment returns one deployment by id; ErrNotFound if there is none.
 func (sc *Scoped) Deployment(ctx context.Context, id string) (Deployment, error) {
-	d, err := scanDeployment(sc.Q().QueryRowContext(ctx, `SELECT `+deploymentCols+` FROM deployments
+	d, err := sc.st.scanDeployment(ctx, sc.Q().QueryRowContext(ctx, `SELECT `+deploymentCols+` FROM deployments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`, sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Deployment{}, ErrNotFound
@@ -761,7 +1105,7 @@ func (sc *Scoped) DeploymentsLimit(ctx context.Context, app string, limit int) (
 	defer rows.Close()
 	var out []Deployment
 	for rows.Next() {
-		d, err := scanDeployment(rows)
+		d, err := sc.st.scanDeployment(ctx, rows)
 		if err != nil {
 			return nil, err
 		}

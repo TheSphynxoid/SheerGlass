@@ -1,10 +1,17 @@
 package upgrade
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 )
 
 func fileExists(p string) bool {
@@ -58,105 +65,20 @@ func linkBinary(target, dst string) error {
 func WriteAtomic(p string, data []byte, mode os.FileMode) error { return writeAtomic(p, data, mode) }
 
 func writeAtomic(p string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".new-*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	return finish(tmp, p, mode, err)
+	return writeFrom(p, bytes.NewReader(data), mode)
 }
 
+// writeFrom writes what r gives to p atomically with mode, through the
+// folder's descriptor (safefile): a new file is made beside p, its mode set
+// on the descriptor, and it is renamed over p. A link at p, or put where the
+// new file is, is never followed: the state folder is the server's user's.
 func writeFrom(p string, r io.Reader, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".new-*")
+	d, err := safefile.OpenDir(filepath.Dir(p))
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(tmp, r)
-	return finish(tmp, p, mode, err)
-}
-
-func finish(tmp *os.File, p string, mode os.FileMode, err error) error {
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), mode)
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), p)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return syncDir(filepath.Dir(p))
-}
-
-// restoreDB puts the snapshot snap back as db. The snapshot is first
-// copied next to db; only then are db's -wal and -shm removed (they belong
-// to the database being replaced) and the copy renamed over db, so a failed
-// copy leaves the current database whole. The result gets db's owner.
-func restoreDB(snap, db string) error {
-	ref := db
-	if !fileExists(ref) {
-		ref = filepath.Dir(db)
-	}
-	owner, err := ownerOf(ref)
-	if err != nil {
-		return err
-	}
-	in, err := os.Open(snap)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(db), "."+filepath.Base(db)+".restore-*")
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(tmp, in)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o600)
-	}
-	if err == nil {
-		err = owner.apply(tmp.Name())
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	for _, p := range []string{db + "-wal", db + "-shm"} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			os.Remove(tmp.Name())
-			return err
-		}
-	}
-	if err := os.Rename(tmp.Name(), db); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(db))
-}
-
-// syncFile flushes p to disk (VACUUM INTO does not).
-func syncFile(p string) error {
-	f, err := os.OpenFile(p, os.O_RDWR, 0)
-	if err != nil {
-		return err
-	}
-	err = f.Sync()
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	defer d.Close()
+	return d.WriteFrom(filepath.Base(p), r, mode, nil)
 }
 
 // syncDir flushes a directory's entries (a rename) to disk; a no-op where
@@ -171,7 +93,20 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// chownLike gives each existing path the owner of ref.
+// FileOwnerLike gives a file the owner of ref through its descriptor: for a
+// file root makes in a folder the server's user owns, before it is named
+// (safefile.Dir.WriteFile).
+func FileOwnerLike(ref string) (func(*os.File) error, error) {
+	o, err := ownerOf(ref)
+	if err != nil {
+		return nil, err
+	}
+	return o.applyFile, nil
+}
+
+// chownLike gives each existing path the owner of ref: a regular file through
+// its descriptor, never through a link, and never one with another name (a
+// hard link, which could name a file of root's elsewhere).
 func chownLike(ref string, paths ...string) error {
 	owner, err := ownerOf(ref)
 	if err != nil {
@@ -186,4 +121,64 @@ func chownLike(ref string, paths ...string) error {
 		}
 	}
 	return nil
+}
+
+// KeyEnv is masterkey.System; tests replace it.
+var KeyEnv = masterkey.System
+
+// LoadMasterKey reads the master key at path, as root, from a folder that the
+// server's user owns: only a regular file of the key's size is read, so that a
+// FIFO or a huge file there can neither stop nor fill the reader. A link is
+// refused: the server's user could point it at any file root can read, and so
+// choose the key the upgrade's backups are encrypted with.
+//
+// A key bound to the TPM (masterkey.BoundFile beside path, and no file) is
+// opened from its credential with systemd-creds.
+func LoadMasterKey(path string) ([]byte, error) {
+	f, err := openNoFollow(path)
+	if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == secrets.MasterKeyFile {
+		if _, berr := os.Lstat(filepath.Join(filepath.Dir(path), masterkey.BoundFile)); berr == nil {
+			env := KeyEnv()
+			env.CredentialsDir = "" // root opens it itself
+			k, err := env.Load(filepath.Dir(path))
+			if err != nil {
+				return nil, err
+			}
+			clear(k.Next)
+			return k.Current, nil
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the master key: %w", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read the master key: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("the master key %s is not a regular file", path)
+	}
+	if fi.Size() != atrest.KeySize {
+		return nil, fmt.Errorf("the master key %s has %d bytes, want %d", path, fi.Size(), atrest.KeySize)
+	}
+	b := make([]byte, atrest.KeySize+1)
+	n, err := io.ReadFull(f, b)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || n != atrest.KeySize {
+		return nil, fmt.Errorf("the master key %s changed while it was read", path)
+	}
+	if secrets.IsZeroKey(b[:n]) {
+		return nil, fmt.Errorf("the master key %s holds only zero bytes, which a stopped overwrite leaves: remove it", path)
+	}
+	return b[:n], nil
+}
+
+// regularFile refuses anything at path but a regular file with one name: a
+// link (SQLite follows it, and would act on the file it names as root), a FIFO
+// (SQLite, as root, would wait for ever on it) or a hard link. The file can be
+// swapped between this check and SQLite's open; only the server's own user
+// can do that, and all it gains is a stopped upgrade, or root reading another
+// database, as every such open but foldWAL's reads only.
+func regularFile(path string) error {
+	return safefile.PlainFile(path)
 }

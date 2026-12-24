@@ -36,6 +36,22 @@ func (a *Agent) EnableBackups(r *backup.Restic) {
 	a.backups = s
 }
 
+// backupKeysMissing is the backends of the current assignment's backup
+// targets whose access keys the agent's environment lacks (nil with backups
+// off): the control plane words what to do about it.
+func (a *Agent) backupKeysMissing() []string {
+	if a.backups == nil || a.current == nil {
+		return nil
+	}
+	var repos []string
+	for _, j := range a.current.Backups {
+		for _, t := range j.Targets {
+			repos = append(repos, t.Repo)
+		}
+	}
+	return a.backups.Restic.MissingKeySchemes(repos)
+}
+
 // reportImport sends one import result within ReportTimeout.
 func (a *Agent) reportImport(ctx context.Context, r backup.ImportResult) error {
 	if a.ReportTimeout > 0 {
@@ -120,6 +136,9 @@ func (a *Agent) runBackups(ctx context.Context) (wait func()) {
 	// Each backup, check, import, restore and prune holds the work lock
 	// shared, so image cleanup never runs during one.
 	a.backups.Hold = a.work.shared
+	// A tool's text (pg_dump's, restic's) loses the held assignment's
+	// secret values too, opened for that error only.
+	a.backups.Secrets = a.heldSecretValues
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -138,4 +157,19 @@ func reportError(err error) error {
 		return fmt.Errorf("%w: %v", backup.ErrRejected, err)
 	}
 	return err
+}
+
+// heldSecretValues opens the held assignment's secret env values, for one
+// error's text; the caller keeps nothing. Safe from any goroutine: the held
+// assignment is never changed in place and the ring has its own lock.
+func (a *Agent) heldSecretValues() ([]string, error) {
+	held := a.heldAssignment()
+	if held == nil {
+		return nil, nil
+	}
+	opened, err := a.openAssignment(held)
+	if err != nil {
+		return nil, err
+	}
+	return secretEnvValues(opened), nil
 }

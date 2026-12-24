@@ -33,6 +33,8 @@ var scopeAllowlist = []allowed{
 	{"internal/api/access.go", "loadAccessIn", "loading a principal's access reads its own membership and bindings, with no apps, before any access exists"},
 	{"internal/api/authz/storescope.go", "StoreScope", "the check's own scope"},
 	{"internal/audit/audit.go", "Log.Append", "appends one entry to its own organisation's chain; reads only that chain's head (and the entry's app's id) across every app, and writes through the caller's handle when it has one (Log.With)"},
+	{"internal/store/auditheads.go", "Store.AuditLogs", "box: where each organisation's audit log ends, found as an append finds it"},
+	{"internal/audit/boxcheck.go", "Log.whole", "the check and the sealing of the audit logs walk every organisation's whole log, for the box's own result (CheckAll) and its signing key; they return sequence numbers and fixed reasons, never an entry"},
 	{"internal/audit/audit.go", "legacy", "lists, for a handle on some apps, the entries from before app ids (app_id '') whose target names one of the handle's own apps, current or former; those rows carry no app id for the handle's predicate to select"},
 	{"internal/api/auth.go", "CreateLegacyOwnerToken", "the legacy owner token is the box's own credential, written for the server's start before any principal exists; api_tokens is reached with no app"},
 	{"internal/api/bootstrap.go", "CreateInitInvite", "the box's first invite is written by the server's setup before any principal exists; invites is reached with no app"},
@@ -43,7 +45,11 @@ var scopeAllowlist = []allowed{
 	{"internal/api/scope.go", "Service.nodeScope", "the node ring: a node's own work, on the node id authenticate took from the node principal's token, in the organisations it is granted to (any other principal gets a handle that refuses everything)"},
 	{"internal/api/fragments.go", "Service.replaceFragments", "a deploy composes, seals and stores each affected node's assignment through that node's handle, bound to the deploy's transaction"},
 	{"internal/api/fragments.go", "Service.compose", "composition reads the node's granted organisations, its flags and its stored assignment through that node's handle, bound to the caller's transaction"},
+	{"internal/api/confighash.go", "Service.composeLost", "the repair of a node's stored assignment seals what it composed to the node's key through that node's handle, bound to its transaction"},
 	{"internal/api/recompose.go", "Service.recomposeIn", "a recompose composes and seals each node's assignment to its key through that node's handle, bound to the recompose's transaction"},
+	{"cmd/sheerglassd/clearsetting.go", "runClearSetting", "clear-setting on the box, with the server stopped: the default organisation's settings, to name and clear one that can't be opened; it reads no other organisation's"},
+	{"cmd/sheerglassd/clearsetting.go", "recordClearedSettings", "the start after clear-setting: the audit log of the organisation whose setting was cleared, to write settings.cleared once"},
+	{"cmd/sheerglassd/rotatekeys.go", "auditOnce", "rotate-keys on the box: reads the box's own audit log (_platform) for the rotation's entry, so that a rerun after a kill writes it once; it reads no organisation's"},
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
@@ -60,7 +66,32 @@ var rescopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
 	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
-	{"internal/store/newer.go", "upgradedTo", "box: before a database from a newer release is refused, the release its last upgrade.completed names; only a vX.Y.Z is taken, for the operator's error"},
+	{"internal/store/imagepasswords.go", "Store.takeImagePasswords", "the scrub, box-wide, once: takes a user name and password out of every deployment's stored image references; returns no row"},
+	{"internal/store/auditheads.go", "Store.AuditHeads", "box: the signing key signs the heads of all logs when it moves; organisation ids, sequence numbers and salted hashes only"},
+	{"internal/store/auditheads.go", "Store.AuditLogs", "box: where every organisation's audit log ends, for its signature and the check; a count and a number each"},
+	{"internal/store/auditheads.go", "Store.DropAuditHeads", "box: the audit logs' heads that name no period, deleted when a person accepts a break"},
+	{"internal/store/auditheads.go", "Store.auditState", "box: the audit check compares every log's signed heads with the lists that were signed; organisation ids, sequence numbers and salted hashes only"},
+	{"internal/store/encrypt.go", "encryptAtRest", "migration 0024: empties every audit entry's plain hashes once they are encrypted"},
+	{"internal/store/keyring.go", "Store.activeKey", "the key an organisation's values are sealed with, by the organisation the handle (or the box) names; a key leaves the store only inside atrest.Key"},
+	{"internal/store/keyring.go", "Store.keyByID", "the key a stored value names; one of another organisation or purpose than the value's is refused"},
+	{"internal/store/keyring.go", "Store.noValuesLeft", "whether the organisation activeKey names has values whose key is gone; returns no row"},
+	{"internal/store/keyring.go", "Store.wrappingMaster", "which master key the box's hash key is wrapped with; returns no row"},
+	{"internal/store/keyring.go", "Store.putKey", "stores a new key, wrapped, for the organisation activeKey or migration 0024 names"},
+	{"internal/store/forupgrade.go", "rewrapDataKeys", "root's copy of a backup's database, which nothing serves: its data keys wrapped again with the box's master key (RewrapDatabase)"},
+	{"internal/store/forupgrade.go", "CarryAuditOver", "root's copy of a backup's database, which nothing serves: a rollback between two releases that both sign gives it the audit log (every organisation's, whole) and the data keys its entries need from the database it replaces, unread (upgrade.carryLogOver)"},
+	{"internal/store/forupgrade.go", "foldCarriedKeys", "root's copy of a backup's database, in CarryAuditOver's transaction: the audit values under a carried key sealed again with their organisation's active key, and the carried key deleted once no value names it"},
+	{"internal/store/forupgrade.go", "AuditLogEnds", "box: where every organisation's audit log ends in a database that a rollback or restore replaces or puts back, for its record of what it took away; organisation ids and numbers only"},
+	{"internal/store/rotate.go", "Store.RotationState", "box: how many data keys are rotated out, for the box's encryption state; returns counts only"},
+	{"internal/store/rotate.go", "Store.startRotation", "box: rotate-keys rotates every organisation's data keys out (the hash key aside) and makes new ones, wrapped as putKey wraps them"},
+	{"internal/store/rotate.go", "Store.RenewKeys", "box: rotate-keys --master refuses while a rotation of the data keys is unfinished; no key leaves the store"},
+	{"internal/store/rotate.go", "Store.renewHashKey", "box: rotate-keys --master makes a new hash key (org_id '') and keeps the old one inactive; no key leaves the store"},
+	{"internal/store/keyring.go", "oldHashKeys", "box: the hash keys (org_id '') that rotations of the master key replaced, opened with the active one"},
+	{"internal/store/rotate.go", "Store.rotatedKeys", "box: the ids of the rotated data keys, for RotateStep; no key leaves the store"},
+	{"internal/store/rotate.go", "Store.finishPass", "box: deletes a rotated data key once no value of any organisation names it, in RotateStep's transaction"},
+	{"internal/store/rotate.go", "Store.rewrapKeys", "box: rotate-keys --master wraps every data key with the new master key in one transaction; no key leaves the store"},
+	{"internal/store/rotate.go", "Store.KeysWrappedBy", "box: whether every data key is wrapped by a master key; returns a yes or no"},
+	{"internal/store/keyring.go", "boxKeys", "box: the box's own keys (org_id ''), opened before anything else is read"},
+	{"internal/store/accounts.go", "Store.deleteOrgKeys", "DeleteOrg's keys (called only by it): the vault key, and the records key once no row needs it"},
 	{"internal/store/objects.go", "Store.objectNameHeld", "box: a Docker name is one object's box-wide, so a name recorded or a rename's target set (RecordObjects, SetNextNames) is refused while any organisation's object holds it, as its name or its pending target; it reads only a count"},
 	{"internal/store/appstate.go", "Store.dataNameHeld", "box: an app's data path (<data_org>/<data_name>) is one app's box-wide, and an app moved away keeps its path in the organisation it left, so a new app (EnsureApp) takes another data name while any organisation's app holds the name's path or its data name; it reads only a count"},
 	{"internal/store/rehome.go", "RehomeApp", "move: one app's rows between organisations (or to a new name), in the caller's transaction; both handles all-apps; the caller checks the actor in both"},
@@ -76,8 +107,13 @@ var storeExceptions = []allowed{
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy", "account-wide: counts the integration tokens an account made, in every organisation, for the account's own authenticator rotation"},
 	{"internal/store/accounts.go", "Store.PendingInvites", "box: the operator's overview counts the open invites of every organisation and of none"},
 	{"internal/store/accounts.go", "Store.PutPlatformInvite", "box: an operator invite belongs to no organisation (org_id '')"},
+	{"internal/store/accounts.go", "Store.PlatformInvites", "box: an operator invite belongs to no organisation (org_id '')"},
+	{"internal/store/accounts.go", "Store.DeletePlatformInvites", "box: an operator invite belongs to no organisation (org_id '')"},
 	{"internal/store/accounts.go", "Store.PutPlatformToken", "box: an operator's platform token belongs to no organisation (org_id '')"},
 	{"internal/store/accounts.go", "Store.RevokePersonalTokensExcept", "account-wide: an account's sign-in tokens in every organisation, for its authenticator rotation"},
+	{"internal/store/accounts.go", "Store.AccountTokens", "account-wide: the tokens that act as an account, and the integration tokens it made, in every organisation, for its own password change"},
+	{"internal/store/accounts.go", "Store.DeleteAccountTokens", "account-wide: ends an account's sign-in tokens in every organisation and of none, for its own password change"},
+	{"internal/store/accounts.go", "Store.AccountGrants", "account-wide: an account's agent grants in every organisation, named in its own password change's answer"},
 	{"internal/store/oauth.go", "Store.CountUngrantedClients", "box: OAuth clients are box-wide; a client with a grant in any organisation is granted"},
 	{"internal/store/oauth.go", "Store.DeleteStaleClients", "sweep: OAuth clients are box-wide; a client with a grant in any organisation stays"},
 	{"internal/store/access.go", "Store.AppIDByName", "the check itself resolves an app name before a principal has a handle; it returns only an id"},
@@ -87,6 +123,7 @@ var storeExceptions = []allowed{
 	{"internal/store/accounts.go", "Store.Memberships", "account-wide: the organisations an account belongs to, across organisations"},
 	{"internal/store/accounts.go", "Store.PeekInvite", "authentication: an invite by its hash, before its account is a member"},
 	{"internal/store/accounts.go", "Store.RevokeAccountTokens", "account-wide: an account's tokens in every organisation"},
+	{"internal/store/accounts.go", "Store.RevokeAccountInvites", "account-wide: the open invites an account made in every organisation and of none, for its recovery"},
 	{"internal/store/accounts.go", "Store.RevokePlatformTokens", "account-wide: an account's platform tokens (no organisation)"},
 	{"internal/store/accounts.go", "Store.TakeInvite", "authentication: an invite by its hash, before its account is a member"},
 	{"internal/store/accounts.go", "Store.TouchAPIToken", "authentication: marks a token used by its hash, before a principal exists"},
@@ -359,6 +396,10 @@ func scanModule(root string) ([]violation, error) {
 		}
 		if d.IsDir() {
 			n := d.Name()
+			// Only tests import it (TestStoretestOnlyInTests).
+			if rel, _ := filepath.Rel(root, p); filepath.ToSlash(rel) == "internal/store/storetest" {
+				return filepath.SkipDir
+			}
 			if p != root && (strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || n == "testdata" || n == "vendor" || n == "node_modules" || n == "bin") {
 				return filepath.SkipDir
 			}
@@ -800,4 +841,44 @@ func TestUnscopedNeedsAReason(t *testing.T) {
 		}
 	}()
 	Unscoped(s, "")
+}
+
+// TestStoretestOnlyInTests: storetest reads and writes rows past every
+// handle, so nothing a binary is built from may import it.
+func TestStoretestOnlyInTests(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "storetest") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, im := range f.Imports {
+			if !strings.Contains(im.Path.Value, "/internal/store/storetest") {
+				continue
+			}
+			seen = true
+			if !strings.HasSuffix(p, "_test.go") {
+				t.Errorf("%s imports %s", p, im.Path.Value)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Error("no file imports storetest: this test looks in the wrong place")
+	}
 }

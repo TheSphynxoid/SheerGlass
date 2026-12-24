@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // The watcher raises the events no job raises: a node that stopped
@@ -95,6 +98,9 @@ type watchState struct {
 	// applying is, per node, since when every pass found it at work
 	// (nodeApplies).
 	applying map[string]time.Time
+	// busy is, per node, its streak of work (nodeApplies): what applyStuck
+	// counts, across the short breaks between applies.
+	busy map[string]*workStreak
 	// certFailing is set after a failed certificate check was logged, so a
 	// box whose entry is down logs it once, until a check succeeds.
 	certFailing bool
@@ -113,9 +119,10 @@ type watchView struct {
 	mu sync.Mutex
 	// started is watchState.started.
 	started time.Time
-	// works are the nodes at work (nodeWorks) in the last pass.
-	works map[string]bool
-	cert  certReading
+	// works are the nodes at work (nodeWorks) in the last pass, and stuck
+	// those at work for applyStuckAfter (node.apply_stuck).
+	works, stuck map[string]bool
+	cert         certReading
 }
 
 // certReading is what is known of the certificate the public entry serves
@@ -161,6 +168,12 @@ func (v *watchView) worksAt(nodeID string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.works[nodeID]
+}
+
+func (v *watchView) stuckAt(nodeID string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.stuck[nodeID]
 }
 
 func (v *watchView) certificate() certReading {
@@ -219,6 +232,8 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	}
 	run("cert", every, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
+	run("plain-backups", releasesEvery, s.watchPlainBackups)
+	run("scrub", releasesEvery, s.watchScrub)
 	run("security", securityEvery, s.watchSecurity)
 	return errors.Join(errs...)
 }
@@ -312,10 +327,10 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 		Seen       int64 `json:"seen"`
 	}
 	body, _, err := s.st.NodeReportOf(ctx, n.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err != nil && !errors.Is(err, store.ErrNotFound) && !unreadable(err) {
 		return false, err
 	}
-	if err == nil && json.Unmarshal([]byte(body), &rep) != nil {
+	if unreadable(err) || err == nil && json.Unmarshal([]byte(body), &rep) != nil {
 		rep.Generation = gen // it says nothing: no reason to wait
 	}
 	if max(rep.Generation, rep.Seen) >= gen {
@@ -339,6 +354,12 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 	}
 	return now.Sub(since) < nodeWorkMax, nil
 }
+
+// applyStuckBody is node.apply_stuck's text.
+const applyStuckBody = "The node has spent 90 minutes applying its assignment, with no break of 15 minutes, and polls meanwhile: deploys, runs and backups " +
+	"of every organisation on it wait until it is done. A pull that makes no progress is given up on its own. If this goes on, " +
+	"an operator reads the agent's journal on the node (journalctl -u sheerglass-agent) and restarts the agent " +
+	"(sudo systemctl restart sheerglass-agent), which keeps every container that is as it should be."
 
 // nodeSilent reports whether a node last seen at seen has been silent for so
 // long at now that it is down. One that never polled is not watched.
@@ -372,15 +393,18 @@ func downSeverity(bestEffort bool) notify.Severity {
 // is not watched. The time SheerGlass was not running counts for nothing:
 // after a start, a node has nodeDownAfter to poll again. Nor does that of
 // a node at work (nodeWorks) whose agent does not poll meanwhile. Until either is over nothing is said of a
-// silent node, not that it is back either.
+// silent node, not that it is back either. A node that polls, but has been
+// applying its assignment for applyStuckAfter, is node.apply_stuck (a
+// warning) instead of back: what its organisations ask of it waits, and
+// node.recovered closes it once it is done.
 func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	atWork := map[string]bool{}
-	defer func() { s.view.set(func(v *watchView) { v.works = atWork }) }()
+	atWork, stuck := map[string]bool{}, map[string]bool{}
+	defer func() { s.view.set(func(v *watchView) { v.works, v.stuck = atWork, stuck }) }()
 	for _, n := range nodes {
 		if n.LastSeen.IsZero() {
 			continue
@@ -402,12 +426,17 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 				continue
 			}
 			kind = notify.NodeDown
+		} else if s.applyStuck(n.ID, now) {
+			kind = notify.NodeApplyStuck
+			stuck[n.ID] = true
 		}
 		sev := downSeverity(bestEffort(n))
 		for _, org := range orgs {
 			e := notify.Event{Kind: kind, Org: org, Node: n.ID, NodeName: n.Name, Link: "/nodes"}
 			if kind == notify.NodeDown {
 				e.Severity = sev
+			} else if kind == notify.NodeApplyStuck {
+				e.Body = applyStuckBody
 			} else {
 				// The router sets it to the open alert's severity.
 				e.Clears = sev
@@ -684,4 +713,56 @@ func (s *Service) watchReleases(ctx context.Context, now time.Time) error {
 		errs = append(errs, s.raiseIfDue(ctx, s.watchScope(def), e, now))
 	}
 	return errors.Join(errs...)
+}
+
+// watchPlainBackups raises upgrade.plain_backups, a box event, once, while
+// older upgrade backups on the box hold the state database as plain text and
+// a copy of the master key (the note the upgrade leaves): until a person runs
+// check-recovery-key. Status and the Overview say it as long as they are there.
+func (s *Service) watchPlainBackups(ctx context.Context, now time.Time) error {
+	def := s.settings.DefaultOrg()
+	m := s.oldBackups(def)
+	if m == "" {
+		return nil
+	}
+	e := notify.Event{Kind: notify.PlainBackups, Box: true, Body: m, Link: "/platform/encryption"}
+	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
+}
+
+// watchScrub raises encryption.scrub_pending, a box event, once a day while
+// the old plain text from before v0.20.0 is still in the state database: a
+// start tries again by itself, and the message says how to do it now and how
+// long the control plane then pauses, measured on the state folder's disk as
+// the upgrade measures it.
+func (s *Service) watchScrub(ctx context.Context, now time.Time) error {
+	st, err := s.st.ScrubState(ctx)
+	if err != nil || !st.Pending {
+		return err
+	}
+	if due, _, err := watchDue(ctx, s.watchScope(s.settings.DefaultOrg()), notify.Event{Kind: notify.ScrubPending, Box: true,
+		Severity: notify.ScrubPending.Severity()}, now); err != nil || !due {
+		return err
+	}
+	e := notify.Event{Kind: notify.ScrubPending, Box: true, Link: "/platform/encryption", Body: s.scrubMessage(st)}
+	return s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now)
+}
+
+// scrubMessage is what encryption.scrub_pending says of st.
+func (s *Service) scrubMessage(st store.ScrubState) string {
+	when := "The next start of the server tries again by itself."
+	if !st.NextTry.IsZero() {
+		when = "The first start of the server after " + st.NextTry.Local().Format("2 Jan 15:04") + " tries again by itself."
+	}
+	pause := ""
+	if dir := s.atRest.StateDir; dir != "" {
+		if fi, err := os.Stat(filepath.Join(dir, "state.db")); err == nil {
+			if d, err := upgrade.ScrubPause(dir, fi.Size()); err == nil {
+				pause = " The control plane (its API, web UI and CLI) then pauses for about " + d.Round(time.Second).String() +
+					", measured on this disk; apps keep running and serving."
+			}
+		}
+	}
+	when += " A start by an upgrade, a rollback or a patch update leaves it to the next."
+	return "The state database still holds plain text from before v0.20.0. " + when +
+		" To do it now, on the box: `" + scrubCommand(s.atRest.KeyFrom) + "`." + pause
 }

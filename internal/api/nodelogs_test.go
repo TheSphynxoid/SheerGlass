@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"io"
 	"net"
 	"net/http"
@@ -29,13 +29,24 @@ func twoNodes(t *testing.T) (*fixture, *Client, string) {
 	return twoNodesOf(t, deployedGalerie(t))
 }
 
+// fragmentOn is the stored fragment of the default organisation's app on
+// node.
+func fragmentOn(t *testing.T, f *fixture, app, node string) string {
+	t.Helper()
+	got, err := storetest.Plain(context.Background(), f.st, "app_fragments", "fragment", `org_id=? AND app=? AND node_id=?`, org, app, node)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%d fragments of %s, %v", len(got), app, err)
+	}
+	return got[0]
+}
+
 // twoNodesOf adds the second node to the deployed f.
 func twoNodesOf(t *testing.T, f *fixture) (*fixture, *Client, string) {
 	t.Helper()
 	c, id := registerNodeNamed(t, f, "box2")
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
-		SELECT org_id, app, ?, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
-		id, org, "galerie", f.nodeID); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		SELECT org_id, app, ?, ?, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+		id, fragmentOn(t, f, "galerie", f.nodeID), org, "galerie", f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 	return f, c, id
@@ -661,7 +672,7 @@ func TestLogsTelemetryNodeWithoutTheAppStillReadsStoreHistory(t *testing.T) {
 	}
 	other, otherID := registerNodeNamed(t, f, "box2")
 	// Move the fragment: box2 holds the app, the telemetry node does not.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE app_fragments SET node_id=? WHERE app=?`, otherID, "galerie"); err != nil {
+	if err := storetest.Exec(context.Background(), f.st, `UPDATE app_fragments SET node_id=? WHERE app=?`, otherID, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	ch := logsOf(context.Background(), f, false)

@@ -248,6 +248,12 @@ func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req
 	if webhook && a.IsAgent() {
 		return ChannelCreated{}, errWebhookByAgent
 	}
+	if webhook {
+		// It mints a credential, shown here once (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return ChannelCreated{}, err
+		}
+	}
 	display, err := s.validateChannelURL(ctx, cs.org, req.Service, req.URL)
 	if err != nil {
 		return ChannelCreated{}, err
@@ -432,6 +438,10 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, a Actor, name string)
 // rotateWebhookSecret replaces the signing secret of cs's webhook called
 // name.
 func (s *Service) rotateWebhookSecret(ctx context.Context, a Actor, cs channelSet, name string) (string, error) {
+	// It mints a credential, shown here once (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return "", err
+	}
 	secret, err := newWebhookSecret()
 	if err != nil {
 		return "", err
@@ -488,11 +498,15 @@ func (s *Service) testChannel(ctx context.Context, a Actor, cs channelSet, name 
 			testSends, int(testSendsFor/time.Minute))
 	}
 	t := notify.Target{Kind: c.Kind, Service: c.Service}
-	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); err != nil {
+	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); unreadable(err) {
+		return ChannelTestResult{}, serviceErr(KindConflict, "the stored URL of channel %q can't be read: set the URL again", c.Name)
+	} else if err != nil {
 		return ChannelTestResult{}, err
 	}
 	if c.Kind == notify.KindWebhook {
-		if t.Secret, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelSigningName(c.ID)); err != nil {
+		if t.Secret, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelSigningName(c.ID)); unreadable(err) {
+			return ChannelTestResult{}, serviceErr(KindConflict, "the stored signing secret of channel %q can't be read: make a new secret", c.Name)
+		} else if err != nil {
 			return ChannelTestResult{}, err
 		}
 	}

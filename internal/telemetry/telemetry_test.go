@@ -56,7 +56,7 @@ var testNets = []AppNet{
 }
 
 func TestCollectorGolden(t *testing.T) {
-	got, err := CollectorConfig("box", vmURL, vlURL, testNets)
+	got, err := CollectorConfig("box", vmURL, vlURL, testNets, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ type collector struct {
 
 func parseCollector(t *testing.T) collector {
 	t.Helper()
-	b, err := CollectorConfig("box", vmURL, vlURL, testNets)
+	b, err := CollectorConfig("box", vmURL, vlURL, testNets, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestCollectorFiltersManagedOnly(t *testing.T) {
 // it stamps is a number that no query for the organisation finds.
 func TestCollectorKeepsANumericOrgText(t *testing.T) {
 	for _, id := range []string{"8720231123520709", "0000000000000012", "87202311235207e9", "8720e31123520709"} {
-		b, err := CollectorConfig("box", vmURL, vlURL, []AppNet{{Name: "sg-shop", Org: id, App: "shop"}})
+		b, err := CollectorConfig("box", vmURL, vlURL, []AppNet{{Name: "sg-shop", Org: id, App: "shop"}}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestCollectorKeepsANumericOrgText(t *testing.T) {
 
 func TestCollectorRejectsBadInput(t *testing.T) {
 	for _, in := range [][3]string{{"", vmURL, vlURL}, {"box", "", vlURL}, {"box", vmURL, "sg-victorialogs:9428"}} {
-		if _, err := CollectorConfig(in[0], in[1], in[2], testNets); err == nil {
+		if _, err := CollectorConfig(in[0], in[1], in[2], testNets, true); err == nil {
 			t.Errorf("CollectorConfig%q accepted", in)
 		}
 	}
@@ -203,7 +203,7 @@ func TestCollectorRejectsBadInput(t *testing.T) {
 		{{Name: "", Org: "default", App: "shop"}},
 		{{Name: "sg-shop-default", Org: "default", App: "shop"}, {Name: "sg-shop-default", Org: "acme", App: "shop"}},
 	} {
-		if _, err := CollectorConfig("box", vmURL, vlURL, nets); err == nil {
+		if _, err := CollectorConfig("box", vmURL, vlURL, nets, true); err == nil {
 			t.Errorf("CollectorConfig accepted app networks %+v", nets)
 		}
 	}
@@ -282,7 +282,7 @@ func TestCollectorStampsAppFromNetwork(t *testing.T) {
 		}
 	}
 	// With no app network, no OTLP is received at all.
-	b, err := CollectorConfig("box", vmURL, vlURL, nil)
+	b, err := CollectorConfig("box", vmURL, vlURL, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func byName(cs []model.Container, name string) model.Container {
 func TestPlatform(t *testing.T) {
 	shop := AppNet{Name: "sg-shop-default", Org: "default", App: "shop"}
 	galerie := AppNet{Name: "sg-galerie-default", Org: "default", App: "galerie"}
-	cs, nets, vols, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop, galerie, shop})
+	cs, nets, vols, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop, galerie, shop}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestPlatform(t *testing.T) {
 	if !slices.Equal(otel.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 24224, ContainerPort: 24224}}) {
 		t.Errorf("sg-otel ports = %+v", otel.Ports)
 	}
-	want, _ := CollectorConfig("box", vmURL, vlURL, []AppNet{galerie, shop})
+	want, _ := CollectorConfig("box", vmURL, vlURL, []AppNet{galerie, shop}, true)
 	if len(otel.Files) != 1 || otel.Files[0].Path != ConfigPath || otel.Files[0].Reload || !bytes.Equal(otel.Files[0].Content, want) {
 		t.Errorf("sg-otel files = %+v", otel.Files)
 	}
@@ -448,7 +448,7 @@ func TestPlatform(t *testing.T) {
 	}
 
 	// Another deployment changes no config hash.
-	cs2, _, _, err := Platform(telConf, "default", "d-2", "box", []AppNet{galerie, shop})
+	cs2, _, _, err := Platform(telConf, "default", "d-2", "box", []AppNet{galerie, shop}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestPlatform(t *testing.T) {
 	}
 	bad := telConf
 	bad.Images = map[string]string{"otel": "o"}
-	if _, _, _, err := Platform(bad, "default", "d-1", "box", nil); err == nil {
+	if _, _, _, err := Platform(bad, "default", "d-1", "box", nil, false); err == nil {
 		t.Error("Platform accepted missing images")
 	}
 }
@@ -774,5 +774,38 @@ func TestSeriesErrorHidesBody(t *testing.T) {
 	_, err := q.Series(context.Background(), "shop", shopRef, time.Hour, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "400") || strings.Contains(err.Error(), "internal detail") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestCollectorReachesStoresOnTheirNetwork: sg-otel joins every app network
+// on the node, and Docker's DNS answers a short name from whichever network
+// sorts first, so an app's alias could stand in for a store. The collector
+// of an agent that measures the containers (stats=1, v0.20.0 and later)
+// names each store with its network (name.network), which no app's alias
+// can take. One that keeps the Docker socket keeps its config as it was
+// (TestSocketGoesWithTheAgent), so that nothing is recreated.
+func TestCollectorReachesStoresOnTheirNetwork(t *testing.T) {
+	shop := AppNet{Name: "sg-aa-shop-default", Org: "acme", App: "shop"}
+	cs, _, _, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otel := byName(cs, OtelName)
+	if len(otel.Files) != 1 {
+		t.Fatalf("sg-otel files = %+v", otel.Files)
+	}
+	conf := string(otel.Files[0].Content)
+	for _, want := range []string{
+		"http://" + VMName + "." + Network + ":" + strconv.Itoa(VMHTTPPort),
+		"http://" + VLName + "." + Network + ":" + strconv.Itoa(VLHTTPPort),
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("the collector's config does not reach %s", want)
+		}
+	}
+	for _, bare := range []string{"//" + VMName + ":", "//" + VLName + ":"} {
+		if strings.Contains(conf, bare) {
+			t.Errorf("the collector's config names a store by its short name (%s)", bare)
+		}
 	}
 }

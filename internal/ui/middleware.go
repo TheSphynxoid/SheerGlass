@@ -73,6 +73,35 @@ type request struct {
 	sess   session.Session
 	cookie string    // the session cookie value; never rendered except as its CSRF token
 	actor  api.Actor // who the session acts as; zero without a session
+	// admitted are the checks the route admitted the request by, on app:
+	// a stream makes them again while it lasts (stillAllowed).
+	admitted []api.Check
+	app      string
+}
+
+// stillAllowed reports whether q, a stream's request, would still be
+// admitted: its session is valid, in the organisation it was opened in, its
+// actor read again passes every check the route made. A session switched to
+// another organisation ends the stream: it was opened with this one's access,
+// which nothing revokes there any more. A stream checks this, and nothing
+// less, on each tick (TestStreamsRecheckTheirAccess), and reads as the actor
+// it leaves in q.
+func (u *UI) stillAllowed(ctx context.Context, q *request) bool {
+	sess, err := u.sessions.Valid(ctx, q.cookie)
+	if err != nil || sess.Org != q.sess.Org || sess.AccountID != q.sess.AccountID {
+		return false
+	}
+	a, err := u.actorOf(ctx, sess)
+	if err != nil {
+		return false
+	}
+	for _, c := range q.admitted {
+		if u.svc.Admit(ctx, a, c, q.app) != nil {
+			return false
+		}
+	}
+	q.actor = a
+	return true
 }
 
 // sessionActor is who sess acts as: its account, with its role's perms in
@@ -229,6 +258,14 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 				return
 			}
 		case page, stream, action, platform:
+			if (g == action || g == platform) && r.Method != http.MethodGet && r.Body != nil && r.Body != http.NoBody {
+				// The form is read whole before the session is looked up:
+				// what the session may do is judged once the request is in,
+				// never at its headers alone (a session ended, or a member
+				// removed, while the form was coming is refused).
+				r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+				_ = r.ParseForm()
+			}
 			cookie := cookieValue(r)
 			lookup := u.sessions.Lookup
 			if g == stream || g == platform && rt.Method == http.MethodGet && isHTMX(r) {
@@ -298,6 +335,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 					// move): its former name is refused too.
 					app, checks = name, append(checks, api.Check{Kind: api.CheckApp, Perm: authz.AppRead})
 				}
+				q.admitted, q.app = checks, app
 				for _, c := range checks {
 					err := u.svc.Admit(r.Context(), q.actor, c, app)
 					if err == nil {

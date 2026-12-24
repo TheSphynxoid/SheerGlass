@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -210,7 +211,7 @@ func TestSessionStoredHashed(t *testing.T) {
 	if !f.signedIn(t, f.client) {
 		t.Fatal("not signed in")
 	}
-	db := store.Unscoped(f.st, "test")
+	db := storetest.Read(t, f.st)
 	tables, err := db.QueryContext(context.Background(), `SELECT name FROM sqlite_master WHERE type='table'`)
 	if err != nil {
 		t.Fatal(err)

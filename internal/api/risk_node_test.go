@@ -77,7 +77,7 @@ func TestDeployToAnotherNodeIsHeld(t *testing.T) {
 			}
 			// What was judged is what the deploy then does.
 			deployAs(t, f, org, "shop", spec, nil)
-			on, err := f.srv.Service().appNodeIDs(context.Background(), allApps(f.st, org), "shop")
+			on, err := appNodeIDs(context.Background(), allApps(f.st, org), "shop")
 			if err != nil || len(on) != 1 || (on[0] == f.nodeID) != (c.want == "") {
 				t.Errorf("deployed on %v (%v), held %v", on, err, c.want != "")
 			}

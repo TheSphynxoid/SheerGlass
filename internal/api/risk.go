@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -207,11 +207,15 @@ func fewNames(names []string) string {
 // it is refused: a request its method would refuse anyway (a body that does
 // not parse, an unknown app) is not risky, since it does nothing. What is
 // wrong in the request itself, so that it could never go through (a spec that
-// Validate refuses, an image that isn't one), the rule refuses with the
+// Validate refuses, an image that isn't one or holds a password), the rule refuses with the
 // method's own *ServiceError, which the gate answers with: nobody is asked
 // about it, and no hold shows its text. So it does with an app's former name,
 // which could become an app again before the method runs.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
+
+// unreadableSettingsHeld ends the summary of a request held because the
+// organisation's settings can't be read.
+const unreadableSettingsHeld = " (this organisation's settings can't be read, so every action is held for approval)"
 
 // always makes a rule that holds every request of its method.
 func always(summary string) RiskRule {
@@ -235,10 +239,8 @@ func always(summary string) RiskRule {
 func channelRule(summary string) RiskRule {
 	return func(_ context.Context, _ *Service, a Actor, req HeldRequest) (Risk, error) {
 		if a.IsAgent() && req.Method == http.MethodPost && req.Path["name"] == "" {
-			var body struct {
-				Service string `json:"service"`
-			}
-			if json.Unmarshal(req.Body, &body) == nil && body.Service == notify.KindWebhook {
+			var body ChannelRequest
+			if decodeBody(req, &body) && body.Service == notify.KindWebhook {
 				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
@@ -316,10 +318,16 @@ func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req He
 		return r, err
 	}
 	snap, err := s.snapshot(ctx, a.Org)
-	if err != nil {
+	why := ""
+	switch {
+	case unreadable(err):
+		why = unreadableSettingsHeld
+	case err != nil:
 		return Risk{}, err
+	case slices.Contains(snap.AgentExtraRisky, method):
+		why = " (this organisation holds this kind of action for approval)"
 	}
-	if slices.Contains(snap.AgentExtraRisky, method) {
+	if why != "" {
 		r.Risky = true
 		if r.Summary == "" {
 			r.Summary = method
@@ -327,7 +335,7 @@ func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req He
 				r.Summary += " of " + strings.Join(codes(names), ", ")
 			}
 		}
-		r.Summary += " (this organisation holds this kind of action for approval)"
+		r.Summary += why
 	}
 	return r, nil
 }
@@ -354,18 +362,14 @@ func checkExtraRisky(values map[string]json.RawMessage) error {
 // decodeBody reads req's body into v as the handlers do (unknown fields
 // refused); false when a handler would refuse it, so the call does nothing.
 func decodeBody(req HeldRequest, v any) bool {
-	dec := json.NewDecoder(bytes.NewReader(req.Body))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v) == nil
+	return jsonin.Decode(req.Body, v) == nil
 }
 
 // readHeld is decodeBody for a rule that holds whatever it is asked: a body
 // that doesn't parse is refused, as readJSON refuses it.
 func readHeld(req HeldRequest, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(req.Body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return serviceErr(KindInvalid, "bad request body: %v", err)
+	if err := jsonin.Decode(req.Body, v); err != nil {
+		return serviceErr(KindInvalid, "bad request body: %s", strings.TrimPrefix(err.Error(), "json: "))
 	}
 	return nil
 }
@@ -463,6 +467,11 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		return Risk{}, err
 	}
 	snap, err := s.snapshot(ctx, a.Org)
+	if unreadable(err) {
+		// The spec can't be made without them, nor what the organisation
+		// holds told: held, as every action then is (assessRisk).
+		return Risk{Risky: true, Summary: "deploy " + code(app) + unreadableSettingsHeld}, nil
+	}
 	if err != nil {
 		return Risk{}, err
 	}
@@ -474,11 +483,14 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if msg != "" {
 		return Risk{}, serviceErr(KindInvalid, "%s", msg)
 	}
-	prev, err := storedApp(ctx, sc, app)
+	// Refused here, not only by the deploy: the hold's summary and the audit
+	// log name the image. A stored spec that can't be opened lets no image
+	// through for having been there.
+	prev, _, err := replacedSpec(ctx, sc, app)
 	if err != nil {
 		return Risk{}, err
 	}
-	if msg, err := newNoImages(ctx, sc, app, prev, sp, body.Images); err != nil {
+	if msg, err := newImagesRefusal(ctx, sc, app, prev, sp, body.Images); err != nil {
 		return Risk{}, err
 	} else if msg != "" {
 		return Risk{}, serviceErr(KindInvalid, "%s", msg)
@@ -533,7 +545,8 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // deployRisk judges putting sp (the spec as sent, before the domain
 // overrides) with the images sent live in app: risky when a service is removed, its
 // image is not one running now, a volume or database is removed or changed
-// (resourceChanges), a service's domain changes, the set of secret names of a
+// (resourceChanges), a service's domain or exposed port changes, its access
+// log starts keeping request paths, the set of secret names of a
 // service changes, where one runs does (placementOf, nodeChange), a network's
 // pinned address range does (subnetChanges), or one of the changes below.
 // Its lines say what is lost first, each thing on one of its own, then what
@@ -571,8 +584,12 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 
 	// What is lost. A service the new spec drops stops, and its domain is
 	// served no more: the ingress is rewritten on every deploy.
+	var lost []string
 	res := resourceChanges(pl.prev, next)
-	lost := slices.Concat(res.databases, res.volumes)
+	if pl.unread {
+		lost = append(lost, "its stored spec can't be read, so what this removes or changes can't be told (a volume, a database, a service)")
+	}
+	lost = append(lost, slices.Concat(res.databases, res.volumes)...)
 	gone := 0
 	for _, sn := range slices.Sorted(maps.Keys(was)) {
 		if _, ok := next.Services[sn]; ok {
@@ -631,7 +648,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	vals := envValues(next, pl.ovr)
 	listed := map[string]bool{}
 	var gaining []string
-	var images, addedImages, domains, names, envs, nets, places, modes, healths, mounts []string
+	var images, addedImages, domains, ports, paths, names, envs, nets, places, modes, healths, mounts []string
 	for _, sn := range services {
 		svc, old := next.Services[sn], was[sn]
 		img := sent[sn]
@@ -640,15 +657,24 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		}
 		if img != "" && img != live[sn] {
 			if isAdded(sn) {
-				addedImages = append(addedImages, fmt.Sprintf("service %s is added with the image %s", code(sn), codeTag(img)))
+				addedImages = append(addedImages, fmt.Sprintf("service %s is added with the image %s", code(sn), codeTag(shownImage(img))))
 			} else {
-				images = append(images, fmt.Sprintf("%s image changes to %s", code(sn), otherImage(live[sn], img)))
+				images = append(images, fmt.Sprintf("%s image changes to %s", code(sn), otherImage(shownImage(live[sn]), shownImage(img))))
 			}
 		}
 		if from, to := domainOf(old), domainOf(svc); from != "" && from != to {
 			lost = append(lost, fmt.Sprintf("%s domain changes from %s to %s", code(sn), codeHost(from), hostOrNone(to)))
 		} else if from != to {
 			domains = append(domains, fmt.Sprintf("%s domain changes to %s", code(sn), codeHost(to)))
+		}
+		// The port a domain serves: another port of the same image can be a
+		// debugger or an admin page. And an access log that starts keeping
+		// request paths keeps what they carry (a token in a link).
+		if !isAdded(sn) && portOf(svc) != portOf(old) {
+			ports = append(ports, fmt.Sprintf("the exposed port of %s changes to %s", code(sn), portText(portOf(svc))))
+		}
+		if logsPaths(svc) && !logsPaths(old) {
+			paths = append(paths, sn)
 		}
 		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
 			names = append(names, sn)
@@ -692,7 +718,8 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	changed := slices.Concat(
 		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
-		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), ofFew("the mounts of %s change", mounts),
+		fewLines(ports, "changed port"), ofFew("the access log of %s starts keeping request paths", paths),
+		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), unknownSeenLine(seen, unseen), ofFew("the mounts of %s change", mounts),
 		ofFew("the health command of %s changes", healths), fewLines(jobs, "changed job"), fewLines(addedJobs, "added job"),
 		fewLines(nets, "changed network"), fewLines(places, "changed placement"), ofFew("the update mode of %s changes", modes),
 		// All of them: any one could cut the box off.
@@ -703,7 +730,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		r.TargetGen = deps[0].ID
 	}
 	if !r.Risky {
-		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
+		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, exposed port, access log of paths, secret, job, job schedule, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
 		return r, nil
 	}
 	summary := verb + " " + code(app)
@@ -768,8 +795,11 @@ type deployPlan struct {
 	was  map[string]spec.Service
 	jobs map[string]spec.Job // the jobs of the spec stored last
 	prev *spec.App           // the spec stored last, nil for a new app
-	next *spec.App
-	ovr  []store.Override // the app's overrides now
+	// unread says that the spec stored last can't be read: was, jobs and prev
+	// are then empty, and what the deploy changes can't be told.
+	unread bool
+	next   *spec.App
+	ovr    []store.Override // the app's overrides now
 
 	refused string
 }
@@ -787,10 +817,11 @@ func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, 
 	if err != nil {
 		return pl, err
 	}
-	prev, err := storedApp(ctx, sc, app)
+	prev, unread, err := replacedSpec(ctx, sc, app)
 	if err != nil {
 		return pl, err
 	}
+	pl.unread = unread
 	next, err := effectiveApp(sp, ovr)
 	if err != nil {
 		pl.refused = err.Error()
@@ -853,7 +884,8 @@ func deployImages(pl deployPlan, images map[string]string) []HoldImage {
 }
 
 // jobChange says how job j (named jn) differs from the stored one in what
-// it runs or receives, by names only; "" when it does not.
+// it runs or receives, or when, by names only but for its new schedule; ""
+// when it does not.
 func jobChange(j, old spec.Job, jn string) string {
 	var what []string
 	if j.Service != old.Service {
@@ -868,10 +900,45 @@ func jobChange(j, old spec.Job, jn string) string {
 	if !maps.Equal(j.Env, old.Env) {
 		what = append(what, "env")
 	}
+	// When and how often it runs, with its secrets, after the agent's grant
+	// is gone too.
+	if j.Schedule != old.Schedule {
+		what = append(what, "schedule to "+code(j.Schedule))
+	}
+	if j.Timezone != old.Timezone {
+		what = append(what, "timezone")
+	}
+	if j.Timeout != old.Timeout {
+		what = append(what, "timeout")
+	}
+	if j.Concurrency != old.Concurrency {
+		what = append(what, "concurrency")
+	}
+	if j.StartingDeadline != old.StartingDeadline {
+		what = append(what, "starting deadline")
+	}
 	if len(what) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("job %s changes (%s)", code(jn), strings.Join(what, ", "))
+}
+
+// portOf is the port s exposes, 0 for none; logsPaths whether its access log
+// keeps request paths.
+func portOf(s spec.Service) int {
+	if s.Expose == nil {
+		return 0
+	}
+	return s.Expose.Port
+}
+
+func logsPaths(s spec.Service) bool { return s.Expose != nil && s.Expose.LogPaths }
+
+func portText(p int) string {
+	if p == 0 {
+		return "none"
+	}
+	return code(strconv.Itoa(p))
 }
 
 // updateMode is how the spec has s replaced: its update, or with none,
@@ -943,7 +1010,9 @@ func resourceChanges(prev, next *spec.App) resourceLoss {
 // range takes its route on the node's host, so any range could cut the box
 // off from it, and a changed one recreates the network. A network a spec
 // does not name is compared as an empty one: the default network exists
-// in every app without being named.
+// in every app without being named. A change on a network the app has
+// (prev's, or the default one of an app that exists) ends with
+// remakesNetwork: the node makes it again. A new network's pin does not.
 func subnetChanges(prev, next *spec.App) []string {
 	var was map[string]spec.Network
 	if prev != nil {
@@ -959,18 +1028,27 @@ func subnetChanges(prev, next *spec.App) []string {
 	var out []string
 	for _, n := range slices.Sorted(maps.Keys(names)) {
 		old, now := was[n], next.Networks[n]
+		_, had := was[n]
+		remakes := ""
+		if prev != nil && (had || n == resolve.DefaultNetwork) {
+			remakes = ": " + remakesNetwork
+		}
 		for _, p := range [][2]string{{old.IPv4Subnet, now.IPv4Subnet}, {old.IPv6Subnet, now.IPv6Subnet}} {
 			switch {
 			case p[0] == p[1]:
 			case p[1] == "":
-				out = append(out, fmt.Sprintf("network %s no longer pins %s", code(n), rangeText(p[0])))
+				out = append(out, fmt.Sprintf("network %s no longer pins %s", code(n), rangeText(p[0]))+remakes)
 			default:
-				out = append(out, fmt.Sprintf("network %s pins %s", code(n), rangeText(p[1])))
+				out = append(out, fmt.Sprintf("network %s pins %s", code(n), rangeText(p[1]))+remakes)
 			}
 		}
 	}
 	return out
 }
+
+// remakesNetwork ends a pin's change on a network the app has: the node
+// makes the network again (runtime/docker's networkMatches).
+const remakesNetwork = "the node makes this network again, which stops and starts the app's containers on it once"
 
 // rangeText is a pinned range as Docker would make it, with its host bits
 // cleared. One that does not parse is said in our own words: nothing has
@@ -1028,7 +1106,7 @@ func placementOf(s spec.Service) string {
 // judged as the deploy chooses, from the organisation's nodes as they are
 // now. A deploy no node fits is refused anyway.
 func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, next *spec.App) ([]string, error) {
-	current, err := s.appNodeIDs(ctx, sc, app)
+	current, err := appNodeIDs(ctx, sc, app)
 	if err != nil || len(current) == 0 {
 		return nil, err
 	}
@@ -1290,6 +1368,15 @@ func changedEnv(sn string, svc, old spec.Service, ovr []store.Override, vals map
 	return strings.Join(out, ", ")
 }
 
+// unknownSeenLine says why every variable counts as unseen, when it does
+// (envSeen.unknown) and one goes out beside the app's secrets.
+func unknownSeenLine(seen envSeen, unseen []string) []string {
+	if !seen.unknown || len(unseen) == 0 {
+		return nil
+	}
+	return []string{"every env value counts as unseen: " + unseenUnknownWhy}
+}
+
 // unseenLine names, every one with its value, the unseen variables no other
 // line said were unseen.
 func unseenLine(unseen []string, vals map[string]string, listed map[string]bool) []string {
@@ -1372,12 +1459,25 @@ func specSecretNames(s spec.Service) []string {
 
 // ---- runs ----
 
-// startRunRule holds a run with an image of its own, or of a command the
-// person has not run in the app before (RecordCommand, by StartRun). The
-// env values are secret fields.
+// startRunRule holds a run with an image of its own, of a command the person
+// has not run in the app before (RecordCommand, by StartRun), or with an env
+// the agent sets: a value can carry code (NODE_OPTIONS, BASH_ENV) or point
+// the service's secrets elsewhere, so each such run is held, whatever ran
+// before. The values are the agent's own, never a secret's: the summary
+// names each variable with its value, as code, and the request shown to the
+// approver holds them whole (no secret fields). Secrets are named, never
+// valued.
 func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body RunRequest
-	if !decodeBody(req, &body) || len(body.Command) == 0 {
+	if !decodeBody(req, &body) {
+		return Risk{}, nil
+	}
+	// Refused here, not only by the run: the hold's summary and the audit log
+	// name the image.
+	if err := checkRunImage(body.Image); err != nil {
+		return Risk{}, err
+	}
+	if len(body.Command) == 0 {
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
@@ -1401,12 +1501,15 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	if _, err := checkRun(app, sp, body); err != nil {
 		return Risk{}, err
 	}
-	r := Risk{SecretFields: secretPaths("env", body.Env)}
+	var r Risk
 	target := codeIn(app, body.Service)
-	if body.Image != "" {
-		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, codeImage(body.Image))
+	if body.Image != "" || len(body.Env) > 0 {
+		// An approval covers this run, with these values: one with env is
+		// never a known command.
+		r.Risky, r.Summary = true, runSetSummary(app, body, shownEnvValue, envShownNote)
 		return r, nil
 	}
+	with := runEnvText(body, shownEnvValue, envShownNote)
 	known := false
 	if a.Account != "" {
 		if known, err = sc.KnownCommand(ctx, a.Account, app, reqKey(body)); err != nil {
@@ -1417,8 +1520,106 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		r.Summary = fmt.Sprintf("run a command in %s that has run before", target)
 		return r, nil
 	}
-	r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s that has not run before", target)
+	r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s that has not run before%s", target, with)
 	return r, nil
+}
+
+// runEnvText is what a run sets beside its command, for its summary: each env
+// variable the agent set with its value, and the secrets it asks for by name,
+// all as code ("" for none). A value too long for the line is cut there; the
+// request shown with the summary holds it whole.
+func runEnvText(body RunRequest, value func(name, v string) string, note string) string {
+	var parts []string
+	if len(body.Env) > 0 {
+		var vars []string
+		for _, k := range slices.Sorted(maps.Keys(body.Env)) {
+			vars = append(vars, code(k)+" = "+value(k, body.Env[k]))
+		}
+		parts = append(parts, "the env the agent set: "+strings.Join(vars, ", ")+" ("+note+")")
+	}
+	if names := slices.Compact(slices.Sorted(slices.Values(body.Secrets))); len(names) > 0 {
+		var cs []string
+		for _, n := range names {
+			cs = append(cs, code(n))
+		}
+		parts = append(parts, "the secrets "+strings.Join(cs, ", "))
+	}
+	if parts == nil {
+		return ""
+	}
+	return ", with " + strings.Join(parts, "; and ")
+}
+
+// runSetSummary is the summary of a run whose image or env the agent set,
+// which is always held: value words each env value, and note says how.
+func runSetSummary(app string, body RunRequest, value func(name, v string) string, note string) string {
+	target, with := codeIn(app, body.Service), runEnvText(body, value, note)
+	if body.Image != "" {
+		return fmt.Sprintf("run a command in %s with the image %s%s", target, codeImage(body.Image), with)
+	}
+	return fmt.Sprintf("run a command in %s%s", target, with)
+}
+
+// An env value as the person who decides reads it: as code, cut to the
+// line; the request shown beside it holds it whole.
+func shownEnvValue(_, v string) string { return codeUpTo(v, maxCodeImage) }
+
+const envShownNote = "each value whole in the request"
+
+// hashRunEnv is what the audit log's fingerprint of a run's env value is of.
+const hashRunEnv = "audit-run-env"
+
+// auditedSummary is h's summary as the audit log keeps it. The env values of
+// a run that the person deciding reads in it are, there, each a keyed
+// fingerprint, bound to the organisation, the app and the variable's name:
+// whoever reads the log (a viewer too) reads no value, and can tell only
+// whether two runs set the same one.
+func (s *Service) auditedSummary(ctx context.Context, h store.ApprovalHold) (string, error) {
+	if h.Method == "DBQuery" {
+		return s.auditedQuery(ctx, h)
+	}
+	if h.Method != "StartRun" {
+		return h.Summary, nil
+	}
+	var doc struct {
+		Path map[string]string `json:"path"`
+		Body json.RawMessage   `json:"body"`
+	}
+	var body RunRequest
+	if json.Unmarshal(h.MaskedRequest, &doc) != nil || json.Unmarshal(doc.Body, &body) != nil {
+		return "run a command (what it sets is not kept here)", nil
+	}
+	if len(body.Env) == 0 {
+		return h.Summary, nil
+	}
+	k, err := s.st.HashKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	fp := func(name, v string) string {
+		b, _ := json.Marshal([]string{h.OrgID, h.AppID, doc.Path["app"], name, v})
+		sum := k.Hash(hashRunEnv, string(b))
+		return "fingerprint " + code(sum[strings.LastIndexByte(sum, '.')+1:][:16])
+	}
+	return holdSummary(Risk{Summary: runSetSummary(doc.Path["app"], body, fp, "each value as a keyed fingerprint; the value is not kept")}), nil
+}
+
+// auditedQuery is an agent's held query as the audit log keeps it: the SQL's
+// keyed fingerprint, the one db.query will hold, in place of the SQL.
+func (s *Service) auditedQuery(ctx context.Context, h store.ApprovalHold) (string, error) {
+	var doc struct {
+		Path map[string]string `json:"path"`
+		Body json.RawMessage   `json:"body"`
+	}
+	var body DBQueryRequest
+	if json.Unmarshal(h.MaskedRequest, &doc) != nil || json.Unmarshal(doc.Body, &body) != nil {
+		return "run SQL (its text is not kept here)", nil
+	}
+	fp, err := s.sqlFingerprint(ctx, h.OrgID, h.AppID, body.SQL)
+	if err != nil {
+		return "", err
+	}
+	return holdSummary(Risk{Summary: querySummary(doc.Path["app"], body, "fingerprint "+code(fp[strings.LastIndexByte(fp, '.')+1:][:16])+" (the SQL is not kept)")}), nil
 }
 
 // ---- imports, secrets, tokens, settings ----

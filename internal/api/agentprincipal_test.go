@@ -233,8 +233,8 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	if !seen {
 		t.Error("no entry by dana's own token with source cli")
 	}
-	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v != 0 {
-		t.Errorf("verify = %d, %v", v, err)
+	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v.FirstBad != 0 {
+		t.Errorf("verify = %+v, %v", v, err)
 	}
 }
 
@@ -259,8 +259,16 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.CreatePlatformInvite(ctx, a, "reason")
 			return err
 		},
-		"RotateTOTP":        func() error { _, err := svc.RotateTOTP(ctx, a, "pw", "123456"); return err },
-		"ConfirmRotateTOTP": func() error { _, err := svc.ConfirmRotateTOTP(ctx, a, "123456"); return err },
+		"Invites":              func() error { _, err := svc.Invites(ctx, a); return err },
+		"RevokeInvite":         func() error { return svc.RevokeInvite(ctx, a, "abc") },
+		"PlatformInvites":      func() error { _, err := svc.PlatformInvites(ctx, a); return err },
+		"RevokePlatformInvite": func() error { return svc.RevokePlatformInvite(ctx, a, "abc") },
+		"RotateTOTP":           func() error { _, err := svc.RotateTOTP(ctx, a, "pw", "123456"); return err },
+		"ConfirmRotateTOTP":    func() error { _, err := svc.ConfirmRotateTOTP(ctx, a, "123456"); return err },
+		"ChangePassword": func() error {
+			_, err := svc.ChangePassword(ctx, a, ChangePasswordBody{Password: "pw", TOTP: "123456", NewPassword: "a new password here"})
+			return err
+		},
 		// AcceptInvite takes no Actor, so no agent can reach it as a
 		// principal: its refusal is structural (checked below by its
 		// signature), and it has no call here.
@@ -284,14 +292,19 @@ func TestNeverForAgents(t *testing.T) {
 			return err
 		},
 		"Reauthenticate": func() error { return svc.Reauthenticate(ctx, a, "sh", "123456") },
+		"ProveOperator":  func() error { return svc.ProveOperator(ctx, a, "sh", "123456") },
 		"ApproveHold":    func() error { return svc.ApproveHold(ctx, a, "sh", "h1") },
 		"DenyHold":       func() error { return svc.DenyHold(ctx, a, "sh", "h1") },
 		"FillSecret":     func() error { return svc.FillSecret(ctx, a, "sh", "h1", "value") },
 		// Node grants: an operator's alone (the agent here holds the flag).
-		"GrantNode":       func() error { return svc.GrantNode(ctx, a, "box", org) },
+		"GrantNode":       func() error { return grantOnly(svc.GrantNode(ctx, a, "box", org)) },
 		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },
 		"RequestCleanup":  func() error { _, err := svc.RequestCleanup(ctx, a, "box"); return err },
 		// Host assignments: an operator's alone.
+		"AcceptAuditBreak": func() error {
+			_, err := svc.AcceptAuditBreak(ctx, a, PlatformAuditAcceptRequest{Reason: "why"})
+			return err
+		},
 		"AssignHost": func() error {
 			_, err := svc.AssignHost(ctx, a, "perline.example.net", HostAssignRequest{Org: "acme"})
 			return err
@@ -313,6 +326,8 @@ func TestNeverForAgents(t *testing.T) {
 		},
 		"VerifyAccountEmail":     func() error { return svc.VerifyAccountEmail(ctx, a, EmailVerifyRequest{Code: "123456"}) },
 		"RotateBoxWebhookSecret": func() error { _, err := svc.RotateBoxWebhookSecret(ctx, a, "hook"); return err },
+		// Consent to sealing secrets to a node's new key: the person's.
+		"ApproveNodeKey": func() error { return svc.ApproveNodeKey(ctx, a, "box", "k") },
 		// An agent would clear its own mark on an env variable it set.
 		"ConfirmEnv": func() error {
 			return svc.ConfirmEnv(ctx, a, "galerie", []EnvConfirmVar{{Name: "api.WARN_DAYS", ValueSHA256: valueSHA256("x")}})

@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // asPre011 rewrites galerie's stored fragments and the node's stored
@@ -45,7 +46,7 @@ func asPre011(t *testing.T, f *fixture) map[string][]string {
 		}
 		return b
 	}
-	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
+	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments WHERE org_id=?`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +64,13 @@ func asPre011(t *testing.T, f *fixture) map[string][]string {
 		t.Fatal("fixture: no fragments")
 	}
 	for _, fr := range frags {
-		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
+		if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`,
 			string(strip([]byte(fr.raw))), org, fr.app, fr.node); err != nil {
 			t.Fatal(err)
 		}
 	}
 	body, _ := f.storedBody(t)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE assignments SET body=? WHERE node_id=?`,
+	if err := storetest.Exec(ctx, f.st, `UPDATE assignments SET body=? WHERE node_id=?`,
 		strip([]byte(body)), f.nodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +287,7 @@ func TestPre011FragmentThatCannotBeCheckedWarnsAndOthersGoOn(t *testing.T) {
 	ctx := context.Background()
 	asPre011(t, f)
 	f.keyNode(t)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+	if err := storetest.Exec(ctx, f.st, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
 		VALUES(?,?,?,?,?,0,0)`, org, "aardvark", "gone-node", "{not json", "dep-x"); err != nil {
 		t.Fatal(err)
 	}
@@ -354,10 +355,10 @@ func TestPre011VaultValueMatchSealsWhatTheSpecMisses(t *testing.T) {
 		return string(b)
 	}
 	var raw string
-	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=?`, org, "galerie").Scan(&raw); err != nil {
+	if err := storetest.Read(t, f.st).QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=?`, org, "galerie").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, addEnv(raw), org, "galerie"); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, addEnv(raw), org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	f.keyNode(t)
@@ -408,7 +409,7 @@ func TestPre011UnparseableFragmentIsNeverServedInTheClear(t *testing.T) {
 	ctx := context.Background()
 	asPre011(t, f)
 	f.keyNode(t)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, "{not json", org, "galerie"); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, "{not json", org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.service.ResealAll(ctx)
@@ -542,5 +543,117 @@ func TestPre011NothingToSealIsNotRecorded(t *testing.T) {
 	}
 	if msg := warningOf(t, f, WarnLegacySealedWhole); msg != "" {
 		t.Errorf("warning = %q", msg)
+	}
+}
+
+// A deploy that writes a fragment between the backfill's read and its write
+// wins, though both texts are stored encrypted.
+func TestBackfillDoesNotOverwriteAChange(t *testing.T) {
+	f := sealedGalerie(t)
+	ctx := context.Background()
+	asPre011(t, f)
+	was := fragmentOn(t, f, "galerie", f.nodeID)
+	changed := strings.Replace(was, `"containers":`, `"registries":[],"containers":`, 1)
+	if changed == was {
+		t.Fatal("fixture: the fragment lists no containers")
+	}
+	change := func() error {
+		return storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app='galerie' AND node_id=?`, changed, org, f.nodeID)
+	}
+	f.srv.service.beforeBackfillWrite.Store(&change)
+	nodes, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org))
+	if err != nil || len(nodes) != 0 {
+		t.Errorf("the backfill wrote to %d nodes, %v", len(nodes), err)
+	}
+	if got := fragmentOn(t, f, "galerie", f.nodeID); got != changed {
+		t.Error("the backfill overwrote a fragment that changed after its read")
+	}
+	if n := countAction(f.auditActions(t), legacySealedAction); n != 0 {
+		t.Errorf("%d entries say the fragment was sealed", n)
+	}
+
+	// Unchanged, though encrypted again meanwhile: it is written.
+	again := func() error {
+		return storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app='galerie' AND node_id=?`, changed, org, f.nodeID)
+	}
+	f.srv.service.beforeBackfillWrite.Store(&again)
+	if nodes, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org)); err != nil || len(nodes) != 1 {
+		t.Errorf("the backfill of an unchanged fragment wrote to %d nodes, %v", len(nodes), err)
+	}
+}
+
+// damageFragment makes app's stored fragment on f's node one that can't be
+// opened: with its last byte changed, or of a later format.
+func damageFragment(t *testing.T, f *fixture, app string, later bool) {
+	t.Helper()
+	q := store.Unscoped(f.st, "damage a fragment")
+	var b []byte
+	if err := q.QueryRowContext(context.Background(), `SELECT fragment_enc FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`, org, app, f.nodeID).Scan(&b); err != nil {
+		t.Fatal(err)
+	}
+	if later {
+		b[2]++
+	} else {
+		b[len(b)-1] ^= 1
+	}
+	if _, err := q.ExecContext(context.Background(), `UPDATE app_fragments SET fragment_enc=? WHERE org_id=? AND app=? AND node_id=?`, b, org, app, f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One fragment that can't be opened doesn't keep the backfill from the
+// others, and its app is recorded as one that could not be checked.
+func TestBackfillGoesOnPastADamagedFragment(t *testing.T) {
+	for name, later := range map[string]bool{"altered": false, "a later format": true} {
+		t.Run(name, func(t *testing.T) {
+			f := sealedGalerie(t)
+			ctx := context.Background()
+			if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := asPre011(t, f)
+			damageFragment(t, f, "blog", later) // before galerie in the list
+			nodes, err := f.srv.service.backfillSecretEnv(ctx, allApps(f.st, org))
+			if err == nil || !strings.Contains(err.Error(), "fragment blog on "+f.nodeID) {
+				t.Errorf("err = %v, want one naming blog's fragment", err)
+			}
+			if !slices.Equal(nodes, []string{f.nodeID}) {
+				t.Errorf("backfilled nodes = %v, want galerie's", nodes)
+			}
+			api := objName(t, f.st, org, "galerie", "api")
+			if !strings.Contains(fragmentOn(t, f, "galerie", f.nodeID), `"secret_env"`) || len(want[api]) == 0 {
+				t.Error("galerie's fragment was not filled in")
+			}
+			blog, err := allApps(f.st, org).AppIDByName(ctx, "blog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := f.srv.service.uncheckedByAudit(ctx, allApps(f.st, org), store.App{ID: blog, Name: "blog"}); err != nil || !ok {
+				t.Errorf("blog unchecked = %v, %v; want true", ok, err)
+			}
+		})
+	}
+}
+
+// A redeploy of the app replaces its damaged fragment: it needs the old one
+// only for the node it is on.
+func TestRedeployReplacesADamagedFragment(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "blog")
+	was := fragmentOn(t, f, "blog", f.nodeID)
+	damageFragment(t, f, "blog", false)
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatalf("redeploy: %v", err)
+	}
+	var a, b model.Assignment
+	if err := json.Unmarshal([]byte(was), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(fragmentOn(t, f, "blog", f.nodeID)), &b); err != nil || len(b.Containers) != len(a.Containers) || len(b.Containers) == 0 {
+		t.Errorf("the fragment after it: %d containers, %v; want %d", len(b.Containers), err, len(a.Containers))
 	}
 }

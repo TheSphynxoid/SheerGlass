@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -40,19 +42,21 @@ const auditSelfActor = "sheerglass"
 // it: backup.failed for any failed run, else backup.ok for backups and
 // backup.check for checks. It raises the run's event in the same
 // transaction (raiseBackup). The run's error, why, goes through
-// takeToolText before any of that. self marks the control plane's own run, whose
-// event is the box's.
+// takeToolText before any of that, outside the transaction: reading and
+// redacting it takes time, and the transaction holds the store's writer for
+// every organisation. self marks the control plane's own run, whose event
+// is the box's.
 func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, why outsideText, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
 	if r.At.IsZero() {
 		r.At = time.Now()
 	}
+	about := r.App
+	if self {
+		about = "" // the box's own: no app's secrets
+	}
+	r.Error = s.takeToolText(ctx, s.eventScope(org, nil), about, why)
 	return s.st.Tx(ctx, func(tx *store.Store) error {
-		about := r.App
-		if self {
-			about = "" // the box's own: no app's secrets
-		}
-		r.Error = s.takeToolText(ctx, s.eventScope(org, tx), about, why)
 		run := store.BackupRun{App: r.App, Resource: r.Resource, Target: r.Target, Kind: r.Kind,
 			OK: r.OK, Error: r.Error, SizeBytes: r.SizeBytes, At: r.At}
 		if err := put(tx, run, r.RequestID); err != nil {
@@ -234,7 +238,7 @@ const ownRepo = `(repo_org='' OR repo_org=org_id)`
 // of sc's. The runs of a moved app from before its move are not among
 // them (preMoveRuns).
 func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup.Result, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
+	rows, err := sc.Q().QueryContext(ctx, `SELECT seq, target, kind, ok, error_enc, size_bytes, at FROM backup_runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND app=@app AND resource=@resource AND `+ownRepo+` ORDER BY at, seq`, sql.Named("app", app), sql.Named("resource", resource))
 	if err != nil {
@@ -244,10 +248,23 @@ func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup
 	var out []backup.Result
 	for rows.Next() {
 		r := backup.Result{App: app, Resource: resource}
-		var at int64
-		if err := rows.Scan(&r.Target, &r.Kind, &r.OK, &r.Error, &r.SizeBytes, &at); err != nil {
+		var seq, at int64
+		var sealed atrest.Sealed
+		if err := rows.Scan(&seq, &r.Target, &r.Kind, &r.OK, &sealed, &r.SizeBytes, &at); err != nil {
 			return nil, err
 		}
+		row, err := store.RowKey(seq)
+		if err != nil {
+			return nil, err
+		}
+		text, err := sc.Unseal(ctx, "backup_runs", "error_enc", row, sealed)
+		if unreadable(err) {
+			text, err = []byte(store.Unreadable), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		r.Error = string(text)
 		r.At = time.Unix(0, at).UTC()
 		out = append(out, r)
 	}
@@ -288,6 +305,10 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 	if err != nil {
 		return nil, err
 	}
+	missing, err := s.nodeKeysMissing(ctx, org)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	out := []BackupStatus{}
 	for _, n := range nodes {
@@ -309,6 +330,9 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 				ti := backup.TargetInfo{Name: t.Name, Offbox: t.Offbox}
 				if c, ok := targetConf(snap, t.Name); ok {
 					ti.PricePerGBMonth = c.PricePerGBMonth
+				}
+				if sch := backup.KeyedScheme(t.Repo); sch != "" && slices.Contains(missing[n.ID], sch) {
+					ti.NoKeys = backup.NoKeysReason(t.Name, sch, backup.SchemeKeys(sch), backup.AgentUnit)
 				}
 				targets = append(targets, ti)
 			}
@@ -355,7 +379,17 @@ func (s *Service) selfBackupStatus(ctx context.Context, sc *store.Scoped) (line,
 		return "", "", "", err
 	}
 	now := time.Now()
-	return backup.SelfStatus(target, last, now), backup.SelfState(target, last, now), target, nil
+	line = backup.SelfStatus(target, last, now)
+	if target != "" {
+		noKeys, err := s.selfNoKeys(ctx, sc, last)
+		if err != nil {
+			return "", "", "", err
+		}
+		if noKeys != "" {
+			line += ". " + noKeys
+		}
+	}
+	return line, backup.SelfState(target, last, now), target, nil
 }
 
 // selfBackupRuns is the control plane's off-box target's name ("" when
@@ -386,6 +420,48 @@ func (s *Service) selfBackupRuns(ctx context.Context, sc *store.Scoped) (target 
 	return t.Name, last, lastOK, nil
 }
 
+// selfNoKeys says that the server's environment lacks the access keys of the
+// control plane's off-box target, "" when it has them, the target needs none,
+// or the latest backup there succeeded (restic found them another way).
+func (s *Service) selfNoKeys(ctx context.Context, sc *store.Scoped, last *backup.Result) (string, error) {
+	if last != nil && last.OK {
+		return "", nil
+	}
+	snap, err := s.snapshot(ctx, sc.Org())
+	if err != nil {
+		return "", err
+	}
+	t, ok := backup.SelfTargetConf(snap.Backup)
+	if !ok {
+		return "", nil
+	}
+	vars := backup.MissingKeys(t.Repo, s.getenv)
+	if vars == nil {
+		return "", nil
+	}
+	return backup.NoKeysReason(t.Name, backup.KeyedScheme(t.Repo), vars, backup.ServerUnit), nil
+}
+
+// nodeKeysMissing is, by node, the backends whose access keys the agent's
+// environment lacks, as each of org's nodes last reported (Report's
+// BackupKeysMissing). Of a report it reads that field alone.
+func (s *Service) nodeKeysMissing(ctx context.Context, org string) (map[string][]string, error) {
+	reports, err := s.st.NodeReports(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, r := range reports {
+		var rep struct {
+			Missing []string `json:"backup_keys_missing"`
+		}
+		if json.Unmarshal([]byte(r.Body), &rep) == nil {
+			out[r.NodeID] = rep.Missing
+		}
+	}
+	return out, nil
+}
+
 // backupWarnings are the warnings of org's backups: the state not backed
 // up off-box (its line, selfLine), then each failed job.
 func backupWarnings(selfLine string, notBackedUp bool, bs []BackupStatus) []Warning {
@@ -395,6 +471,9 @@ func backupWarnings(selfLine string, notBackedUp bool, bs []BackupStatus) []Warn
 	}
 	for _, b := range bs {
 		if b.State != backup.StateFailed {
+			if b.NoKeys != "" {
+				out = append(out, Warning{Kind: WarnBackupKeys, Message: "backup of " + b.Resource + ": " + b.NoKeys})
+			}
 			continue
 		}
 		msg := "backup of " + b.Resource + " failed"
@@ -607,11 +686,21 @@ func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p 
 		internalError(w, err)
 		return
 	}
+	// Nor of an organisation whose approval of the node's key is awaited
+	// (unheldOrgs): they wait, and run out with requestTTL.
+	_, held, err := s.unheldOrgs(ctx, p.nodeID, distinctOrgs(reqs))
+	if err != nil {
+		internalError(w, err)
+		return
+	}
 	// A request is stored under the app's name; the node's jobs name the
 	// app by its data name, and so does what it is sent.
 	dataNames := nodeDataNames(nc)
 	out := BackupRequestsResponse{Requests: []BackupRequest{}}
 	for _, q := range reqs {
+		if held[q.Org] {
+			continue
+		}
 		dn, ok, err := dataNames(ctx, q.Org, q.App)
 		if err != nil {
 			internalError(w, err)
@@ -622,13 +711,24 @@ func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p 
 		}
 		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, Org: q.Org, App: dn, Resource: q.Resource, Kind: q.Kind})
 	}
-	imports, err := s.pendingImports(ctx, dataNames, nc)
+	imports, err := s.pendingImports(ctx, dataNames, nc, p.nodeID)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	out.Requests = append(out.Requests, imports...)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// distinctOrgs is the organisations of reqs, each once.
+func distinctOrgs(reqs []store.NodeRequest) []string {
+	var out []string
+	for _, r := range reqs {
+		if !slices.Contains(out, r.Org) {
+			out = append(out, r.Org)
+		}
+	}
+	return out
 }
 
 // nodeDataNames returns a lookup of an app's data name by its organisation

@@ -28,7 +28,7 @@ func rowOf(page, app string) string {
 func TestUndeployedAppPages(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
-	if err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "sh0p-v4lue-0001"); err != nil {
+	if _, err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "sh0p-v4lue-0001"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := allApps(f.st, fixtureOrg).EnsureApp(ctx, "bare"); err != nil {
@@ -102,7 +102,7 @@ func TestUndeployedAppScopedUI(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
 	for _, app := range []string{"shop", "blog"} {
-		if err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), app, "API_KEY", "v4lue-0001"); err != nil {
+		if _, err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), app, "API_KEY", "v4lue-0001"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,7 +142,7 @@ func TestRemoveAppUI(t *testing.T) {
 	ctx := context.Background()
 	owner := api.OwnerActor(fixtureOrg, api.SourceUI)
 	for _, name := range []string{"API_KEY", "SECOND"} {
-		if err := f.svc.SetSecret(ctx, owner, "shpo", name, "v4lue-0001"); err != nil {
+		if _, err := f.svc.SetSecret(ctx, owner, "shpo", name, "v4lue-0001"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,7 +165,7 @@ func TestRemoveAppUI(t *testing.T) {
 	}
 	// Many of them are folded, all there: what comes after stays in sight.
 	for i := range 6 {
-		if err := f.svc.SetSecret(ctx, owner, "many", fmt.Sprintf("KEY_%d", i), "v4lue-0001"); err != nil {
+		if _, err := f.svc.SetSecret(ctx, owner, "many", fmt.Sprintf("KEY_%d", i), "v4lue-0001"); err != nil {
 			t.Fatal(err)
 		}
 	}

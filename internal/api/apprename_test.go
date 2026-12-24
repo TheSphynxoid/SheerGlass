@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // A rename (RenameApp) changes records only: galerie, deployed on the
@@ -65,7 +66,7 @@ func deployGalerie(t *testing.T, f *fixture) {
 // node.
 func rawFragments(t *testing.T, f *fixture, app string) map[string]string {
 	t.Helper()
-	rows, err := store.Unscoped(f.st, "test: an app's stored fragments, as stored").QueryContext(context.Background(),
+	rows, err := storetest.Read(t, f.st).QueryContext(context.Background(),
 		`SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
 	if err != nil {
 		t.Fatal(err)
@@ -197,6 +198,14 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 			if relabelled != 4 {
 				t.Errorf("%d containers labelled perline, want galerie's 4", relabelled)
 			}
+			// The node knows the app by its id, the same before and after.
+			for _, as := range []*model.Assignment{before, after} {
+				for _, c := range as.Containers {
+					if l := c.Labels[resolve.LabelApp]; (l == "galerie" || l == "perline") && c.AppID != id {
+						t.Errorf("%s sent with app id %q, want %q", c.Name, c.AppID, id)
+					}
+				}
+			}
 			if !rolling {
 				// The legacy hash covers the labels: the node is sent the
 				// hash stored at the deploy, not one taken anew.
@@ -206,7 +215,7 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 						t.Fatal(err)
 					}
 					for _, c := range fr.Containers {
-						if a, ok := container(after, c.Name); !ok || a.ConfigHash != c.ConfigHash || a.BuildVersion != 0 || a.PriorHash != "" {
+						if a, ok := container(after, c.Name); !ok || a.ConfigHash != keyedOf(t, f.st, c.ConfigHash) || a.BuildVersion != 0 || a.PriorHash != "" {
 							t.Errorf("%s sent with hash %q build %d prior %q, the fragment's is %q", c.Name, a.ConfigHash, a.BuildVersion, a.PriorHash, c.ConfigHash)
 						}
 					}
@@ -612,8 +621,9 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 	f := galerieToRename(t, false, nil)
 	ctx := context.Background()
-	var ciphers []string
-	rows, err := store.Unscoped(f.st, "test: the app's ciphertexts").QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
+	ciphers := storedCiphertexts(t, f.st)
+	var opened []string
+	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,10 +632,10 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 		if err := rows.Scan(&c); err != nil {
 			t.Fatal(err)
 		}
-		ciphers = append(ciphers, string(c))
+		opened = append(opened, string(c))
 	}
 	rows.Close()
-	if len(ciphers) == 0 {
+	if len(opened) == 0 {
 		t.Fatal("fixture: galerie has no secret")
 	}
 	var answers []string
@@ -637,7 +647,8 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 		}
 	}
 	entries := toJSON(t, f.auditActions(t))
-	secrets := append([]string{sessionSecret, dbPassword}, ciphers...)
+	secrets := append([]string{sessionSecret, dbPassword}, opened...)
+	secrets = append(append(secrets, ciphers...), storedCiphertexts(t, f.st)...)
 	for what, text := range map[string]string{"the answers": strings.Join(answers, "\n"), "the log": buf.String(), "the audit log": entries} {
 		for _, s := range secrets {
 			if strings.Contains(text, s) {
@@ -958,7 +969,7 @@ func insertPreIDAudit(t *testing.T, st *store.Store, orgID, action, target strin
 	ctx := context.Background()
 	var seq int64
 	var prev string
-	if err := store.Unscoped(st, "test").QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=? ORDER BY seq DESC LIMIT 1`, orgID).Scan(&seq, &prev); err != nil {
+	if err := storetest.Read(t, st).QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=? ORDER BY seq DESC LIMIT 1`, orgID).Scan(&seq, &prev); err != nil {
 		t.Fatal(err)
 	}
 	seq++
@@ -974,7 +985,7 @@ func insertPreIDAudit(t *testing.T, st *store.Store, orgID, action, target strin
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(append([]byte(prev), b...))
-	if _, err := store.Unscoped(st, "test").ExecContext(ctx, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash)
+	if err := storetest.Exec(ctx, st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, orgID, seq, ActorSystem, audit.SourceCLI, audit.DigestV2, action, target, string(raw), at.UnixNano(), prev, hex.EncodeToString(sum[:])); err != nil {
 		t.Fatal(err)
 	}

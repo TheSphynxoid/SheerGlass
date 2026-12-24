@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // appIDOf is the id of app in org.
@@ -50,7 +55,7 @@ func carriesAppID(t *testing.T, f *fixture, app string, actions ...string) {
 			t.Errorf("no %s entry", action)
 			continue
 		}
-		if last.AppID != id || last.DigestVersion != audit.DigestV3 {
+		if last.AppID != id || last.DigestVersion != audit.DigestV4 {
 			t.Errorf("%s %s: app_id %q (v%d), want %s", action, last.Target, last.AppID, last.DigestVersion, id)
 		}
 	}
@@ -163,7 +168,7 @@ func insertOldAudit(t *testing.T, st *store.Store, org string, ver int, prev str
 	}
 	sum := sha256.Sum256(append([]byte(prev), b...))
 	h := hex.EncodeToString(sum[:])
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if err := storetest.Exec(context.Background(), st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		org, seq, "owner", source, ver, action, target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +248,12 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		{0, "env.set", "x/api.FOO", "x", nil, true},
 		{0, "deploy.start", "y", "y", nil, false},
 		{0, "secret.set", "y/x", "y", nil, false},
+		// An export of an app's secrets and a query of its database are
+		// that app's.
+		{0, "secrets.export", "x", "x", map[string]any{"names": []string{"KEY"}}, true},
+		{0, "db.query", "x/db", "x", map[string]any{"sql_fp": "h1.x"}, true},
+		{0, "secrets.export", "y", "y", map[string]any{"names": []string{"KEY"}}, false},
+		{0, "db.query", "y/db", "y", map[string]any{"sql_fp": "h1.y"}, false},
 		// The organisation's, after the upgrade: no app id, even when the
 		// target is an app's name.
 		{0, "member.role", "dee", "", nil, false},
@@ -312,8 +323,8 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		if want := "forbidden: this needs the audit.read permission at organisation scope"; err.Error() != want {
 			t.Errorf("VerifyAudit refusal = %q, want %q", err, want)
 		}
-		if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad != 0 {
-			t.Errorf("%s: owner VerifyAudit = %d, %v", org, bad, err)
+		if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad.FirstBad != 0 {
+			t.Errorf("%s: owner VerifyAudit = %+v, %v", org, bad, err)
 		}
 	}
 
@@ -337,7 +348,7 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := allApps(f.st, shopOrg).PutSpec(ctx, "x", []byte(plainSpec("x")), "d"); err != nil {
+	if _, err := allApps(f.st, shopOrg).PutSpec(ctx, "x", []byte(plainSpec("x"))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.log.Append(ctx, audit.Entry{OrgID: shopOrg, Actor: "owner", Action: "deploy.start", Target: "x", App: "x"}); err != nil {
@@ -361,7 +372,7 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	nx := memberActor(t, f.st, shopOrg, "dee-new-x", RoleViewer)
 	nx.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: newX.ID}}}
 	owner := OwnerActor(shopOrg, SourceCLI)
-	wantZ := []string{"9", "10", "11", fmt.Sprint(renamed)}
+	wantZ := []string{"9", "10", "11", "14", "15", fmt.Sprint(renamed)} // 14, 15: x's export and query
 	wantNewX := []string{fmt.Sprint(renamed + 1)}
 	for _, c := range []struct {
 		name string
@@ -395,8 +406,8 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	if got := seqsAs(OwnerActor(orgs[1], SourceCLI), AuditQuery{App: "x"}); !slices.Equal(got, wants[1]) {
 		t.Errorf("the other organisation's owner filtering on x sees %v, want %v", got, wants[1])
 	}
-	if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad != 0 {
-		t.Errorf("shop's chain after the rename: VerifyAudit = %d, %v", bad, err)
+	if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad.FirstBad != 0 {
+		t.Errorf("shop's chain after the rename: VerifyAudit = %+v, %v", bad, err)
 	}
 }
 
@@ -469,5 +480,324 @@ func TestLegacyStateByAppID(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{id, g.ID}) {
 		t.Errorf("%s entries carry %v, want [%s %s]", legacyUncheckedAction, ids, id, g.ID)
+	}
+}
+
+// The hashes are of the organisation's whole chain: an entry's says
+// something of every entry before it, and its digest lets a guess of data
+// be tested. A reader limited to some apps gets none, and one of the whole
+// organisation only those of salted digests (above version 3): a reason from
+// before v0.18.0 is hidden from them too.
+func TestAppScopedAuditHasNoHashes(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	id, err := allApps(f.st, org).AppIDByName(ctx, "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		scope  authz.BindingScope
+		salted bool // whether it gets a salted digest's
+	}{
+		{"organisation", authz.BindingScope{Kind: authz.ScopeOrg}, true},
+		{"app", authz.BindingScope{Kind: authz.ScopeApp, App: id}, false},
+	} {
+		a := memberActor(t, f.st, org, "vera-"+c.name, RoleViewer)
+		a.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: c.scope}}
+		es, err := f.srv.Service().Audit(ctx, a, AuditQuery{App: "blog"})
+		if err != nil || len(es) == 0 {
+			t.Fatalf("%s: %d entries, %v", c.name, len(es), err)
+		}
+		want := c.salted && audit.DigestV3 < newestDigest(t, f)
+		for _, e := range es {
+			if (e.Hash != "") != want || !want && e.PrevHash != "" {
+				t.Errorf("%s: entry %d has hash %v and prev_hash %v, want %v", c.name, e.Seq, e.Hash != "", e.PrevHash != "", want)
+			}
+		}
+	}
+}
+
+// newestDigest is the digest version of the entries written now.
+func newestDigest(t *testing.T, f *fixture) int {
+	t.Helper()
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{Newest: true, Limit: 1})
+	if err != nil || len(es) != 1 {
+		t.Fatalf("the newest entry: %v, %v", es, err)
+	}
+	return es[0].DigestVersion
+}
+
+// A damaged entry stops none of the reads that look in the log for
+// themselves.
+func TestDamagedAuditEntryStopsNothing(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.Version = "v9.9.9" })
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "blog")
+	svc := f.srv.Service()
+	for _, e := range []audit.Entry{
+		{OrgID: org, Action: "upgrade.completed"}, {OrgID: platformOrg, Action: "node.key_rotate", Target: f.nodeID},
+		{OrgID: org, Action: legacySealedAction, Target: "blog", App: "blog"}, {OrgID: org, Action: legacyUncheckedAction, Target: "blog", App: "blog"},
+		{OrgID: org, Action: "app.names", Target: "blog", App: "blog"},
+	} {
+		e.Actor = ActorSystem
+		if _, err := f.log.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE audit SET data_enc=old_hashes_enc`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Status(ctx); err != nil {
+		t.Errorf("status: %v", err)
+	}
+	if ok, err := svc.renameGate(ctx); err != nil || ok {
+		t.Errorf("the rename gate = %v, %v; want closed", ok, err)
+	}
+	if err := svc.auditNamesState(ctx, allApps(f.st, org), "blog", "waiting", []string{"a"}); err != nil {
+		t.Errorf("app.names: %v", err)
+	}
+	if err := svc.recordUnchecked(ctx, org, legacyRow{app: "blog", node: f.nodeID, deployment: "d"}); err != nil {
+		t.Errorf("record an unchecked fragment: %v", err)
+	}
+	n := countAction(f.auditActions(t), legacySealedAction)
+	if _, err := svc.RenameApp(ctx, adminOf(org), "blog", RenameRequest{Name: "journal"}); err != nil {
+		t.Errorf("rename: %v", err)
+	}
+	if got := countAction(f.auditActions(t), legacySealedAction); got != n {
+		t.Errorf("the rename wrote a damaged entry again, with no data (%d, then %d)", n, got)
+	}
+}
+
+// The digest of a spec in spec.put is shown only while the app is in the
+// organisation (sweep re-review N1): after a move, a member of the source
+// who could never read the moved app's specs gets no hash to test a guess
+// of a value in them against. The rest of the entry stays.
+func TestMovedAwayAppsSpecDigestHidden(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	digests := func() (n, without int) {
+		t.Helper()
+		es, err := r.svc.Audit(ctx, r.op, AuditQuery{Action: "spec.put"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range es {
+			n++
+			if _, ok := e.Data["digest"]; !ok {
+				without++
+			}
+		}
+		return n, without
+	}
+	if n, without := digests(); n == 0 || without != 0 {
+		t.Fatalf("before the move: %d spec.put entries, %d without a digest", n, without)
+	}
+	r.move(t, "perline")
+	if n, without := digests(); n == 0 || without != n {
+		t.Errorf("after the move: %d spec.put entries, %d without a digest; want none shown", n, without)
+	}
+}
+
+// A proof with the entries passes the list's read filter: a spec.put entry
+// whose digest the list holds back is sent without its text or its salt, only
+// with the hash that the chain needs, and the chain still checks out.
+func TestProofHoldsBackWhatTheListHides(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	r.move(t, "perline")
+	p, err := r.svc.AuditProof(ctx, r.op, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withheld := 0
+	var links []audit.Link
+	for _, k := range p.Links {
+		links = append(links, audit.Link{Seq: k.Seq, Content: k.Content})
+		if k.Withheld {
+			withheld++
+			if k.Entry != "" || k.Salt != "" || k.Content == "" {
+				t.Errorf("withheld link %d: entry %q salt %q content %q", k.Seq, k.Entry, k.Salt, k.Content)
+			}
+			continue
+		}
+		if k.Entry == "" {
+			continue
+		}
+		e, err := audit.ReadEntryText(k.Entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := e.Data["digest"]; ok && e.Action == "spec.put" {
+			t.Errorf("entry %d: the proof sends the digest that the list holds back: %s", k.Seq, k.Entry)
+		}
+	}
+	if withheld == 0 {
+		t.Fatal("no entry withheld: the moved app's spec.put entries are sent whole")
+	}
+	start := audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.After, Hash: p.Start}
+	h, err := audit.Continues(start, links)
+	if err != nil || h.Seq != p.Seq || h.Hash != p.Hash {
+		t.Errorf("the chain with withheld entries: %+v %v, want entry %d with %s", h, err, p.Seq, p.Hash)
+	}
+}
+
+// From digest v4 on the answers have the hashes again: those have a salt. An
+// entry from before has none, and its hash is in no answer: not as its own, nor
+// as the prev_hash of the entry after it.
+func TestNoHashWithoutASaltInTheAnswers(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if err := storetest.Exec(ctx, f.st, `DELETE FROM audit`); err != nil {
+		t.Fatal(err)
+	}
+	old := ""
+	{ // an entry as v0.18.0 wrote it
+		at := time.Now().UTC()
+		b, err := json.Marshal(map[string]any{"seq": 1, "org_id": org, "actor": "owner", "action": "a.old", "target": "", "data": json.RawMessage(`{}`),
+			"at": at.Format(time.RFC3339Nano), "v": audit.DigestV3, "source": audit.SourceCLI, "app_id": ""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(append([]byte(audit.GenesisHash), b...))
+		old = hex.EncodeToString(sum[:])
+		if err := storetest.Exec(ctx, f.st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash)
+			VALUES (?,1,'owner','cli',3,'a.old','','{}',?,?,?)`, org, at.UnixNano(), audit.GenesisHash, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var new [2]audit.Entry
+	for i := range new {
+		e, err := f.log.Append(ctx, audit.Entry{OrgID: org, Actor: "owner", Action: "a.new"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		new[i] = e
+	}
+	if new[0].PrevHash != old {
+		t.Fatalf("the fixture's old hash is not the one the log continues")
+	}
+	if r, err := f.owner.VerifyAudit(ctx); err != nil || !r.Verified {
+		t.Fatalf("verify: %+v, %v", r, err)
+	}
+	res, err := f.owner.AuditList(ctx, AuditQuery{Action: ""})
+	if err != nil || len(res.Entries) < 3 {
+		t.Fatalf("%d entries, %v", len(res.Entries), err)
+	}
+	for i, want := range [][2]string{{"", ""}, {"", new[0].Hash}, {new[0].Hash, new[1].Hash}} {
+		if e := res.Entries[i]; e.PrevHash != want[0] || e.Hash != want[1] {
+			t.Errorf("entry %d: prev_hash %q, hash %q; want %q", e.Seq, e.PrevHash, e.Hash, want)
+		}
+	}
+	if _, body := rawGet(t, f, "/v1/audit"); strings.Contains(body, old) {
+		t.Error("the answer holds the old hash")
+	}
+}
+
+// Every function of the package that reads audit entries (Log.List,
+// Log.Proof) either applies the one read filter (entryReadFilter) to what it
+// shows, or is listed here with why it shows no entry's text to anybody. A
+// new reader fails until it is one or the other.
+func TestEveryEntryTextReaderFilters(t *testing.T) {
+	internalUse := map[string]string{
+		"legacySealEntries": "reads its own marker entries to decide a move; shows none",
+		"lastWriter":        "reads which app and deployment last wrote a DNS record; shows no entry",
+		"readEnvSeenOf":     "reads which env names a person saw; shows no entry",
+		"recordUnchecked":   "reads its own marker entries before writing one",
+		"legacyWarnings":    "reads its own marker entries to word a warning naming the app",
+		"uncheckedByAudit":  "reads its own marker entries; shows none",
+		"renameNotice":      "counts deploys since a rename; shows no entry",
+		"renameGate":        "reads whether an upgrade completed; shows no entry",
+		"auditNamesState":   "reads its own app.names entries before writing one",
+		"keyRotations":      "reads node key changes for a warning naming the node; shows no entry",
+		"signInTokenIDs":    "reads the token.create entries of sign-ins, for their ids; shows none",
+		"madeOnPurpose":     "reads a refused deploy's deploy.failed marker; shows no entry",
+		"nameChanges":       "reads the former names in app.move and app.rename entries; shows no digest",
+		"movedAway":         "reads where moved apps went, from app.move and app.rename entries, for a reader of the whole log; shows no digest",
+	}
+	// isLog reports whether x is the audit log: s.log, s.log.In(st), or a
+	// name the function gave one of those (logs).
+	var isLog func(x ast.Expr, logs map[string]bool) bool
+	isLog = func(x ast.Expr, logs map[string]bool) bool {
+		switch x := x.(type) {
+		case *ast.SelectorExpr:
+			return x.Sel.Name == "log"
+		case *ast.CallExpr:
+			f, ok := x.Fun.(*ast.SelectorExpr)
+			return ok && f.Sel.Name == "In" && isLog(f.X, logs)
+		case *ast.Ident:
+			return logs[x.Name]
+		case *ast.ParenExpr:
+			return isLog(x.X, logs)
+		}
+		return false
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, pkg := range pkgs {
+		for _, file := range pkg.Files {
+			for _, d := range file.Decls {
+				fn, ok := d.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				reads, filters := false, false
+				logs := map[string]bool{}
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
+						for i, l := range as.Lhs {
+							if id, ok := l.(*ast.Ident); ok && isLog(as.Rhs[i], logs) {
+								logs[id.Name] = true
+							}
+						}
+					}
+					return true
+				})
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					switch f := call.Fun.(type) {
+					case *ast.SelectorExpr:
+						if isLog(f.X, logs) && (f.Sel.Name == "List" || f.Sel.Name == "Proof") {
+							reads = true
+						}
+					case *ast.Ident:
+						filters = filters || f.Name == "entryReadFilter"
+					}
+					return true
+				})
+				if !reads {
+					continue
+				}
+				name := fn.Name.Name
+				seen[name] = true
+				if filters {
+					continue
+				}
+				if _, ok := internalUse[name]; !ok {
+					t.Errorf("%s reads audit entries and applies no entryReadFilter: apply it to what it shows, or list it here with why it shows nothing", name)
+				}
+			}
+		}
+	}
+	for name := range internalUse {
+		if !seen[name] {
+			t.Errorf("%s is listed as a reader of audit entries and reads none: take it off the list", name)
+		}
+	}
+	if !seen["auditList"] {
+		t.Error("auditList, the list of entries, reads no entries: the guard looks in the wrong place")
 	}
 }

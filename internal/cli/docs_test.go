@@ -393,7 +393,7 @@ func TestDocsChanges(t *testing.T) {
 		{"the same fingerprint", "v0.21.0", ownerToken, newer, []string{"--since", print}, []string{"The guide is the one you noted", "## v0.21.0"}, []string{"## v0.20.1", "nothing"}, "none", "server"},
 		{"another fingerprint", "v0.21.0", ownerToken, newer, []string{"--since", "0123456789ab"}, []string{"not the ones you noted", "## v0.19.0"}, nil, "none", "server"},
 		{"a stranger on a public address", "v0.19.0", "", newer, []string{"--since", "v0.18.0"},
-			[]string{"server:      not known", "Not the server's list: it gives this only to somebody who is signed in", "ends with v0.19.1", print, "## v0.19.0"},
+			[]string{"server:      not known", "Not the server's list: it gives this only to somebody who is signed in", "ends with v0.20.0", print, "## v0.19.0"},
 			[]string{"v0.21.0", "## v0.18.0"}, "", "cli"},
 		{"a new program, an old server", "v0.19.0", ownerToken, docsServer{version: "v0.17.4", old: true}, []string{"--since", "v0.17.0"},
 			[]string{"server:      v0.17.4", "Not the server's list", "older than this sheerglass", "## v0.17.4", "## v0.17.1", "fingerprint: not known"},

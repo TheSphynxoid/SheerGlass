@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -44,11 +43,7 @@ func realServerWith(t *testing.T, opt func(*api.Options)) (*harness, *store.Stor
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	opts := api.Options{Store: st, Audit: log, Vault: secrets.New(log, master)}
+	opts := api.Options{Store: st, Audit: log, Vault: secrets.New(log)}
 	if opt != nil {
 		opt(&opts)
 	}

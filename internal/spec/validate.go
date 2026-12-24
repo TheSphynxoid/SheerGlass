@@ -8,8 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/robfig/cron/v3"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 )
@@ -23,13 +22,43 @@ var (
 	EnvNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
+// PlatformPrefix begins the name of every Docker object SheerGlass makes:
+// its own containers and networks (sg-otel, sg-victorialogs, sg-caddy,
+// sg-edge, ...) and every app's (sg-<prefix>-<app>-<rest>).
+const PlatformPrefix = "sg-"
+
+// IsPlatformName reports whether n is in SheerGlass's own namespace. A
+// service's or resource's name is its alias on the app's networks, and a
+// platform container on that network (sg-otel, sg-caddy) is answered by
+// whichever network's name sorts first: an app that took a platform name,
+// or another app's container's name, would draw what is sent to it.
+func IsPlatformName(n string) bool { return strings.HasPrefix(n, PlatformPrefix) }
+
 var postgresFields = []string{"url", "host", "port", "user", "database"}
 
 // Validate checks the spec against the known size names. It reports every
 // problem found, not just the first.
 func (a *App) Validate(sizes []string) error {
 	var errs []string
-	add := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+	more := 0
+	add := func(format string, args ...any) {
+		// Bounded whatever the spec holds: a name or value as long as the
+		// request, repeated in every problem, would make an error of the
+		// square of its size.
+		if len(errs) == maxProblems {
+			more++
+			return
+		}
+		for i, v := range args {
+			switch v := v.(type) {
+			case string:
+				args[i] = cutText(v, maxQuoted)
+			case error:
+				args[i] = cutText(v.Error(), maxQuoted)
+			}
+		}
+		errs = append(errs, fmt.Sprintf(format, args...))
+	}
 
 	if a.Name == "" {
 		add("name is required")
@@ -39,16 +68,32 @@ func (a *App) Validate(sizes []string) error {
 	for _, n := range sortedKeys(a.Services) {
 		if !nameRe.MatchString(n) {
 			add("service name %q must match %s", n, nameRe)
+		} else if IsPlatformName(n) {
+			add("service name %q: a name beginning with %q is SheerGlass's own", n, PlatformPrefix)
 		}
 	}
 	for _, n := range sortedKeys(a.Resources) {
 		if !nameRe.MatchString(n) {
 			add("resource name %q must match %s", n, nameRe)
+		} else if IsPlatformName(n) {
+			add("resource name %q: a name beginning with %q is SheerGlass's own", n, PlatformPrefix)
 		}
 	}
 	for _, n := range sortedKeys(a.Networks) {
 		if !nameRe.MatchString(n) {
 			add("network name %q must match %s", n, nameRe)
+		}
+		nw := a.Networks[n]
+		for _, sub := range []struct {
+			s  string
+			v6 bool
+		}{{nw.IPv4Subnet, false}, {nw.IPv6Subnet, true}} {
+			if sub.s == "" {
+				continue
+			}
+			if why := checkSubnet(sub.s, sub.v6); why != "" {
+				add("network %q: %s", n, why)
+			}
 		}
 	}
 	if a.Source != "" && a.Source != SourceFile && a.Source != SourceDashboardOnly {
@@ -58,7 +103,7 @@ func (a *App) Validate(sizes []string) error {
 	for _, rn := range sortedKeys(a.Resources) {
 		r := a.Resources[rn]
 		if r.Backup != nil && r.Backup.Schedule != "" {
-			if _, err := cron.ParseStandard(r.Backup.Schedule); err != nil {
+			if _, err := ParseBackupSchedule(r.Backup.Schedule); err != nil {
 				add("resource %q: backup schedule %q is not a cron expression like %q: %v", rn, r.Backup.Schedule, DefaultBackupCron, err)
 			}
 		}
@@ -67,6 +112,16 @@ func (a *App) Validate(sizes []string) error {
 		}
 	}
 
+	// Each list of secrets as a set: looked up for every env name, a list
+	// would cost the product of the two.
+	secretSets := make(map[string]map[string]bool, len(a.Services))
+	for sn, s := range a.Services {
+		set := make(map[string]bool, len(s.Secrets))
+		for _, sec := range s.Secrets {
+			set[sec] = true
+		}
+		secretSets[sn] = set
+	}
 	domains := map[string]string{}
 	for _, sn := range sortedKeys(a.Services) {
 		s := a.Services[sn]
@@ -147,7 +202,7 @@ func (a *App) Validate(sizes []string) error {
 			}
 		}
 		for _, k := range sortedKeys(s.Env) {
-			if slices.Contains(s.Secrets, k) {
+			if secretSets[sn][k] {
 				add("service %q: %s is listed in secrets and in env; secrets are set with `sheerglass secret set`, not in the file", sn, k)
 			}
 			for _, m := range refRe.FindAllStringSubmatch(s.Env[k], -1) {
@@ -163,7 +218,7 @@ func (a *App) Validate(sizes []string) error {
 						add("service %q: env %s: postgres resource %q has no field %q", sn, k, m[2], m[3])
 					}
 				case "secrets":
-					if !slices.Contains(s.Secrets, m[2]) {
+					if !secretSets[sn][m[2]] {
 						add("service %q: env %s references secret %q, which is not listed in secrets", sn, k, m[2])
 					}
 				case "expose":
@@ -194,7 +249,7 @@ func (a *App) Validate(sizes []string) error {
 	}
 
 	for _, jn := range sortedKeys(a.Jobs) {
-		a.validateJob(jn, a.Jobs[jn], add)
+		a.validateJob(jn, a.Jobs[jn], secretSets, add)
 	}
 
 	if c := a.dependencyCycle(); c != nil {
@@ -204,7 +259,28 @@ func (a *App) Validate(sizes []string) error {
 	if len(errs) == 0 {
 		return nil
 	}
+	if more > 0 {
+		errs = append(errs, fmt.Sprintf("and %d more", more))
+	}
 	return errors.New("spec: " + strings.Join(errs, "; "))
+}
+
+// maxProblems is how many problems Validate names, maxQuoted how much of a
+// name or value one quotes.
+const (
+	maxProblems = 25
+	maxQuoted   = 128
+)
+
+// cutText is s cut to at most n bytes on a rune boundary, "…" marking a cut.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 func sortedKeys[V any](m map[string]V) []string {

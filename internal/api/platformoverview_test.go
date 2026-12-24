@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -499,9 +500,10 @@ func TestPlatformOverviewOneNodeUnreadable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Encrypted (v0.20.0): a value that doesn't open.
+	damageCell(t, f, "node_reports", "body_enc", "node_id=?", "n-badreport")
+	damageCell(t, f, "assignments", "body_enc", "node_id=?", "n-badassignment")
 	for _, q := range []string{
-		`UPDATE node_reports SET body='canary-report' WHERE node_id='n-badreport'`,
-		`UPDATE assignments SET body='canary-assignment' WHERE node_id='n-badassignment'`,
 		`UPDATE node_reports SET at='canary-at' WHERE node_id='n-noreport'`,
 		`UPDATE assignments SET generation='canary-generation' WHERE node_id='n-noassignment'`,
 	} {
@@ -1007,7 +1009,7 @@ func TestPlatformOverviewNamesNoContent(t *testing.T) {
 	if _, err := store.Unscoped(f.st, "test: an older figure").ExecContext(ctx, `UPDATE volume_usage SET at=? WHERE name='canary-vol-2'`, at.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetSecret(ctx, OwnerActor(acme.ID, SourceCLI), "shop", "CANARY_SECRET", "canary-value"); err != nil {
+	if _, err := svc.SetSecret(ctx, OwnerActor(acme.ID, SourceCLI), "shop", "CANARY_SECRET", "canary-value"); err != nil {
 		t.Fatal(err)
 	}
 	o := overviewOf(t, f)
@@ -1117,6 +1119,7 @@ func TestPlatformOverviewAudited(t *testing.T) {
 	first := []string{"alice platform.overview " + platformOrg, "alice platform.node n-box1", "alice platform.node n-box2"}
 
 	// A read whose entry fails is refused, and leaves the next one due.
+	store.TriggersForTest(t, f.st) // the log turns triggers off otherwise
 	db := store.Unscoped(f.st, "test: break the audit log")
 	if _, err := db.ExecContext(ctx, `CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'broken'); END`); err != nil {
 		t.Fatal(err)
@@ -1317,5 +1320,80 @@ func TestPlatformNodesHasFigures(t *testing.T) {
 	}
 	if len(ns) != 2 || ns[0].Name != "a" || ns[0].Disks != nil || !ns[1].Online || len(ns[1].Disks) != 2 {
 		t.Errorf("nodes = %s", toJSON(t, ns))
+	}
+}
+
+// A node whose apply failed is named in the attention list: what it holds
+// back waits, and its deploys are not applied (A10). Its words name no
+// container, app or organisation.
+func TestPlatformBlockedNode(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	storeReport(t, f, overNode(t, f, "blocked", now), Report{Disks: disksAt(10, 10), Containers: []ContainerState{
+		{Name: "sg-abcdef-shop-web", State: StateRunning, Error: notAppliedYet + reasonOther},
+		{Name: "sg-zzzzzz-crm-db", State: StateRunning, Error: "The image is on this node, but this organisation's registry login gives no access to it."}}}, now)
+	storeReport(t, f, overNode(t, f, "fine", now), Report{Disks: disksAt(10, 10), Containers: []ContainerState{
+		{Name: "sg-abcdef-blog-site", State: StateRunning}}}, now)
+	o := overviewOf(t, f)
+	want := []string{"warning blocked: node blocked: its assignment is not all applied yet; the deploys to it say why"}
+	if got := itemsOf(o, AttentionNode); !slices.Equal(got, want) {
+		t.Errorf("node items =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A setting stored in a form a save now refuses (before v0.20.0, a key in
+// another case or given twice) is one item for operators, naming the
+// organisation and the setting, never the value; saved again, it is gone.
+func TestPlatformOverviewNamesLooseSettings(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	sc := allApps(f.st, org)
+	const loose = `{"small":{"CPUs":1,"memory_mb":512,"memory_mb":768}}`
+	row, err := store.RowKey("sizes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.Tx(ctx, func(in *store.Scoped) error {
+		sealed, err := in.Seal(ctx, "settings", "value_enc", row, []byte(loose))
+		if err != nil {
+			return err
+		}
+		if _, err := in.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=@sg_org AND key='sizes'`); err != nil {
+			return err
+		}
+		_, err = in.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value_enc, updated_at, updated_by)
+			VALUES(@sg_org, 'sizes', @v, 1, 'old')`, sql.Named("v", sealed))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := f.settings.Snapshot(ctx, sc)
+	if err != nil {
+		t.Fatalf("a loose setting can't be read: %v", err)
+	}
+	f.holder.Set(org, snap)
+	items := func() []PlatformAttention {
+		o, err := f.srv.Service().PlatformOverview(ctx, operatorOf(org))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []PlatformAttention
+		for _, a := range o.Attention {
+			if a.Kind == AttentionSettings {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	got := items()
+	if len(got) != 1 || !strings.Contains(got[0].Message, "setting sizes") || !strings.Contains(got[0].Message, "save it again") ||
+		strings.Contains(got[0].Message, "768") || got[0].Severity != "warning" {
+		t.Fatalf("items = %+v", got)
+	}
+	if _, err := f.srv.Service().SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"sizes": snap.Sizes}), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := items(); len(got) != 0 {
+		t.Errorf("after saving it again: %+v", got)
 	}
 }

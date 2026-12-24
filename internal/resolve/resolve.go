@@ -101,6 +101,13 @@ const (
 	LabelRunDeadline = "sheerglass.run.deadline"
 )
 
+// ContainerLabels are the sheerglass.* keys SheerGlass reads on a container
+// it made. The runtime creates every container with each of them, empty
+// where it has no value, so that a value an image carries never stands:
+// Docker merges an image's labels into its containers'.
+var ContainerLabels = []string{LabelManaged, LabelOrg, LabelApp, LabelService, LabelResource, LabelNetwork,
+	LabelDeployment, LabelConfigHash, LabelBuildVersion, LabelRun, LabelRunDeadline, LabelNextOf}
+
 // Env sources, lowest precedence first (resource and secret describe where a
 // value came from, not a precedence level).
 const (
@@ -303,8 +310,13 @@ func home(app *spec.App, nodes []store.Node, current []string) (store.Node, bool
 			continue
 		}
 		fits := true
+		// Whether it fits, held or not: an app on a node that awaits the
+		// organisation's approval stays there, and its deploy is refused
+		// with the hold (Place), never moved to another node.
+		free := n
+		free.KeyHold = ""
 		for _, s := range app.Services {
-			if _, err := Place(s.Placement, []store.Node{n}); err != nil {
+			if _, err := Place(s.Placement, []store.Node{free}); err != nil {
 				fits = false
 				break
 			}
@@ -443,6 +455,9 @@ func (r *resolver) parseOverrides() error {
 	r.ovr = map[string]map[string]string{}
 	r.domOvr = map[string]string{}
 	for _, o := range r.in.Overrides {
+		if o.Err != nil {
+			return fmt.Errorf("the stored override %q can't be read: set it again, or remove it with a reset", o.Path)
+		}
 		if sn, ok := strings.CutSuffix(o.Path, DomainOverrideSuffix); ok && sn != "" && !strings.Contains(sn, ".") {
 			if s, ok := r.in.App.Services[sn]; !ok || s.Expose == nil {
 				return fmt.Errorf("override %q: service %q has no expose in the spec", o.Path, sn)
@@ -939,8 +954,9 @@ func SetConfigHash(c *model.Container) error {
 	delete(h.Labels, LabelBuildVersion)
 	// The U1 fields describe how a container is replaced, not what runs.
 	h.Update, h.StopGrace, h.BuildVersion, h.PriorHash, h.IPv4Alt, h.Unaddressed = "", 0, 0, "", nil, false
-	// A pending rename changes no container.
-	h.PriorName = ""
+	// A pending rename changes no container, nor does the app's id the node
+	// is told.
+	h.PriorName, h.AppID = "", ""
 	h.Files = slices.Clone(c.Files)
 	for i := range h.Files {
 		if h.Files[i].Reload {

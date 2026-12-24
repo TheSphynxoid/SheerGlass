@@ -54,7 +54,7 @@ func sameFiles(t *testing.T, before, after map[string][]byte) {
 // is not in WAL mode (a restored snapshot).
 func newerDB(t *testing.T, stmts []string, f func(t *testing.T, dir, path string)) {
 	src := t.TempDir()
-	st, err := Open(filepath.Join(src, "state.db"))
+	st, err := Open(filepath.Join(src, "state.db"), testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,15 +90,12 @@ func insertMigration(version int, name string) string {
 }
 
 // A database that holds a migration this build does not know is refused by
-// both ways in, before anything is written.
+// both ways in, whatever the key, before any key is opened or anything is
+// written.
 func TestOpenRefusesANewerDatabase(t *testing.T) {
 	latest, err := LatestMigration()
 	if err != nil {
 		t.Fatal(err)
-	}
-	upgraded := func(to string, at int) string {
-		return fmt.Sprintf(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash)
-			VALUES('default',%d,'box','upgrade.completed','sheerglass','{"from":"v0.18.0","to":"%s"}',%d,'','')`, at, to, at)
 	}
 	next, after := fmt.Sprintf("%04d_next.sql", latest+1), fmt.Sprintf("%04d_after.sql", latest+2)
 	for _, c := range []struct {
@@ -111,21 +108,27 @@ func TestOpenRefusesANewerDatabase(t *testing.T) {
 			[]string{next, fmt.Sprintf("schema %d", latest+1), fmt.Sprintf("schema %d", latest)}, "SheerGlass v"},
 		{"newer by two", []string{insertMigration(latest+1, next), insertMigration(latest+2, after)},
 			[]string{after, fmt.Sprintf("schema %d", latest+2)}, next},
+		{"far newer", []string{insertMigration(9999, "9999_far.sql")}, []string{"9999_far.sql", "schema 9999"}, ""},
 		{"a gap", []string{insertMigration(latest+2, after)}, []string{after, fmt.Sprintf("schema %d", latest+2)}, ""},
 		{"an unknown name at a known number", []string{fmt.Sprintf(`UPDATE schema_migrations SET name='%04d_other.sql' WHERE version=%d`, latest, latest)},
 			[]string{fmt.Sprintf("%04d_other.sql", latest), fmt.Sprintf("schema %d", latest)}, ""},
 		{"an unknown name below the newest", []string{`UPDATE schema_migrations SET name='0003_other.sql' WHERE version=3`},
 			[]string{"0003_other.sql", "schema 3"}, ""},
-		{"its release recorded", []string{insertMigration(latest+1, next), upgraded("v0.18.4", 900), upgraded("v0.19.1", 1100)},
-			[]string{"v0.19.1"}, "v0.18.4"},
-		{"only an older release recorded", []string{insertMigration(latest+1, next), upgraded("v0.18.4", 900)}, []string{next}, "v0.18.4"},
-		{"a recorded release that is not a version", []string{insertMigration(latest+1, next), upgraded("<b>x", 1100)}, []string{next}, "<b>"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			newerDB(t, c.stmts, func(t *testing.T, dir, path string) {
 				before := dirBytes(t, dir)
-				for name, open := range map[string]func(string) (*Store, error){"Open": Open, "OpenCurrent": OpenCurrent} {
-					st, err := open(path)
+				for name, open := range map[string]func() (*Store, error){
+					"Open":                     func() (*Store, error) { return Open(path, testOptions) },
+					"OpenCurrent":              func() (*Store, error) { return OpenCurrent(context.Background(), path, testOptions) },
+					"Open, another key":        func() (*Store, error) { return Open(path, otherOptions) },
+					"OpenCurrent, another key": func() (*Store, error) { return OpenCurrent(context.Background(), path, otherOptions) },
+					"Open, an unusable key":    func() (*Store, error) { return Open(path, Options{Master: []byte("short")}) },
+					"OpenCurrent, unusable key": func() (*Store, error) {
+						return OpenCurrent(context.Background(), path, Options{Master: []byte("short")})
+					},
+				} {
+					st, err := open()
 					if err == nil {
 						st.Close()
 						t.Fatalf("%s opened it", name)
@@ -158,7 +161,7 @@ func TestOpenStillOpensEqualAndOlder(t *testing.T) {
 	}
 	opens := func(t *testing.T, path string) {
 		t.Helper()
-		st, err := Open(path)
+		st, err := Open(path, testOptions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +181,7 @@ func TestOpenStillOpensEqualAndOlder(t *testing.T) {
 	newerDB(t, nil, func(t *testing.T, _, path string) { opens(t, path) })
 	newerDB(t, []string{`DROP TABLE runs`, `DROP TABLE job_state`, `DELETE FROM schema_migrations WHERE version=15`},
 		func(t *testing.T, _, path string) { opens(t, path) })
-	if _, err := Open(t.TempDir()); err == nil {
+	if _, err := Open(t.TempDir(), testOptions); err == nil {
 		t.Error("a directory opened")
 	}
 }
@@ -189,7 +192,7 @@ func TestOlderReleaseOpensItsOwnSnapshot(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	path, snap := filepath.Join(dir, "state.db"), filepath.Join(dir, "snap.db")
-	st, err := Open(path)
+	st, err := Open(path, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +203,7 @@ func TestOlderReleaseOpensItsOwnSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	if _, err := Open(path); err == nil {
+	if _, err := Open(path, testOptions); err == nil {
 		t.Fatal("the newer database opened")
 	}
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
@@ -211,7 +214,7 @@ func TestOlderReleaseOpensItsOwnSnapshot(t *testing.T) {
 	if err := os.Rename(snap, path); err != nil {
 		t.Fatal(err)
 	}
-	if st, err = Open(path); err != nil {
+	if st, err = Open(path, testOptions); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()

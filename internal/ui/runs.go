@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -220,7 +221,16 @@ func (u *UI) runProps(r *http.Request, q *request, app, id string) (pages.AppPro
 	if err != nil {
 		return pages.AppProps{}, err
 	}
+	// Output the actor may not read (a database query's, or a run whose env
+	// held secrets, without secrets.read) leaves the record, said so.
+	hidden, proof := "", false
 	out, err := u.svc.RunOutput(r.Context(), u.actor(q), id, 0, 0)
+	if err != nil {
+		if code, msg := api.ErrorStatus(err); code == http.StatusForbidden {
+			proof = errors.Is(err, api.ErrProofNeeded)
+			out, err, hidden = api.RunOutput{Done: true}, nil, msg
+		}
+	}
 	if err != nil {
 		return pages.AppProps{}, err
 	}
@@ -233,7 +243,7 @@ func (u *UI) runProps(r *http.Request, q *request, app, id string) (pages.AppPro
 		data = data[:completeUTF8(data)]
 	}
 	v := &pages.RunView{RunRow: runRow(app, info), Command: strings.Join(info.Command, " "), Image: info.Image,
-		EnvNames: info.EnvNames, SecretNames: info.SecretNames,
+		EnvNames: info.EnvNames, SecretNames: info.SecretNames, Query: info.Query, QueryFingerprint: info.QueryFingerprint, Hidden: hidden, ProofNeeded: proof,
 		Output: strings.ToValidUTF8(string(data), "\uFFFD"), Offset: out.Start + int64(len(data)), Live: !out.Done}
 	if out.Start > 0 {
 		v.Output = "[earlier output was not kept]\n" + v.Output
@@ -295,8 +305,8 @@ func (u *UI) runOutput(w http.ResponseWriter, r *http.Request, q *request) {
 			}
 		}()
 	}
-	a := u.actor(q)
-	out, err := u.svc.RunOutput(ctx, a, id, from, 0)
+	// Read as the actor of now: stillAllowed below refreshes it.
+	out, err := u.svc.RunOutput(ctx, u.actor(q), id, from, 0)
 	if err != nil {
 		serviceRefusal(w, err)
 		return
@@ -331,10 +341,10 @@ func (u *UI) runOutput(w http.ResponseWriter, r *http.Request, q *request) {
 			return
 		}
 		for {
-			if _, err := u.sessions.Valid(ctx, q.cookie); err != nil {
+			if !u.stillAllowed(ctx, q) {
 				return
 			}
-			out, err = u.svc.RunOutput(ctx, a, id, from, wait)
+			out, err = u.svc.RunOutput(ctx, u.actor(q), id, from, wait)
 			if err != nil {
 				if ctx.Err() == nil {
 					log.Printf("sheerglassd: ui: run output of %s: %v", id, err)

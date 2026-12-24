@@ -76,7 +76,7 @@ func checkView(c *api.UpdateCheck, operator bool) pages.CheckView {
 
 // updateView is info as the page shows it.
 func updateView(info *api.UpdateInfo, owner bool) pages.UpdateView {
-	v := pages.UpdateView{Running: info.Running, AutoPatch: info.AutoPatch, AutoPaused: noBackticks(info.AutoPatchPaused), Owner: owner}
+	v := pages.UpdateView{Running: info.Running, AutoPatch: info.AutoPatch, AutoPaused: noBackticks(info.AutoPatchPaused), OldBackups: noBackticks(info.OldBackups), Owner: owner}
 	if info.Latest != "" {
 		v.Latest = info.Latest
 		v.Checked = when(info.CheckedAt)

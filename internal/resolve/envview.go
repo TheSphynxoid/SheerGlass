@@ -22,6 +22,9 @@ type EnvVar struct {
 	// as set (before any reference in it is expanded): what confirming it
 	// names, so that a value changed since is not confirmed unseen.
 	UnseenSHA256 string `json:"unseen_sha256,omitempty"`
+	// UnseenWhy, when set, is why an unseen variable counts as one although
+	// it may have been seen (an entry of the audit log can't be opened).
+	UnseenWhy string `json:"unseen_why,omitempty"`
 }
 
 func (e envEntry) view(name string) EnvVar {

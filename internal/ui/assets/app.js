@@ -447,6 +447,14 @@
     });
   });
 
+  // A secret's value shown on request leaves with the page: Back (the
+  // back-forward cache) and htmx's history find none.
+  function dropShown() {
+    document.querySelectorAll("[data-shown-secret]").forEach(function (el) { el.remove(); });
+  }
+  window.addEventListener("pagehide", dropShown);
+  document.addEventListener("htmx:beforeHistorySave", dropShown);
+
   // Live indicator: Live while the server answers, Offline (cross, filled
   // error colours) when the browser is offline or a request fails.
   function setLive(on) {

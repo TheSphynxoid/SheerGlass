@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // prefixOf is org's prefix.
@@ -291,7 +292,7 @@ func TestLegacyAppWithoutRecordsKeepsLegacyNames(t *testing.T) {
 			('default', 'id-d-shop', 'container', 'web', 'sg-shop-web', 'migration', 1),
 			('default', 'id-d-shop', 'network', 'default', 'sg-shop-default', 'migration', 1)`,
 	} {
-		if _, err := db.ExecContext(ctx, strings.ReplaceAll(q, "'acme'", "'"+ao.ID+"'")); err != nil {
+		if err := storetest.Exec(ctx, f.st, strings.ReplaceAll(q, "'acme'", "'"+ao.ID+"'")); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}

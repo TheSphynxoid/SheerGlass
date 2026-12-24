@@ -49,7 +49,8 @@ func TestPlatformOrgsAndAccounts(t *testing.T) {
 	if code := h.run("platform", "accounts"); code != 0 {
 		t.Fatalf("platform accounts: exit %d: %s", code, h.stderr)
 	}
-	if out := h.stdout.String(); !strings.Contains(out, "dana") || !strings.Contains(out, "olive") {
+	if out := h.stdout.String(); !strings.Contains(out, "dana") || !strings.Contains(out, "olive") ||
+		!strings.Contains(out, "WRONG CODES") || strings.Contains(out, "LOCKED") {
 		t.Errorf("platform accounts = %q", out)
 	}
 	h.stdout.Reset()
@@ -145,6 +146,11 @@ func TestPlatformNodesCommand(t *testing.T) {
 	}
 	if gs, _ := st.NodeGrants(ctx, "n-box"); !slices.Contains(gs, acme.ID) {
 		t.Errorf("box's grants after grant = %v", gs)
+	}
+	// box was registered by the default organisation: acme's grant waits
+	// for its approval, and the command says so.
+	if out := h.stdout.String(); strings.Contains(out, "may now place") || !strings.Contains(out, "sheerglass nodes approve-key box ") {
+		t.Errorf("platform nodes grant of a held node printed %q", out)
 	}
 	h.stdout.Reset()
 	if code := h.run("platform", "nodes", "--json"); code != 0 {
@@ -262,5 +268,35 @@ func TestPlatformHostsCommand(t *testing.T) {
 	}
 	if len(h.sent()) != n {
 		t.Errorf("a refused command sent %v", h.sent()[n:])
+	}
+}
+
+// platform encryption prints each fact of the view, with the command that
+// finishes it; --json is the view. Only an operator reads it.
+func TestPlatformEncryptionCommand(t *testing.T) {
+	h, st := operatorServer(t)
+	ctx := context.Background()
+	if _, err := store.Unscoped(st, "test").ExecContext(ctx, `UPDATE at_rest SET scrub='pending'`); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("platform", "encryption"); code != 0 {
+		t.Fatalf("platform encryption: exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	for _, want := range []string{api.FactDatabase, "sudo -u sheerglass sheerglassd scrub", api.FactMasterKey, api.FactDataKeys} {
+		if !strings.Contains(out, want) {
+			t.Errorf("platform encryption lacks %q:\n%s", want, out)
+		}
+	}
+	h.stdout.Reset()
+	if code := h.run("platform", "encryption", "--json"); code != 0 {
+		t.Fatalf("platform encryption --json: exit %d: %s", code, h.stderr)
+	}
+	var v api.EncryptionView
+	if err := json.Unmarshal(h.stdout.Bytes(), &v); err != nil || !v.ScrubPending || v.MasterKey != "file" {
+		t.Errorf("--json = %s (%v)", h.stdout, err)
+	}
+	if code := h.run("platform", "encryption", "extra"); code == 0 {
+		t.Error("an argument is accepted")
 	}
 }

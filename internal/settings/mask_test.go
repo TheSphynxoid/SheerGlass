@@ -96,3 +96,35 @@ func TestTargetsMaskedSaveKeepsPassword(t *testing.T) {
 		t.Errorf("stored repo = %q after the refusal", snap.Backup.Targets[0].Repo)
 	}
 }
+
+// A repo URL read leniently (keptIfStored) whose password holds a / as it is
+// shows it masked as any other's. A password of digits, then a / (u:2024/x),
+// reads as a port and a path would: the text can't tell them apart, so that
+// part is masked too, a port with it. A password with an @ before its /, ?
+// or # is masked whole, up to the last @ before the host.
+func TestLenientRepoPasswordMasked(t *testing.T) {
+	for in, want := range map[string]string{
+		"rest:https://u:pa/ss@host/r":                      "rest:https://u:" + RepoPasswordMask + "@host/r",
+		"rest:https://u:p?w#x@host:8000/r":                 "rest:https://u:" + RepoPasswordMask + "@host:8000/r",
+		"rest:https://u:2024/x@host/r":                     "rest:https://u:" + RepoPasswordMask + "@host/r",
+		"rest:https://u:2024/x/y@host:8000/r":              "rest:https://u:" + RepoPasswordMask + "@host:8000/r",
+		"rest:http://backup.lan:8000/alice@example.com/sg": "rest:http://backup.lan:" + RepoPasswordMask + "@example.com/sg",
+		"s3:http://minio.lan:9000/bucket/box@home":         "s3:http://minio.lan:" + RepoPasswordMask + "@home",
+		"rest:http://backup.lan:8000/sg":                   "rest:http://backup.lan:8000/sg",
+		"rest:https://u:p@ss/x@host/r":                     "rest:https://u:" + RepoPasswordMask + "@host/r",
+		"rest:https://u:p@s#s@host":                        "rest:https://u:" + RepoPasswordMask + "@host",
+		"rest:https://u:ab?c@d@host":                       "rest:https://u:" + RepoPasswordMask + "@host",
+		"rest:https://host/p:x@y":                          "rest:https://host/p:x@y",
+	} {
+		if got := MaskRepo(in); got != want {
+			t.Errorf("MaskRepo(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, repo := range []string{"rest:https://u:pa/ss@host/r", "rest:https://u:2024/x@host/r"} {
+		v := Mask("backup.targets", targetsJSON(repo, 0))
+		pw := repo[strings.Index(repo, "u:")+2 : strings.Index(repo, "@")]
+		if strings.Contains(string(v), pw) {
+			t.Errorf("the settings view shows the password %q: %s", pw, v)
+		}
+	}
+}

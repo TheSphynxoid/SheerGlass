@@ -24,7 +24,7 @@ const autoPatchKey = "updates.auto_patch"
 func storedAutoPatch(t *testing.T, st *store.Store) (row string, on bool) {
 	t.Helper()
 	log := audit.New(st)
-	snap, rows, err := settings.NewStore(secrets.New(log, make([]byte, secrets.KeySize)), log).Load(context.Background(), systemSettings(st, "default"))
+	snap, rows, err := settings.NewStore(secrets.New(log), log).Load(context.Background(), systemSettings(st, "default"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestRestoreNeverTurnsPatchesOn(t *testing.T) {
 				if value == "" {
 					v = json.RawMessage("null")
 				}
-				if _, _, err := settings.NewStore(secrets.New(log, make([]byte, secrets.KeySize)), log).Commit(context.Background(), "owner",
+				if _, _, err := settings.NewStore(secrets.New(log), log).Commit(context.Background(), "owner",
 					systemSettings(st, "default"), map[string]json.RawMessage{autoPatchKey: v}); err != nil {
 					t.Fatal(err)
 				}
@@ -168,8 +168,8 @@ func TestServerReadsTheRootChecksList(t *testing.T) {
 		t.Errorf("elsewhere: %+v", p)
 	}
 	b := newBox(t)
-	s, err := newServer(context.Background(), &config.Server{StateDir: "/var/lib/sheerglassd", OrgDefault: "default"}, b.st,
-		make([]byte, secrets.KeySize), nil, &bytes.Buffer{})
+	s, err := newServer(context.Background(), &config.Server{StateDir: "/var/lib/sheerglassd", OrgDefault: "default"}, b.st, audit.New(b.st),
+		make([]byte, secrets.KeySize), "file", nil, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,13 +189,13 @@ func TestInitAgainLeavesPatchesAlone(t *testing.T) {
 				v = json.RawMessage("null")
 			}
 			log := audit.New(b.st)
-			if _, _, err := settings.NewStore(secrets.New(log, make([]byte, secrets.KeySize)), log).Commit(context.Background(), "owner",
+			if _, _, err := settings.NewStore(secrets.New(log), log).Commit(context.Background(), "owner",
 				systemSettings(b.st, "default"), map[string]json.RawMessage{autoPatchKey: v}); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
 				err := run([]string{"init", "-config", b.cfg, "-invite-file", b.invite, "-box-token-file", b.boxToken}, &bytes.Buffer{})
-				if err == nil || !strings.Contains(err.Error(), "already initialised") {
+				if err == nil || !strings.Contains(err.Error(), "so this box is initialised") {
 					t.Errorf("init again: %v", err)
 				}
 				if row, on := storedAutoPatch(t, b.st); row != value || on != (value == "true") {

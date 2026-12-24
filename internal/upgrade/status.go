@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"io"
 	"os"
 	"time"
@@ -115,7 +116,7 @@ func ReadLatest(path string) (*Latest, error) {
 }
 
 func readJSON(path string, v any) error {
-	f, err := os.Open(path)
+	f, err := openNoFollow(path)
 	if err != nil {
 		return err
 	}
@@ -225,7 +226,7 @@ func TakeRequest(path string) (*Request, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+	if rmErr := safefile.Remove(path); rmErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRequestNotRemoved, rmErr)
 	}
 	return req, err

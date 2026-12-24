@@ -63,7 +63,10 @@ type UI struct {
 	// series fetches the Overview's sparkline series; nil is the
 	// service's MetricsSeries (a test records what is asked).
 	series seriesFunc
-	verify verifyCache
+	// afterOrgLeft runs (tests) once leaving or deleting an organisation
+	// succeeded, before the next organisation's session is made.
+	afterOrgLeft func()
+	verify       verifyCache
 	// zonesTimeout bounds the zone picker's Cloudflare calls.
 	zonesTimeout time.Duration
 	// actorOf is who a session acts as: its account, with its role's perms
@@ -234,6 +237,9 @@ var routes = []struct {
 	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needMember, (*UI).accountPage},
 	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needMember, (*UI).rotateTOTP},
 	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needMember, (*UI).confirmRotateTOTP},
+	// The account's own password: the service checks the current one and a
+	// code, as the API route's handler does.
+	{Route{http.MethodPost, "/account/password", api.ClassPublic}, action, needMember, (*UI).changePassword},
 	// The account's own email address (any session, an operator's of no
 	// organisation too): set and verified with the service's own checks;
 	// the link's page only shows a button that posts its token; the
@@ -247,6 +253,8 @@ var routes = []struct {
 	// on apps; one role, or the whole membership, is removed.
 	{Route{http.MethodGet, "/members", api.ClassPublic}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).membersPage},
 	{Route{http.MethodPost, "/members/invite", api.ClassPublic}, action, needsOrg(authz.MembersInvite, authz.OrgRead, authz.AppRead), (*UI).makeInvite},
+	{Route{http.MethodGet, "/members/invites", api.ClassPublic}, page, needsOrg(authz.MembersInvite, authz.OrgRead, authz.AppRead), (*UI).memberInvitesPage},
+	{Route{http.MethodPost, "/members/invites/{id}/revoke", api.ClassPublic}, action, needsOrg(authz.MembersInvite, authz.OrgRead, authz.AppRead), (*UI).revokeMemberInvite},
 	{Route{http.MethodPost, "/members/{account}/access", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).setMemberAccess},
 	{Route{http.MethodPost, "/members/{account}/access/remove", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).removeMemberAccess},
 	{Route{http.MethodPost, "/members/{account}/remove", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).removeMember},
@@ -287,6 +295,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/platform/orgs/{slug}", api.ClassPrivate}, platform, needPlatform, (*UI).platformOrgPage},
 	{Route{http.MethodGet, "/platform/accounts", api.ClassPrivate}, platform, needPlatform, (*UI).platformAccountsPage},
 	{Route{http.MethodGet, "/platform/audit", api.ClassPrivate}, platform, needPlatform, (*UI).platformAuditPage},
+	{Route{http.MethodPost, "/platform/audit/accept", api.ClassPrivate}, platform, needPlatform, (*UI).platformAcceptAudit},
 	{Route{http.MethodGet, "/platform/nodes", api.ClassPrivate}, platform, needPlatform, (*UI).platformNodesPage},
 	{Route{http.MethodGet, "/platform/nodes/{node}", api.ClassPrivate}, platform, needPlatform, (*UI).platformNodePage},
 	{Route{http.MethodPost, "/platform/nodes/{node}/grant", api.ClassPrivate}, platform, needPlatform, (*UI).platformGrantNode},
@@ -302,8 +311,10 @@ var routes = []struct {
 	{Route{http.MethodPost, "/platform/notify/channels/{name}/secret", api.ClassPrivate}, platform, needPlatform, (*UI).platformRotateWebhookSecret},
 	{Route{http.MethodGet, "/platform/cleanup", api.ClassPrivate}, platform, needPlatform, (*UI).platformCleanupPage},
 	{Route{http.MethodPost, "/platform/cleanup/{node}", api.ClassPrivate}, platform, needPlatform, (*UI).platformRequestCleanup},
+	{Route{http.MethodGet, "/platform/encryption", api.ClassPrivate}, platform, needPlatform, (*UI).platformEncryptionPage},
 	{Route{http.MethodPost, "/platform/secrets", api.ClassPrivate}, platform, needPlatform, (*UI).platformSetSecret},
 	{Route{http.MethodPost, "/platform/invites", api.ClassPrivate}, platform, needPlatform, (*UI).platformInvite},
+	{Route{http.MethodPost, "/platform/invites/{id}/revoke", api.ClassPrivate}, platform, needPlatform, (*UI).platformRevokeInvite},
 	{Route{http.MethodPost, "/platform/accounts/{account}/operator", api.ClassPrivate}, platform, needPlatform, (*UI).platformOperator},
 	{Route{http.MethodPost, "/platform/accounts/{account}/unlock", api.ClassPrivate}, platform, needPlatform, (*UI).platformUnlock},
 	{Route{http.MethodPost, "/platform/accounts/{account}/reset-totp", api.ClassPrivate}, platform, needPlatform, (*UI).platformResetTOTP},
@@ -326,6 +337,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/apps/{app}/logs/stream", api.ClassPublic}, stream, needsApp(authz.LogsRead, authz.AppRead), (*UI).logStream},
 	{Route{http.MethodGet, "/apps/{app}/metrics.json", api.ClassPublic}, page, needsApp(authz.AppRead), (*UI).appMetrics},
 	{Route{http.MethodGet, "/audit", api.ClassPublic}, page, needsAny(authz.AuditRead, authz.AppRead), (*UI).auditPage},
+	{Route{http.MethodGet, "/audit/head", api.ClassPublic}, page, needsMember(authz.AuditRead), (*UI).auditHead},
 	{Route{http.MethodGet, "/logs", api.ClassPublic}, page, needsAny(authz.LogsRead, authz.AppRead, authz.EnvRead), (*UI).logsPage},
 	{Route{http.MethodGet, "/logs/stream", api.ClassPublic}, stream, needsAny(authz.LogsRead, authz.AppRead), (*UI).logsStream},
 	{Route{http.MethodGet, "/logs/metrics.json", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).logsMetrics},
@@ -333,6 +345,11 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetEnv},
 	{Route{http.MethodPost, "/apps/{app}/env/confirm", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).confirmEnv},
 	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setSecret},
+	// A secret's value, all of them as a .env file, and the code that lets
+	// this session read them (secrets.read; the service wants a recent proof).
+	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/show", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).showSecret},
+	{Route{http.MethodPost, "/apps/{app}/secrets/export", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).exportSecrets},
+	{Route{http.MethodPost, "/apps/{app}/secrets/prove", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).proveSecrets},
 	{Route{http.MethodGet, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, page, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecretPage},
 	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecret},
 	{Route{http.MethodPost, "/apps/{app}/backups/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupRun},
@@ -347,6 +364,7 @@ var routes = []struct {
 	// A one-off command in a service; an import into a resource; files
 	// copied out of a volume (secrets.read: a volume may hold keys).
 	{Route{http.MethodPost, "/apps/{app}/runs", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).startRun},
+	{Route{http.MethodPost, "/apps/{app}/resources/{resource}/query", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).queryDatabase},
 	{Route{http.MethodPost, "/apps/{app}/resources/{resource}/import", api.ClassPublic}, action, needsApp(authz.DataImport, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).importResource},
 	{Route{http.MethodPost, "/apps/{app}/volumes/{volume}/copy", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).copyOut},
 	{Route{http.MethodPost, "/apps/{app}/domains/preview", api.ClassPublic}, action, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).domainPreview},
@@ -368,6 +386,8 @@ var routes = []struct {
 	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPrivate}, action, needsOrg(authz.OrgWrite, authz.AppRead, authz.OrgRead), (*UI).confirmRecoveryKey},
 	{Route{http.MethodGet, "/nodes", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).nodesPage},
 	{Route{http.MethodPost, "/nodes/join-token", api.ClassPrivate}, action, needsOperator(authz.AppRead, authz.OrgRead), (*UI).mintJoinToken},
+	// An owner's approval of the key a node re-registered with.
+	{Route{http.MethodPost, "/nodes/{node}/approve-key", api.ClassPrivate}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).approveNodeKey},
 	{Route{http.MethodGet, "/backups", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).backupsPage},
 	{Route{http.MethodPost, "/backups/run", api.ClassPublic}, action, needsAny(authz.Deploy, authz.AppRead), (*UI).backupsRun},
 	{Route{http.MethodPost, "/backups/check", api.ClassPublic}, action, needsAny(authz.Deploy, authz.AppRead), (*UI).backupsCheck},

@@ -11,7 +11,7 @@ func TestSchemaVersionAndSnapshot(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "state.db")
-	st, err := Open(db)
+	st, err := Open(db, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +56,11 @@ func TestSchemaVersionOfEmptyDatabase(t *testing.T) {
 func TestOpenCurrentRefusesAnotherSchema(t *testing.T) {
 	ctx := context.Background()
 	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
+	s, err := Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cur, err := OpenCurrent(p)
+	cur, err := OpenCurrent(context.Background(), p, testOptions)
 	if err != nil {
 		t.Fatalf("OpenCurrent at the latest schema: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestOpenCurrentRefusesAnotherSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	_, err = OpenCurrent(p)
+	_, err = OpenCurrent(context.Background(), p, testOptions)
 	var mm *SchemaMismatchError
 	if !errors.As(err, &mm) || mm.Have != latest-1 || mm.Want != latest {
 		t.Fatalf("OpenCurrent on an older schema: %v", err)
@@ -78,7 +78,7 @@ func TestOpenCurrentRefusesAnotherSchema(t *testing.T) {
 	if v, err := SchemaVersion(ctx, p); err != nil || v != latest-1 {
 		t.Errorf("schema after the refusal = %d, %v", v, err)
 	}
-	if _, err := OpenCurrent(filepath.Join(t.TempDir(), "missing.db")); err == nil {
+	if _, err := OpenCurrent(context.Background(), filepath.Join(t.TempDir(), "missing.db"), testOptions); err == nil {
 		t.Error("OpenCurrent made a missing database")
 	}
 }

@@ -11,7 +11,7 @@ import (
 // was says, line by line.
 func deployLines(t *testing.T, f *fixture, was, next string, images map[string]string) []string {
 	t.Helper()
-	if _, err := allApps(f.st, org).PutSpec(t.Context(), "shop", []byte(was), "x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(t.Context(), "shop", []byte(was)); err != nil {
 		t.Fatal(err)
 	}
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "shop"}, nil,

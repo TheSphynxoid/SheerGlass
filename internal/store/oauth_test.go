@@ -707,3 +707,54 @@ func TestDeleteExpiredGrantsAndAgentTokens(t *testing.T) {
 		t.Error("the live grant's refresh token was swept")
 	}
 }
+
+// Equal requests, and equal commands of two people or organisations, have
+// unlike hashes: someone who reads the database can't compare one with a guess
+// of their own. And a hash counts only at the place it was made for.
+func TestKeyedHashIsBoundToItsPlace(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	hash := func(table, column, where string) string {
+		t.Helper()
+		var h string
+		if err := s.db.QueryRow(`SELECT ` + column + ` FROM ` + table + ` WHERE ` + where).Scan(&h); err != nil {
+			t.Fatalf("%s: %v", where, err)
+		}
+		return h
+	}
+	for _, c := range [][2]string{{"o1", "a"}, {"o1", "b"}, {"o2", "a"}} {
+		if err := scopeAll(s, c[0]).RecordCommand(ctx, c[1], "app", "h"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	for _, id := range []string{"h1", "h2"} {
+		if err := putHold(s, ctx, ApprovalHold{ID: id, OrgID: "o1", GrantID: "g", AccountID: "a", Method: "M", RequestHash: "r", State: "approved",
+			CreatedAt: now, ExpiresAt: now.Add(time.Hour), TicketUntil: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine := hash("approved_commands", "argv_hash", "org_id='o1' AND account_id='a'")
+	for _, where := range []string{"org_id='o1' AND account_id='b'", "org_id='o2' AND account_id='a'"} {
+		if hash("approved_commands", "argv_hash", where) == mine {
+			t.Errorf("the same command has the same hash where %s", where)
+		}
+	}
+	if hash("approval_holds", "request_hash", "id='h1'") == hash("approval_holds", "request_hash", "id='h2'") {
+		t.Error("the same request has the same hash in two holds")
+	}
+	// Put elsewhere, by hand, a command is asked about again.
+	for _, c := range [][2]string{{"o3", "a"}, {"o1", "c"}} {
+		mustExec(t, s.db, `INSERT INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(?,?,'moved',?)`, c[0], c[1], mine)
+		if ok, err := scopeAll(s, c[0]).KnownCommand(ctx, c[1], "moved", "h"); err != nil || ok {
+			t.Errorf("a command put at %v is known: %v, %v", c, ok, err)
+		}
+	}
+	mustExec(t, s.db, `UPDATE approval_holds SET request_hash=(SELECT request_hash FROM approval_holds WHERE id='h1') WHERE id='h2'`)
+	if _, err := s.UseTicket(ctx, "h2", "r", now); !errors.Is(err, ErrTicketRefused) {
+		t.Errorf("another hold's hash was taken: %v", err)
+	}
+	if _, err := s.UseTicket(ctx, "h1", "r", now); err != nil {
+		t.Errorf("its own: %v", err)
+	}
+}

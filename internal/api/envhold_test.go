@@ -24,7 +24,7 @@ const envPlainSpec = "name: plain\nservices:\n  web:\n    image: nginx:1\n    en
 
 func putPlain(t *testing.T, f *fixture) {
 	t.Helper()
-	if _, err := allApps(f.st, org).PutSpec(context.Background(), "plain", []byte(envPlainSpec), "sha256:p"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "plain", []byte(envPlainSpec)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -153,7 +153,7 @@ func TestEnvSecretsTheRuleMustCount(t *testing.T) {
 	}
 	t.Run("postgres before its password", func(t *testing.T) {
 		f := newFixture(t, time.Second)
-		if _, err := allApps(f.st, org).PutSpec(ctx, "pg", []byte("name: pg\nresources:\n  db:\n    postgres: \"17\"\nservices:\n  web:\n    image: nginx:1\n    env:\n      DATABASE_URL: ${resources.db.url}\n"), "sha256:pg"); err != nil {
+		if _, err := allApps(f.st, org).PutSpec(ctx, "pg", []byte("name: pg\nresources:\n  db:\n    postgres: \"17\"\nservices:\n  web:\n    image: nginx:1\n    env:\n      DATABASE_URL: ${resources.db.url}\n")); err != nil {
 			t.Fatal(err)
 		}
 		if r := set(f, "pg", "x"); !r.Risky {

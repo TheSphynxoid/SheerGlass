@@ -29,7 +29,7 @@ import (
 // app's record at migration 0021, which is still what runs). noRecords
 // reports a legacy app with no record at all: its names keep the legacy
 // form (names.NewLegacyTable).
-func recordedNames(ctx context.Context, sc *store.Scoped, app string) (rec []names.Recorded, noRecords bool, err error) {
+func recordedNames(ctx context.Context, st *store.Store, sc *store.Scoped, app string) (rec []names.Recorded, noRecords bool, err error) {
 	objs, err := sc.Objects(ctx, app)
 	if err != nil {
 		return nil, false, err
@@ -50,7 +50,11 @@ func recordedNames(ctx context.Context, sc *store.Scoped, app string) (rec []nam
 	if mode != store.NamesLegacy {
 		return rec, false, nil
 	}
-	frags, err := appFragments(ctx, sc, app)
+	frags, err := appFragmentRows(ctx, sc, app)
+	if err == nil {
+		// A damaged one's names are those the node runs.
+		frags, err = undamaged(carryRows(ctx, st, sc, frags))
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -111,7 +115,7 @@ func (s *Service) appNames(ctx context.Context, sc *store.Scoped, app string) (*
 // (recordedNames), for a deploy to compare in its transaction
 // (sameRecorded).
 func (s *Service) appNamesRead(ctx context.Context, sc *store.Scoped, app string) (*names.Table, []names.Recorded, error) {
-	rec, noRecords, err := recordedNames(ctx, sc, app)
+	rec, noRecords, err := recordedNames(ctx, s.st, sc, app)
 	if err != nil {
 		return nil, nil, err
 	}

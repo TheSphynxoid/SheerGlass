@@ -2,6 +2,7 @@ package docker
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/moby/moby/client"
 
@@ -16,17 +17,26 @@ type imageFound struct {
 	ID      string
 	Digests []string
 	Pulled  bool
+	// Labelled: the image carries sheerglass.* labels (which its containers
+	// never take: withOwnLabels).
+	Labelled bool
 }
 
 // foundFrom is the image r describes; pulled says ensureImage pulled it.
 func foundFrom(r client.ImageInspectResult, pulled bool) imageFound {
-	return imageFound{ID: r.ID, Digests: slices.Clone(r.RepoDigests), Pulled: pulled}
+	f := imageFound{ID: r.ID, Digests: slices.Clone(r.RepoDigests), Pulled: pulled}
+	if r.Config != nil {
+		for k := range r.Config.Labels {
+			f.Labelled = f.Labelled || strings.HasPrefix(k, "sheerglass.")
+		}
+	}
+	return f
 }
 
 // imageOrg is one organisation's use of an image ref.
 type imageOrg struct{ ref, org string }
 
-// ensuredImages is what ensureImages had: each image by ref, and the
+// ensuredImages is what imagesFor had: each image by ref, and the
 // (ref, organisation) pairs that passed: pulled or found with that
 // organisation's access shown.
 type ensuredImages struct {
@@ -34,7 +44,7 @@ type ensuredImages struct {
 	ok    map[imageOrg]bool
 }
 
-// imageUses is the use of each container of cs whose image ensureImages
+// imageUses is the use of each container of cs whose image imagesFor
 // had for the container's own organisation, one entry per container, in
 // cs's order. A container whose organisation was refused the image, or
 // never checked (an earlier one failed), has none: one organisation's
@@ -46,7 +56,9 @@ func imageUses(cs []model.Container, images ensuredImages) []runtime.ImageUse {
 		if !ok || f.ID == "" || !images.ok[imageOrg{c.Image, c.Labels[resolve.LabelOrg]}] {
 			continue
 		}
-		out = append(out, imageUse(c.Image, f, c.Labels, serviceOf(c.Labels)))
+		u := imageUse(c.Image, f, c.Labels, serviceOf(c.Labels))
+		u.Container = c.Name
+		out = append(out, u)
 	}
 	return out
 }
@@ -57,7 +69,7 @@ func imageUse(ref string, f imageFound, l map[string]string, service string) run
 	return runtime.ImageUse{
 		Ref: ref, ID: f.ID, Digests: slices.Clone(f.Digests), Pulled: f.Pulled,
 		Org: l[resolve.LabelOrg], App: l[resolve.LabelApp], Service: service,
-		Deployment: l[resolve.LabelDeployment],
+		Deployment: l[resolve.LabelDeployment], Labelled: f.Labelled,
 	}
 }
 

@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +51,9 @@ type Account struct {
 	Email                string
 	EmailVerifiedAt      time.Time
 	EmailPromptDismissed bool
+	// SessionsEnded is accounts.sessions_ended: how many times every
+	// session of the account was ended at once.
+	SessionsEnded int64
 }
 
 // Member is an account's membership of an organisation. Its access is its
@@ -62,7 +67,10 @@ type Member struct {
 // "" for an operator (platform) invite.
 type Invite struct {
 	Hash, OrgID, Role, CreatedBy string
-	Operator                     bool
+	// Ref is how a listing names it (inviteRef of its hash): reads fill it
+	// in, and the hash never leaves the store.
+	Ref      string
+	Operator bool
 	// Apps limits the invite's role to these app ids; nil is every app.
 	Apps              []string
 	ExpiresAt, UsedAt time.Time
@@ -283,14 +291,14 @@ func (s *Store) CreateAccount(ctx context.Context, name, password string, operat
 }
 
 const accountCols = `id,name,password,totp,totp_last_step,operator,failures,locked_until,created_at,
-	email,email_verified_at,email_prompt_dismissed`
+	email,email_verified_at,email_prompt_dismissed,sessions_ended`
 
 func scanAccount(r rowScanner) (Account, error) {
 	var a Account
 	var op, dismissed int
 	var locked, at, verified int64
 	err := r.Scan(&a.ID, &a.Name, &a.Password, &a.TOTP, &a.TOTPLastStep, &op, &a.Failures, &locked, &at,
-		&a.Email, &verified, &dismissed)
+		&a.Email, &verified, &dismissed, &a.SessionsEnded)
 	a.Operator, a.EmailPromptDismissed = op != 0, dismissed != 0
 	a.LockedUntil, a.CreatedAt, a.EmailVerifiedAt = fromTS(locked), fromTS(at), fromTS(verified)
 	return a, err
@@ -401,6 +409,106 @@ func (sc *Scoped) PutInvite(ctx context.Context, inv Invite) error {
 	return err
 }
 
+// inviteCols are the columns scanInvites reads (apps qualified: a bare
+// apps names the apps table to the handle's check).
+const inviteCols = `hash,org_id,role,operator,created_by,expires_at,used_at,invites.apps`
+
+func scanInvites(rows *sql.Rows, err error) ([]Invite, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Invite
+	for rows.Next() {
+		var inv Invite
+		var op int
+		var exp, used int64
+		var apps string
+		if err := rows.Scan(&inv.Hash, &inv.OrgID, &inv.Role, &op, &inv.CreatedBy, &exp, &used, &apps); err != nil {
+			return nil, err
+		}
+		if inv.Apps, err = splitApps(apps); err != nil {
+			return nil, err
+		}
+		inv.Ref, inv.Operator, inv.ExpiresAt = inviteRef(inv.Hash), op != 0, fromTS(exp)
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+// Invites lists the handle's organisation's invites that are unused and
+// not expired at now, oldest first.
+func (sc *Scoped) Invites(ctx context.Context, now time.Time) ([]Invite, error) {
+	return scanInvites(sc.Q().QueryContext(ctx, `SELECT `+inviteCols+` FROM invites
+		WHERE org_id=@sg_org AND used_at=0 AND expires_at>@now ORDER BY expires_at, hash`, sql.Named("now", now.UnixNano())))
+}
+
+// DeleteInvites deletes the handle's organisation's unused invites whose
+// refs are listed, and returns how many it deleted.
+func (sc *Scoped) DeleteInvites(ctx context.Context, refs ...string) (int, error) {
+	n := 0
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		invs, err := scanInvites(tx.Q().QueryContext(ctx, `SELECT `+inviteCols+` FROM invites WHERE org_id=@sg_org AND used_at=0`))
+		if err != nil {
+			return err
+		}
+		for _, inv := range invs {
+			if !slices.Contains(refs, inv.Ref) {
+				continue
+			}
+			if _, err := tx.Q().ExecContext(ctx, `DELETE FROM invites WHERE org_id=@sg_org AND hash=@hash AND used_at=0`,
+				sql.Named("hash", inv.Hash)); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// PlatformInvites lists the operator invites of no organisation that are
+// unused and not expired at now, oldest first.
+func (s *Store) PlatformInvites(ctx context.Context, now time.Time) ([]Invite, error) {
+	return scanInvites(s.q.QueryContext(ctx, `SELECT `+inviteCols+` FROM invites
+		WHERE org_id='' AND operator<>0 AND used_at=0 AND expires_at>? ORDER BY expires_at, hash`, now.UnixNano()))
+}
+
+// DeletePlatformInvites deletes the unused operator invites of no
+// organisation whose refs are listed, and returns how many it deleted.
+func (s *Store) DeletePlatformInvites(ctx context.Context, refs ...string) (int, error) {
+	n := 0
+	err := s.Tx(ctx, func(tx *Store) error {
+		invs, err := scanInvites(tx.q.QueryContext(ctx, `SELECT `+inviteCols+` FROM invites WHERE org_id='' AND used_at=0`))
+		if err != nil {
+			return err
+		}
+		for _, inv := range invs {
+			if !slices.Contains(refs, inv.Ref) {
+				continue
+			}
+			if _, err := tx.q.ExecContext(ctx, `DELETE FROM invites WHERE org_id='' AND hash=? AND used_at=0`, inv.Hash); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// RevokeAccountInvites deletes every unused invite account made, in every
+// organisation and none (operator invites), and returns how many: the
+// recovery of an account (its authenticator reset or replaced, its password
+// changed, every session ended) ends what a thief who held it could have
+// handed out.
+func (s *Store) RevokeAccountInvites(ctx context.Context, account string) (int, error) {
+	if account == "" {
+		return 0, nil
+	}
+	return s.execCount(ctx, `DELETE FROM invites WHERE created_by=? AND used_at=0`, account)
+}
+
 // PutPlatformInvite stores an operator invite of no organisation (an empty
 // org_id), which makes an operator account; its OrgID must be "". It
 // belongs to no organisation's handle. An invite must expire.
@@ -453,6 +561,7 @@ func (s *Store) TakeInvite(ctx context.Context, hash string, now time.Time) (Inv
 			return ErrInviteUsed
 		}
 		inv.Operator, inv.ExpiresAt, inv.UsedAt = op != 0, fromTS(exp), now.UTC()
+		inv.Ref = inviteRef(inv.Hash)
 		return nil
 	})
 	if err != nil {
@@ -700,13 +809,13 @@ func (sc *Scoped) RevokeIntegrationTokens(ctx context.Context, createdBy string)
 }
 
 // DeleteOrg deletes an organisation with its settings, vault secrets and
-// data key, members, invites, API tokens, join tokens, UI sessions, agent
+// vault key, members, invites, API tokens, join tokens, UI sessions, agent
 // access records (grants, codes, refresh tokens, holds, known commands),
 // apps, custom roles with their permissions and role bindings, its node
 // grants, assigned hosts, recorded objects and its notifications (channels,
 // rules, events, inbox, deliveries, mutes, state), in one transaction;
-// ErrNotFound if there is none. Its audit log stays. The caller checks it
-// has no apps and no nodes.
+// ErrNotFound if there is none. Its audit log stays, and with it the
+// records key that opens it. The caller checks it has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 	return s.Tx(ctx, func(tx *Store) error {
 		res, err := tx.q.ExecContext(ctx, `DELETE FROM orgs WHERE id=?`, id)
@@ -725,7 +834,7 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		if _, err := tx.q.ExecContext(ctx, `DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE org_id=?)`, id); err != nil {
 			return err
 		}
-		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
+		for _, table := range []string{"settings", "secrets", "members", "invites", "api_tokens",
 			"sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
 			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects",
 			"notify_channels", "notify_rules", "notify_events", "notify_inbox", "notify_deliveries", "notify_mutes",
@@ -734,9 +843,32 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 				return err
 			}
 		}
-		_, err = tx.q.ExecContext(ctx, `DELETE FROM join_tokens WHERE grant_org=?`, id)
-		return err
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM join_tokens WHERE grant_org=?`, id); err != nil {
+			return err
+		}
+		return tx.deleteOrgKeys(ctx, id)
 	})
+}
+
+// deleteOrgKeys deletes the keys of a deleted organisation that no value
+// needs any more: its vault key, and its records key unless a row is left
+// (the audit log, or a deleted app's history).
+func (s *Store) deleteOrgKeys(ctx context.Context, org string) error {
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE org_id=? AND purpose=?`, org, purposeVault); err != nil {
+		return err
+	}
+	for _, c := range SealedColumns {
+		if c.Purpose != purposeRecords {
+			continue
+		}
+		var used bool
+		if err := s.q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+c.Table+` WHERE `+c.Org+`=? AND `+c.New+` IS NOT NULL)`,
+			org).Scan(&used); err != nil || used {
+			return err
+		}
+	}
+	_, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE org_id=? AND purpose=?`, org, purposeRecords)
+	return err
 }
 
 // RecordLoginFailure counts a failed sign-in under key and returns the
@@ -755,6 +887,27 @@ func (s *Store) RecordLoginFailure(ctx context.Context, key string, now time.Tim
 // ClearLoginFailures forgets the failures counted under key.
 func (s *Store) ClearLoginFailures(ctx context.Context, key string) error {
 	_, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE key=?`, key)
+	return err
+}
+
+// LoginFailures is how many attempts are counted under key in a window
+// that began less than window before now (0 when none is).
+func (s *Store) LoginFailures(ctx context.Context, key string, now time.Time, window time.Duration) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT failures FROM login_attempts WHERE key=? AND window_start + ? > ?`,
+		key, int64(window), now.UnixNano()).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// ClearLoginFailuresUnder forgets the failures counted under key and under
+// every key that begins with key and "|" (an account's pairs with an
+// address or a credential).
+func (s *Store) ClearLoginFailuresUnder(ctx context.Context, key string) error {
+	p := key + "|"
+	_, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE key=? OR substr(key,1,?)=?`, key, len(p), p)
 	return err
 }
 
@@ -839,6 +992,9 @@ func (s *Store) RevokePlatformTokens(ctx context.Context, account string) (int, 
 // RevokeAccountSessions deletes every UI session of an account, in every
 // organisation, and returns how many there were.
 func (s *Store) RevokeAccountSessions(ctx context.Context, account string) (int, error) {
+	if err := s.sessionsEnded(ctx, account); err != nil {
+		return 0, err
+	}
 	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>''`, account)
 }
 
@@ -896,6 +1052,17 @@ func (s *Store) ReserveLoginAttempt(ctx context.Context, key string, now time.Ti
 				ELSE login_attempts.window_start END
 		RETURNING failures`, key, t, w, t, w, t, limit).Scan(&n)
 	return n, err
+}
+
+// PruneLoginAttempts deletes the counts whose window began before before:
+// no window of a count is longer than a day, so one that began earlier
+// counts nothing any more.
+func (s *Store) PruneLoginAttempts(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE window_start < ?`, before.UnixNano())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ReleaseLoginAttempt takes back one attempt counted under key (a success
@@ -979,7 +1146,86 @@ func (s *Store) IntegrationTokensBy(ctx context.Context, account string) (int, e
 // the one whose id hash is keep ("" keeps none), and returns how many there
 // were.
 func (s *Store) RevokeAccountSessionsExcept(ctx context.Context, account, keep string) (int, error) {
+	if err := s.sessionsEnded(ctx, account); err != nil {
+		return 0, err
+	}
 	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>'' AND id_hash<>?`, account, keep)
+}
+
+// AccountTokens lists, in every organisation and of none, the tokens that
+// act as an account (its personal, linked legacy owner and agent tokens)
+// and the integration tokens it created.
+func (s *Store) AccountTokens(ctx context.Context, account string) ([]APIToken, error) {
+	if account == "" {
+		return nil, nil
+	}
+	rows, err := s.q.QueryContext(ctx, `SELECT hash,`+tokenListColsQ+`
+		FROM api_tokens WHERE account_id=? OR (kind='integration' AND created_by=?) ORDER BY created_at, id`, account, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []APIToken
+	for rows.Next() {
+		var hash string
+		t, err := scanTokenRow(hashThen{&hash, rows})
+		if err != nil {
+			return nil, err
+		}
+		t.Hash = hash
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// hashThen scans a token's hash, then the columns scanTokenRow reads.
+type hashThen struct {
+	hash *string
+	r    rowScanner
+}
+
+func (h hashThen) Scan(dest ...any) error { return h.r.Scan(append([]any{h.hash}, dest...)...) }
+
+// DeleteAccountTokens deletes the tokens of account (as AccountTokens
+// lists them) whose hashes are given, and returns how many there were.
+func (s *Store) DeleteAccountTokens(ctx context.Context, account string, hashes []string) (int, error) {
+	n := 0
+	for _, h := range hashes {
+		k, err := s.execCount(ctx, `DELETE FROM api_tokens WHERE hash=? AND (account_id=? AND account_id<>'' OR (kind='integration' AND created_by=? AND created_by<>''))`,
+			h, account, account)
+		if err != nil {
+			return n, err
+		}
+		n += k
+	}
+	return n, nil
+}
+
+// AccountGrants lists an account's agent grants in every organisation,
+// oldest first.
+func (s *Store) AccountGrants(ctx context.Context, account string) ([]AgentGrant, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT `+grantCols+` FROM agent_grants WHERE account_id=? AND account_id<>'' ORDER BY created_at, id`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentGrant
+	for rows.Next() {
+		g, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// SetAccountPassword replaces an account's password hash, if it is still
+// old (the hash that was checked). It reports whether it did: false when
+// the hash changed meanwhile or there is no such account.
+func (s *Store) SetAccountPassword(ctx context.Context, id, old, hash string) (bool, error) {
+	n, err := s.execCount(ctx, `UPDATE accounts SET password=? WHERE id=? AND password=?`, hash, id, old)
+	return n == 1, err
 }
 
 // RevokePersonalTokensExcept deletes every personal (sign-in) token of an
@@ -987,4 +1233,66 @@ func (s *Store) RevokeAccountSessionsExcept(ctx context.Context, account, keep s
 // there were. Its integration and other kinds of token stay.
 func (s *Store) RevokePersonalTokensExcept(ctx context.Context, account, keep string) (int, error) {
 	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>'' AND kind='personal' AND hash<>?`, account, keep)
+}
+
+// maxAccountPlaces is the most places an account keeps (NotePlace): the
+// ones used longest ago go first.
+const maxAccountPlaces = 32
+
+// placeTTL is how long a place an account no longer signs in from stays
+// known.
+const placeTTL = 180 * 24 * time.Hour
+
+// placeHash is the unkeyed hash of a place's text, which keyed binds to its
+// account.
+func placeHash(place string) string {
+	sum := sha256.Sum256([]byte(place))
+	return hex.EncodeToString(sum[:])
+}
+
+// NotePlace records that account signed in from place (a client's address
+// as the sign-in limits count it) at now: a keyed hash, bound to the
+// account. It keeps maxAccountPlaces of the account's places, the newest.
+func (s *Store) NotePlace(ctx context.Context, account, place string, now time.Time) error {
+	if account == "" || place == "" {
+		return nil
+	}
+	h, err := s.keyed(ctx, hashPlace, placeHash(place), account)
+	if err != nil {
+		return err
+	}
+	hs, err := s.keyedAll(ctx, hashPlace, placeHash(place), account)
+	if err != nil {
+		return err
+	}
+	return s.Tx(ctx, func(tx *Store) error {
+		// Under an older hash key too: one row per place.
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM account_places WHERE account_id=? AND place IN (SELECT value FROM json_each(?))`,
+			account, hs); err != nil {
+			return err
+		}
+		if _, err := tx.q.ExecContext(ctx, `INSERT INTO account_places(account_id, place, seen_at) VALUES(?,?,?)`,
+			account, h, now.UnixNano()); err != nil {
+			return err
+		}
+		_, err := tx.q.ExecContext(ctx, `DELETE FROM account_places WHERE account_id=? AND rowid NOT IN
+			(SELECT rowid FROM account_places WHERE account_id=? ORDER BY seen_at DESC LIMIT ?)`, account, account, maxAccountPlaces)
+		return err
+	})
+}
+
+// KnownPlace reports whether account signed in from place within placeTTL
+// before now (NotePlace).
+func (s *Store) KnownPlace(ctx context.Context, account, place string, now time.Time) (bool, error) {
+	if account == "" || place == "" {
+		return false, nil
+	}
+	hs, err := s.keyedAll(ctx, hashPlace, placeHash(place), account)
+	if err != nil {
+		return false, err
+	}
+	var n int
+	err = s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_places WHERE account_id=? AND seen_at>?
+		AND place IN (SELECT value FROM json_each(?))`, account, now.Add(-placeTTL).UnixNano(), hs).Scan(&n)
+	return n > 0, err
 }

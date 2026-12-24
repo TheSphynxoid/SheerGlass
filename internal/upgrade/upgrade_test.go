@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
@@ -62,7 +63,16 @@ type fakeCheck struct {
 	node    func(time.Time) error
 	nodes   []string
 	events  []Event
-	noAudit bool // the release predates upgrade records
+	late    []Event // those of events recorded late (RecordLate)
+	noAudit bool    // the release predates upgrade records
+}
+
+func (f *fakeCheck) RecordLate(ctx context.Context, ev Event) error {
+	if err := f.Record(ctx, ev); err != nil {
+		return err
+	}
+	f.late = append(f.late, ev)
+	return nil
 }
 
 func (f *fakeCheck) Record(_ context.Context, ev Event) error {
@@ -85,6 +95,10 @@ type box struct {
 	stage string
 	sd    *fakeSystemd
 	chk   *fakeCheck
+	// differ: the new release's audit tables differ (signingBox).
+	differ bool
+	// signs: the new release's start signs the log (serve).
+	signs bool
 }
 
 func newBox(t *testing.T) *box {
@@ -101,10 +115,10 @@ func newBox(t *testing.T) *box {
 	for _, d := range []string{b.paths.Bin, b.paths.UnitDir, filepath.Dir(b.paths.StateDB), b.stage} {
 		must(t, os.MkdirAll(d, 0o755))
 	}
-	st, err := store.Open(b.paths.StateDB)
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	must(t, st.Close())
-	write(t, b.paths.MasterKey, "key")
+	write(t, b.paths.MasterKey, string(storetest.Master))
 	write(t, filepath.Join(b.paths.Bin, ServerBin), string(oldServer))
 	write(t, filepath.Join(b.paths.Bin, AgentBin), string(oldAgent))
 	// The old release: a service that binds its address itself, no socket.
@@ -120,6 +134,7 @@ func newBox(t *testing.T) *box {
 func (b *box) upgrader(server, agent bool) *Upgrader {
 	return &Upgrader{
 		Paths: b.paths, Systemd: b.sd, Check: b.chk,
+		DBOptions: func(master []byte) store.Options { return store.Options{Master: master} },
 		Opts: Options{Stage: b.stage, Server: server, Agent: agent, Listen: listen, Node: "box1",
 			HealthTimeout: 60 * time.Millisecond, Settle: time.Millisecond, NodeTimeout: 60 * time.Millisecond, Poll: 5 * time.Millisecond},
 	}
@@ -136,6 +151,9 @@ func (b *box) backups() []string {
 	ents, _ := os.ReadDir(b.paths.Backups)
 	var out []string
 	for _, e := range ents {
+		if !e.IsDir() {
+			continue // recovery-key-checked
+		}
 		out = append(out, e.Name())
 	}
 	return out
@@ -182,7 +200,7 @@ func TestFirstUpgradeMovesServerOntoSocketThenAgent(t *testing.T) {
 		t.Fatalf("backups = %v", bk)
 	}
 	dir := filepath.Join(b.paths.Backups, bk[0])
-	for _, f := range []string{ServerBin, AgentBin, units.Server, units.Agent, "master.key", "state.db", "manifest.json", LogName} {
+	for _, f := range []string{ServerBin, AgentBin, units.Server, units.Agent, encryptedDB, manifestV2, LogName} {
 		if !fileExists(filepath.Join(dir, f)) {
 			t.Errorf("backup lacks %s", f)
 		}
@@ -217,7 +235,7 @@ func TestFailedHealthCheckRollsBackBinaryUnitsAndDatabase(t *testing.T) {
 		if !bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), newServer) {
 			return
 		}
-		st, err := store.Open(b.paths.StateDB)
+		st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 		must(t, err)
 		_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(500,'new',0)`)
 		must(t, err)
@@ -278,7 +296,7 @@ func TestServerThatDiesAfterAnsweringRollsBack(t *testing.T) {
 
 func TestRefusesADowngrade(t *testing.T) {
 	b := newBox(t)
-	st, err := store.Open(b.paths.StateDB)
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(9999,'future',0)`)
 	must(t, err)
@@ -630,7 +648,7 @@ func TestManualRollbackPutsThePreviousReleaseBack(t *testing.T) {
 	b := newBox(t)
 	b.sd.onStart = func() {
 		if bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), newServer) {
-			st, err := store.Open(b.paths.StateDB) // the new release migrates
+			st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master}) // the new release migrates
 			must(t, err)
 			_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS from_the_new_release (x)`)
 			must(t, err)
@@ -649,7 +667,7 @@ func TestManualRollbackPutsThePreviousReleaseBack(t *testing.T) {
 	if !bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), oldServer) || !bytes.Equal(b.read(filepath.Join(b.paths.Bin, AgentBin)), oldAgent) {
 		t.Fatal("binaries not rolled back")
 	}
-	st, err := store.Open(b.paths.StateDB)
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	defer st.Close()
 	var n int
@@ -775,7 +793,7 @@ func TestRollbackWithoutASnapshotLeavesTheDatabase(t *testing.T) {
 	must(t, err)
 	m.Server, m.DB = PartRollbackFailed, false
 	must(t, writeManifest(ds[0], m))
-	must(t, os.Remove(filepath.Join(ds[0], "state.db")))
+	must(t, os.Remove(filepath.Join(ds[0], encryptedDB)))
 	u := b.upgrader(true, false)
 	rp, err := u.PlanRollback("", false, false)
 	must(t, err)
@@ -824,6 +842,17 @@ func TestRollbackAfterADoubleFailure(t *testing.T) {
 			u.Opts.Version = "v0.3.1"
 			b.chk.version = "v0.3.1"
 			err := u.Run(context.Background())
+			if strings.HasPrefix(tc.name, "after") {
+				// Every file of v0.3.0 is back; only its start failed: a
+				// rollback, said as one, and nothing left to roll back.
+				if err == nil || strings.Contains(err.Error(), "the rollback failed too") || !strings.Contains(err.Error(), "hasn't started or answered its health check yet") {
+					t.Fatalf("err = %v", err)
+				}
+				if got := linkTarget(t, filepath.Join(b.paths.Bin, ServerBin)); got != filepath.Join(b.paths.Releases, "v0.3.0", ServerBin) {
+					t.Fatalf("sheerglassd -> %s", got)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), "the rollback failed too") {
 				t.Fatalf("err = %v", err)
 			}

@@ -24,6 +24,9 @@ type ConsentProps struct {
 	AppChoices                  []ConsentChoice
 	Orgs                        []ConsentChoice
 	Lifetimes                   []ConsentChoice
+	// Proved is set while the session's proof of its person lasts: access
+	// that reads secrets' values needs it (ProofField).
+	Proved bool
 }
 
 // DeviceProps is the device page: the code form, or, once a code is found,
@@ -103,6 +106,7 @@ templ consentFields(v *ConsentProps) {
 			}
 		</select>
 	</label>
+	@ProofField(v.Proved, false)
 	<button type="submit" name="decision" value="approve" class="btn btn-primary justify-center">Approve</button>
 	<button type="submit" name="decision" value="deny" class="btn justify-center">Deny</button>
 }

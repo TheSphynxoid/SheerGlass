@@ -38,7 +38,34 @@ var reasonSamples = map[string][]string{
 		`create: network sg-edge: address "10.0.0": ParseAddr("10.0.0"): IPv4 address too short`,
 		"start: Error response from daemon: invalid config for network sg-edge: invalid endpoint settings:\nuser specified IP address is supported only when connecting to networks with user configured subnets"},
 	"network settings refused": {`network sg-shop: subnet "x": netip.ParsePrefix("x"): no '/'`, `network sg-shop: range "10.0.0.0/24" must lie inside its pinned IPv4 subnet`},
-	"volume settings refused":  {`volume sg-v: path "/etc" is not inside /srv/sheerglass/volumes`, `volume sg-v: owner "www" is not numeric uid:gid`},
+	"pinned range used on the node": {`network sg-aa-shop-default: pinned range 192.168.77.0/30 overlaps what the node uses: 192.168.77.0/24 on eth1`,
+		`network sg-aa-shop-default: pinned range 10.44.0.0/24 overlaps what the node uses: the control plane's address 10.44.0.9`,
+		`network sg-aa-shop-default: pinned range 172.28.0.0/25 overlaps what the node uses: another network's range 172.28.0.0/24`,
+		`network sg-aa-shop-default: pinned range 10.0.9.0/29 overlaps what the node uses: the gateway 10.0.9.1 on eth0`,
+		`network sg-aa-shop-default: pinned range 10.99.0.0/28 overlaps what the node uses: the host of backup target offsite, 10.99.0.4`,
+		`network sg-aa-shop-default: pinned range 10.53.0.0/30 overlaps what the node uses: its DNS resolver, 10.53.0.2`,
+		`network sg-aa-shop-default: pinned range 172.30.5.0/24 overlaps what the node uses: the registry registry.example.net, 172.30.5.7`},
+	"node's ranges unread": {`network sg-aa-shop-default: pinned range 172.29.0.0/24: the node's addresses and routes can't be read: ip -4 route: exit status 1`,
+		`network sg-aa-shop-default: pinned range 172.29.0.0/24,fd00:1::/64: the control plane's address can't be found: lookup cp.example: no such host`,
+		`network sg-aa-shop-default: pinned range 172.29.0.0/24: the addresses the node reaches can't be told: the host of backup target offsite can't be resolved: lookup backup.lan: no such host`,
+		`network sg-aa-shop-default: pinned range 172.29.0.0/24: the addresses the node reaches can't be told: its DNS resolvers: systemd-resolved's servers: open /run/systemd/resolve/resolv.conf: no such file or directory`},
+	"pull given up": {"pull image registry.example.net/shop:2: the pull made no progress for 5m0s",
+		"pull image registry.example.net/shop:2: the pull took too long in 1h0m0s"},
+	"registry check given up": {"pull image registry.example.net/shop:2: the registry did not answer in 5m0s"},
+	"pull given up earlier": {"pull image registry.example.net/shop:2: the pull was given up earlier; it is tried again after 2026-12-23T10:15:00Z",
+		"pull image registry.example.net/shop:2: the pull was given up earlier; it is tried again after 2026-12-23T10:15:00Z, or at the app's next deploy"},
+	"pull not recognised":            {"pull image registry.example.net/shop:2: the pull failed for a reason that the node does not keep"},
+	"image being pulled":             {"the image registry.example.net/shop:2 is being pulled"},
+	"app waits for an image":         {"another container of its app waits for its image"},
+	"network kept for a waiting app": {"its network sg-erin-shop-default is kept as it is while an app on it waits for its image"},
+	"registry not reached": {"pull image registry.example.net/shop:2: the registry registry.example.net: nothing is sent there: its address 10.99.0.5 is in the range of a network on the node",
+		"image registry.example.net/shop:2: the registry registry.example.net: nothing is sent there: it can't be resolved, and a network on the node pins a range",
+		"pull image nginx:1: docker's registry mirrors: nothing is sent there: they can't be read"},
+	"network kept for a held app": {"not applied: its network sg-edge is kept as it is, as an app held back runs on it"},
+	"app held back":               {"not applied: another container of its app could not be applied, so the app is left as it was"},
+	"update not confirmed yet":    {"the new container of its update is not confirmed ready yet"},
+	"update undone":               {"the new container did not get ready after its update; the old container was started again"},
+	"volume settings refused":     {`volume sg-v: path "/etc" is not inside /srv/sheerglass/volumes`, `volume sg-v: owner "www" is not numeric uid:gid`},
 	"file settings refused": {`file "/etc/a" appears twice`, `files "/etc" and "/opt/b": all files must be in one directory`,
 		`data root "srv" is not an absolute path; set data_root in agent.yaml`},
 	"mount refused":                {`mount at "x": the container path must be absolute`, "mounts volume sg-v, which is not in the assignment"},
@@ -313,6 +340,14 @@ func TestWhoseErrorItIs(t *testing.T) {
 		"container sg-old: start: no space left on device":              "The node's disk is full.",
 		"container sg-b: start: no space left on device":                reasonOther,
 		"container sg-b: host port 80 is also wanted by container sg-a": reasonOther,
+		// A container that runs without its config, as the apply stopped
+		// elsewhere: not applied yet, and why, worded as for any other.
+		NotAppliedPrefix + "container sg-b: start: no space left on device": notAppliedYet + reasonOther,
+		NotAppliedPrefix + "list networks: context deadline exceeded":       notAppliedYet + assignmentFailed + "Docker did not finish in time.",
+		// The agent's words for an assignment it can't open (agent.go's
+		// unopenedAssignment).
+		"cannot open the sealed values of the assignment":                    assignmentFailed + "the node cannot open the secret values in it, which are sealed to another key.",
+		NotAppliedPrefix + "cannot open the sealed values of the assignment": notAppliedYet + assignmentFailed + "the node cannot open the secret values in it, which are sealed to another key.",
 	} {
 		if got := takeContainerError(fromOutside(text), s, []string{"sg-a", "sg-b", "sg-n", "sg-v"}); got != want {
 			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
@@ -327,6 +362,66 @@ func TestWhoseErrorItIs(t *testing.T) {
 		text := strings.ToLower(r.whole(subject{}))
 		if i := slices.IndexFunc([]string{"organisation", "another", "other app", "someone"}, func(w string) bool { return strings.Contains(text, w) }); i >= 0 && r.name != "sealed values" {
 			t.Errorf("%s: %q tells of others on the node", r.name, text)
+		}
+	}
+}
+
+// The words that let findReason pass over a reason never change which one is
+// found.
+func TestReasonWordsChangeNothing(t *testing.T) {
+	slow := func(plain string) (dockerReason, bool) {
+		var best dockerReason
+		one := false
+		for _, r := range dockerReasons {
+			if r.strength < best.strength || !r.match.MatchString(plain) || r.not != nil && r.not.MatchString(plain) {
+				continue
+			}
+			one = r.strength > best.strength
+			best = r
+		}
+		return best, one
+	}
+	var texts []string
+	for _, r := range dockerReasons {
+		if len(reasonWords(r.match)) == 0 {
+			t.Errorf("%s: no word that a message must have: it is tried on every text", r.name)
+		}
+		for _, s := range reasonSamples[r.name] {
+			texts = append(texts, s, strings.ToUpper(s), strings.ReplaceAll(strings.ReplaceAll(s, "s", "\u017f"), "k", "\u212a"), s[len(s)/2:], s[:len(s)/2])
+		}
+	}
+	for i, n := 0, len(texts); i < n; i++ {
+		texts = append(texts, texts[i]+"; "+texts[(i*7+3)%n])
+	}
+	for _, text := range texts {
+		for _, plain := range []string{text, plainText(text, nil)} {
+			got, ok := findReason(plain)
+			want, wok := slow(plain)
+			if got.name != want.name || ok != wok {
+				t.Errorf("%.200q: %q %v, want %q %v", plain, got.name, ok, want.name, wok)
+			}
+			// Each reason by itself: a stronger one may hide it above.
+			words := foldWords(plain)
+			for _, r := range dockerReasons {
+				if !hasWord(words, reasonWords(r.match)) && r.match.MatchString(plain) {
+					t.Errorf("%.200q: %s is passed over, and fits", plain, r.name)
+				}
+			}
+		}
+	}
+}
+
+func TestReasonWords(t *testing.T) {
+	for expr, want := range map[string][]string{
+		`\bno space left\b`:         {"no space left"},
+		`a+ (foo|bars) x?`:          {"foo", "bars"},
+		`(foo|b?)`:                  nil,
+		`x*[0-9]`:                   nil,
+		`ab(longer word){2,}`:       {"longer word"},
+		`short .* (much longer|xy)`: {"short "},
+	} {
+		if got := reasonWords(re(expr)); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", expr, got, want)
 		}
 	}
 }

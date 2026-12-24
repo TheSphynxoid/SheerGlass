@@ -104,11 +104,12 @@ func (c *CLI) deployName(ctx context.Context, cl *api.Client, path string, raw [
 		return raw, app, nil
 	case ae.RenamedTo == "" || !stdinIsTerminal(c.Stdin):
 		refused := *ae
+		advice := ""
 		if ae.RenamedTo != "" {
-			refused.Message += fmt.Sprintf(".\nTo deploy to it, change the name in %s to %q (name: %s; ask first if the project isn't yours), then deploy again", path, ae.RenamedTo, ae.RenamedTo)
+			advice += fmt.Sprintf(".\nTo deploy to it, change the name in %s to %q (name: %s; ask first if the project isn't yours), then deploy again", path, ae.RenamedTo, ae.RenamedTo)
 		}
-		refused.Message += fmt.Sprintf(".\nOnly if a second, empty app called %q is wanted: the same command with --new-app", app.Name)
-		return nil, nil, &refused
+		advice += fmt.Sprintf(".\nOnly if a second, empty app called %q is wanted: the same command with --new-app", app.Name)
+		return nil, nil, &adviceErr{err: &refused, advice: advice}
 	}
 	fmt.Fprintln(c.Stdout, ae.Message)
 	if err := c.confirm(c.Stdout, fmt.Sprintf("The app was renamed on %s, in one organisation only: if the project is also deployed elsewhere as %s, leave it. Change the name in %s to %s, and deploy to %s?",
@@ -259,3 +260,13 @@ func (c *CLI) specFollows(out io.Writer, server, old, now string, update, ask bo
 		fmt.Fprintln(out, err)
 	}
 }
+
+// adviceErr is the server's refusal with the CLI's own advice after it, on
+// lines of its own: only the server's words are kept to one line when shown.
+type adviceErr struct {
+	err    *api.Error
+	advice string
+}
+
+func (e *adviceErr) Error() string { return e.err.Error() + e.advice }
+func (e *adviceErr) Unwrap() error { return e.err }

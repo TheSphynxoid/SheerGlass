@@ -33,6 +33,9 @@ import (
 type nodeInputs struct {
 	box  *platform
 	orgs map[string]orgInputs
+	// repair: the node's stored assignment can't be opened, and is being made
+	// again (repairAssignment).
+	repair bool
 }
 
 // orgInputs is one organisation's part of nodeInputs: its prefix and its
@@ -41,8 +44,12 @@ type nodeInputs struct {
 type orgInputs struct {
 	prefix  string
 	targets map[string]model.BackupTarget
+	// damaged is the targets whose password can't be opened, under the
+	// names targets would have them: each one's own name.
+	damaged map[string]string
 	// snap is the settings targets were read under: a deploy checks, in
-	// its transaction, that the backup settings are still these.
+	// its transaction, that the backup settings are still these. nil: they
+	// can't be read, and the backup jobs are the stored assignment's.
 	snap *settings.Snapshot
 }
 
@@ -56,6 +63,11 @@ var errGrantsMoved = errors.New("the organisations a node is granted to changed 
 // organisation's containers from the node. A revoke is refused while the
 // organisation has fragments there (RevokeNodeGrant), so this is a store
 // out of step; the refusal names no organisation.
+// errHeldFragments is compose's refusal of a node holding fragments of an
+// organisation whose grant awaits its approval of the node's key: nothing of
+// that organisation's is sealed or sent to the node.
+var errHeldFragments = errors.New("the node holds apps of an organisation that has not approved its key; it is not composed until an owner of that organisation approves it")
+
 var errUngrantedFragments = errors.New("the node holds apps of an organisation it is not granted to; it is not composed until an operator grants it again")
 
 // errDuplicateName is compose's refusal of a node whose apps' fragments
@@ -142,7 +154,11 @@ func (u nameUses) add(org, app string, f *model.Assignment) {
 // identical unpinned specs share) is composed as before: refusing it would
 // freeze the node, its platform containers included. It is logged here,
 // and Status warns the organisation of it (sharedNameWarnings).
-func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameUses) error {
+//
+// With repair the stored assignment can't be read. The fragments of an
+// organisation were composed as they are once, so a duplicate of one
+// organisation's is taken for one the node already had.
+func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameUses, repair bool) error {
 	var dups []*nameUse
 	for _, u := range uses {
 		if u.n > 1 {
@@ -164,6 +180,10 @@ func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameU
 	body, _, err := node.Assignment(ctx)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+	case unreadable(err) && repair:
+		for _, d := range dups {
+			stored[d.kind+"/"+d.name] = d.n
+		}
 	case err != nil:
 		return err
 	default:
@@ -239,7 +259,18 @@ func sharedNameWarnings(rows []fragmentRow, nodeName func(string) string) []Warn
 // under its settings. override replaces an organisation's current settings
 // (a deploy's snapshot, a dry run's). A recompose never makes a password: a target without one is left
 // out (backupTargets).
+//
+// Every compose reads its inputs first, so this is also where a stored
+// assignment that can't be opened is made again (repairAssignment).
 func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map[string]*settings.Snapshot) (*nodeInputs, error) {
+	for _, id := range nodeIDs {
+		s.repairAssignment(ctx, id)
+	}
+	return s.readNodeInputs(ctx, nodeIDs, override)
+}
+
+// readNodeInputs is nodeInputs without the repair.
+func (s *Service) readNodeInputs(ctx context.Context, nodeIDs []string, override map[string]*settings.Snapshot) (*nodeInputs, error) {
 	def := s.settings.DefaultOrg()
 	orgs := append([]string{def}, slices.Collect(maps.Keys(override))...)
 	for _, id := range nodeIDs {
@@ -268,14 +299,19 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 	in := &nodeInputs{orgs: map[string]orgInputs{}}
 	for _, org := range orgs {
 		snap, err := snapOf(org)
+		if unreadable(err) && org != def {
+			s.logDamagedSettings(org, err)
+			in.orgs[org] = orgInputs{prefix: prefix[org]}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		targets, err := s.backupTargets(ctx, org, snap, false)
+		targets, damaged, err := s.readTargets(ctx, s.systemScope(org), snap, false)
 		if err != nil {
 			return nil, err
 		}
-		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets, snap: snap}
+		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets, damaged: damaged, snap: snap}
 	}
 	snap, err := snapOf(def)
 	if err != nil {
@@ -311,8 +347,13 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	if err != nil {
 		return nil, err
 	}
+	box := map[string]bool{}
+	for _, n := range nodes {
+		box[n.ID] = true
+	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
-		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}, nil
+		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct,
+		box: box, reaches: s.selfReaches(snap)}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones
@@ -321,7 +362,17 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 // whatever its name, so the tunnel token and the log collector never reach
 // it.
 func (s *Service) boxNodes(ctx context.Context) ([]store.Node, error) {
-	return s.st.Nodes(ctx, s.settings.DefaultOrg())
+	nodes, err := s.st.Nodes(ctx, s.settings.DefaultOrg())
+	return platformGranted(nodes), err
+}
+
+// platformGranted is those of nodes (the default organisation's) whose grant
+// does not await the default organisation's approval of their key
+// (grantHold): the box's platform, and the tunnel token with it, goes only
+// there. A hold of a re-registration keeps the node where it is: nothing is
+// sealed to it at all until it is approved.
+func platformGranted(nodes []store.Node) []store.Node {
+	return slices.DeleteFunc(nodes, func(n store.Node) bool { return n.GrantHeld })
 }
 
 // platformNodes is those of nodes that are granted to the default
@@ -333,6 +384,7 @@ func (s *Service) platformNodes(ctx context.Context, st *store.Store, nodes []st
 	if err != nil {
 		return nil, err
 	}
+	def = platformGranted(def)
 	return slices.DeleteFunc(slices.Clone(nodes), func(n store.Node) bool {
 		return !slices.ContainsFunc(def, func(d store.Node) bool { return d.ID == n.ID })
 	}), nil
@@ -351,12 +403,12 @@ func (s *Service) replaceFragments(ctx context.Context, own *store.Scoped, tx *s
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
 		node := tx.ForNode(nodeID)
-		a, err := s.compose(ctx, tx, nodeID, in)
+		a, kept, err := s.compose(ctx, tx, nodeID, in)
 		if err != nil {
 			return nil, err
 		}
 		// Config hashes are set (of plaintext) by now; seal for the node's key.
-		if _, err := sealAssignment(ctx, node, a); err != nil {
+		if _, err := sealAssignment(ctx, tx, node, a, kept); err != nil {
 			return nil, err
 		}
 		b, err := json.Marshal(a)
@@ -385,13 +437,10 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 	if err := sc.CheckApp(app); err != nil {
 		return nil, fmt.Errorf("fragments of %s: %w", app, err)
 	}
-	held, err := appFragments(ctx, sc, app)
+	// Only their nodes: a fragment that can't be opened is replaced too.
+	affected, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
-	}
-	var affected []string
-	for _, f := range held {
-		affected = append(affected, f.node)
 	}
 	if _, err := sc.Q().ExecContext(ctx, `DELETE FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app`,
@@ -403,9 +452,13 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 		if err != nil {
 			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
 		}
-		if _, err := sc.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		sealed, err := sealFragment(ctx, sc, app, nodeID, b)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := sc.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment_enc, deployment, generation, settled)
 			VALUES(@sg_org, @app, @node, @fragment, @deployment, 0, 0)`,
-			sql.Named("app", app), sql.Named("node", nodeID), sql.Named("fragment", string(b)),
+			sql.Named("app", app), sql.Named("node", nodeID), sql.Named("fragment", sealed),
 			sql.Named("deployment", deployment)); err != nil {
 			return nil, err
 		}
@@ -443,33 +496,43 @@ func nodeOrgs(def string, granted []string) []string {
 // that cannot rename, the U1 fields stamped for a rolling node, stripped
 // for any other. An organisation with fragments on the node and no inputs
 // in in (granted since they were read) is errGrantsMoved.
-func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, in *nodeInputs) (*model.Assignment, error) {
+//
+// What can't be read of an app is carried over from the node's stored
+// assignment (damaged.go); kept says what was, for sealAssignment.
+func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, in *nodeInputs) (out *model.Assignment, kept *carried, err error) {
 	node := tx.ForNode(nodeID)
 	granted, err := node.Orgs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Fail closed on fragments of an organisation the node is not granted
 	// to, rather than composing without them (which would remove that
 	// organisation's containers).
 	held, err := tx.FragmentOrgs(ctx, nodeID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, o := range held {
 		if !slices.Contains(granted, o) {
-			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errUngrantedFragments)
+			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errUngrantedFragments)
 		}
+	}
+	// Nor is anything composed of an organisation whose grant awaits its
+	// approval of the node's key (grantHold): it never gets there.
+	grantHeld, err := tx.NodeGrantHolds(ctx, nodeID)
+	if err != nil {
+		return nil, nil, err
 	}
 	rolling, err := node.Rolling(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	renames, err := node.Renames(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := &model.Assignment{NodeID: nodeID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
+	kept = &carried{}
+	out = &model.Assignment{NodeID: nodeID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
 	type orgPart struct {
 		all   *store.Scoped
 		apps  []string
@@ -479,15 +542,42 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	uses := nameUses{}
 	for _, org := range nodeOrgs(s.settings.DefaultOrg(), granted) {
 		all := s.systemScope(org).In(tx)
-		rows, err := nodeFragments(ctx, all, nodeID)
+		rows, err := carriedNodeFragments(ctx, tx, all, nodeID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		p := orgPart{all: all, frags: map[string]*model.Assignment{}}
+		ids := map[string]string{}
+		if len(rows) > 0 {
+			apps, err := all.Apps(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, a := range apps {
+				ids[a.Name] = a.ID
+			}
+		}
 		for _, r := range rows {
+			if r.damaged != nil {
+				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, r.damaged)
+			}
 			var f model.Assignment
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
-				return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+			}
+			if r.carried {
+				s.logDamaged(org, r)
+				for i := range f.Containers {
+					if err := fit(&f.Containers[i], rolling, renames); err != nil {
+						return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+					}
+					kept.keepContainer(len(out.Containers) + i)
+				}
+			}
+			for i := range f.Containers {
+				// The node knows the app by its id, which a rename or a
+				// move keeps.
+				f.Containers[i].AppID = ids[r.app]
 			}
 			out.Containers = append(out.Containers, f.Containers...)
 			out.Networks = append(out.Networks, f.Networks...)
@@ -498,40 +588,53 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		if len(p.apps) == 0 {
 			continue
 		}
+		if _, ok := grantHeld[org]; ok {
+			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errHeldFragments)
+		}
 		if _, ok := in.orgs[org]; !ok {
-			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)
+			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)
 		}
 		parts = append(parts, p)
 	}
 	// Fail closed on a name two of the apps' objects share where that is
 	// new or crosses organisations: the agent would give one the other's
 	// container, data or network.
-	if err := checkDuplicateNames(ctx, node, uses); err != nil {
-		return nil, err
+	if err := checkDuplicateNames(ctx, node, uses, in.repair); err != nil {
+		return nil, nil, err
 	}
 	for _, p := range parts {
-		targets := in.orgs[p.all.Org()].targets
+		from := jobInputs{st: tx, nodeID: nodeID, targets: in.orgs[p.all.Org()].targets, damaged: in.orgs[p.all.Org()].damaged,
+			unread: in.orgs[p.all.Org()].snap == nil, kept: kept}
 		for _, app := range p.apps {
-			jobs, err := backupJobs(ctx, p.all, app, p.frags[app], targets)
+			jobs, err := backupJobs(ctx, p.all, app, p.frags[app], from)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			out.Backups = append(out.Backups, jobs...)
 		}
+		for _, app := range kept.specs {
+			s.logDamagedSpec(p.all.Org(), app)
+		}
+		kept.specs = nil
 	}
 	plat := in.box
+	if plat != nil && plat.box[nodeID] {
+		// The control plane may share its machine: no pin there takes what
+		// it reaches.
+		out.Reaches = plat.reaches
+	}
 	if plat != nil && plat.nodeID == nodeID {
 		// An organisation with no fragment on the node has no route there.
 		var hosted []hostedRoute
 		for _, p := range parts {
-			hs, err := nodeRoutesAs(ctx, p.all, nodeID, "", renames)
+			hs, err := nodeRoutesAs(ctx, tx, p.all, nodeID, "", renames)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			hosted = append(hosted, hs...)
 		}
 		if err := plat.add(hosted, rolling, out); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if plat != nil && plat.telemetry != nil && plat.telemetry.nodeID == nodeID {
@@ -542,7 +645,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			for _, app := range p.apps {
 				d, err := p.all.AppData(ctx, app)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return nil, err
+					return nil, nil, err
 				}
 				for _, n := range p.frags[app].Networks {
 					if d.Org != "" && d.Name != "" {
@@ -551,19 +654,29 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 				}
 			}
 		}
-		if err := plat.telemetry.add(plat.org, plat.deployment, out, idents); err != nil {
-			return nil, err
+		// An agent that measures the containers itself (stats=1) gets the
+		// metrics store's port, and sg-otel no Docker socket.
+		stats, err := tx.NodeStats(ctx, nodeID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, nil, err
+		}
+		if err := kept.without(out, func() error { return plat.telemetry.add(plat.org, plat.deployment, out, idents, stats) }); err != nil {
+			return nil, nil, err
 		}
 	}
-	if err := finishAssignment(ctx, node, rolling, renames, out); err != nil {
-		return nil, err
+	hashes, err := readNodeHashes(ctx, tx, nodeID, in.repair)
+	if err != nil {
+		return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, err)
+	}
+	if err := kept.without(out, func() error { return finishAssignment(hashes, rolling, renames, out) }); err != nil {
+		return nil, nil, err
 	}
 	if plat != nil && plat.keepDeployment {
 		if err := keepPlatformDeployments(ctx, node, out); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, kept, nil
 }
 
 // keepPlatformDeployments gives each of a's platform containers and

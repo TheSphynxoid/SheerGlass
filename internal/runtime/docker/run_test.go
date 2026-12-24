@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/versions"
@@ -34,7 +36,7 @@ func TestStaleSkipsRunContainers(t *testing.T) {
 		summary("sg-shop-web", managedLabels, container.StateRunning),
 		summary("sg-shop-old", managedLabels, container.StateExited),
 		summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
-		summary("sg-shop_run_0a1c", runLabels, container.StateExited),
+		summary("sg-shop_run_0a1c", map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-0a1c", resolve.LabelApp: "shop"}, container.StateExited),
 	}
 	got := stale(cs, []model.Container{{Name: "sg-shop-web"}}, nil, nil)
 	if len(got) != 1 || containerName(got[0]) != "sg-shop-old" {
@@ -42,7 +44,7 @@ func TestStaleSkipsRunContainers(t *testing.T) {
 	}
 	// An assignment with no containers at all still leaves runs alone.
 	for _, s := range stale(cs, nil, nil, nil) {
-		if isRun(s.Labels) {
+		if isRunContainer(s) {
 			t.Fatalf("stale lists run container %s", containerName(s))
 		}
 	}
@@ -57,12 +59,11 @@ func TestNameConflictsIgnoresRunContainers(t *testing.T) {
 	if err := nameConflicts(a, cs, nil, nil); err != nil {
 		t.Fatalf("a run container beside the service is not a conflict: %v", err)
 	}
-	// A run container is never taken over as the service container of the
-	// same name: it is reported, not replaced.
+	// A container under the service's name is never a run, whatever labels
+	// its image gave it: it is the service's own container, no conflict.
 	cs = []container.Summary{summary("sg-shop-web", runLabels, container.StateRunning)}
-	err := nameConflicts(a, cs, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "sg-shop-web") {
-		t.Fatalf("err = %v, want a conflict naming sg-shop-web", err)
+	if err := nameConflicts(a, cs, nil, nil); err != nil {
+		t.Fatalf("the service's container with an image's run label: %v", err)
 	}
 }
 
@@ -78,6 +79,14 @@ type fakeEngine struct {
 	// startStatus, if set, answers container starts; netRemoveStatus
 	// network removals.
 	startStatus, netRemoveStatus int
+	// startFails, live, refuses the start of the containers it names that
+	// it created itself, as
+	// Docker refuses an entrypoint that isn't there; neverHealthy names
+	// containers whose health check never passes.
+	startFails, neverHealthy map[string]bool
+	// netIP, when valid, is the address a created container has on each
+	// network it is created on (for the agent's HTTP probe).
+	netIP netip.Addr
 	// listEntered, if set, is closed by the first container list, which
 	// then waits for release to be closed.
 	listEntered, release chan struct{}
@@ -100,6 +109,17 @@ type fakeEngine struct {
 	// are inspected.
 	api  string
 	gone map[string]bool
+	// info is the body of GET /info ("" answers none); pull, if set,
+	// answers an image pull.
+	info string
+	pull func(w http.ResponseWriter, r *http.Request)
+	// imagesExcept are the images that are not on the node though images
+	// says they all are.
+	imagesExcept map[string]bool
+	// distribution, if set, answers a registry's access check.
+	distribution func(w http.ResponseWriter, r *http.Request)
+	// mounts are the mounts each container (by id) was created with.
+	mounts map[string][]mount.Mount
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -136,6 +156,18 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 		switch {
 		case p == "/_ping":
 			w.Write([]byte("OK"))
+		case r.Method == http.MethodGet && p == "/info" && f.info != "":
+			w.Write([]byte(f.info))
+		case r.Method == http.MethodPost && p == "/images/create" && f.pull != nil:
+			pull := f.pull
+			f.mu.Unlock()
+			defer f.mu.Lock()
+			pull(w, r)
+		case strings.HasPrefix(p, "/distribution/") && f.distribution != nil:
+			check := f.distribution
+			f.mu.Unlock()
+			defer f.mu.Lock()
+			check(w, r)
 		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/rename"):
 			f.changes = append(f.changes, r.Method+" "+p)
 			to := r.URL.Query().Get("name")
@@ -170,7 +202,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				st.Health = &container.Health{Status: c.Health.Status}
 			}
 			ir := container.InspectResponse{ID: c.ID, Name: "/" + containerName(c), State: st,
-				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{}}
+				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{Mounts: f.mounts[c.ID]}}
 			if c.NetworkSettings != nil {
 				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks}
 			}
@@ -182,6 +214,10 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			w.WriteHeader(http.StatusOK)
 		case f.live && r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
 			write(map[string]any{"ID": "exec-1", "Running": false, "ExitCode": 0})
+		case f.live && r.Method == http.MethodPost && strings.HasSuffix(p, "/start") && strings.HasPrefix(id, "new-") && find(id) >= 0 && f.startFails[containerName(f.containers[find(id)])]:
+			f.changes = append(f.changes, r.Method+" "+p)
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"message":"failed to create task for container: exec: \"/app/strat.sh\": stat /app/strat.sh: no such file or directory"}`))
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") &&
 			(strings.HasSuffix(p, "/start") || strings.HasSuffix(p, "/stop")) && f.startStatus == 0:
 			f.changes = append(f.changes, r.Method+" "+p)
@@ -229,7 +265,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			}
 			notFound()
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
-			if !f.images {
+			if !f.images || f.imagesExcept[strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")] {
 				notFound()
 				return
 			}
@@ -256,8 +292,17 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				cid = "new-" + strconv.Itoa(f.nextID)
 				s := container.Summary{ID: cid, Names: []string{"/" + r.URL.Query().Get("name")}, Labels: cfg.Labels,
 					State: container.StateCreated, ImageID: "sha256:abc"}
+				if nc := body.NetworkingConfig; f.netIP.IsValid() && nc != nil {
+					s.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{}}
+					for n := range nc.EndpointsConfig {
+						s.NetworkSettings.Networks[n] = &network.EndpointSettings{IPAddress: f.netIP}
+					}
+				}
 				if hc := cfg.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {
 					s.Health = &container.HealthSummary{Status: container.Healthy}
+					if f.neverHealthy[r.URL.Query().Get("name")] {
+						s.Health.Status = container.Unhealthy
+					}
 				}
 				f.containers = append(f.containers, s)
 			}
@@ -390,7 +435,7 @@ func TestRunContainerConfig(t *testing.T) {
 			t.Errorf("label %s = %q, want %q", k, cfg.Labels[k], v)
 		}
 	}
-	if _, ok := cfg.Labels[resolve.LabelConfigHash]; ok {
+	if cfg.Labels[resolve.LabelConfigHash] != "" {
 		t.Error("run container carries the service's config hash")
 	}
 	if hc.Memory != 128<<20 || hc.NanoCPUs != 5e8 {

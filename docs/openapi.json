@@ -54,7 +54,7 @@
         "type": "object"
       },
       "AccountView": {
-        "description": "AccountView is an account as the operator sees it. TOTP is whether it is confirmed; LockedUntil is zero unless a lock is in force; Orgs are the organisations it is a member of, by slug.",
+        "description": "AccountView is an account as the operator sees it. TOTP is whether it is confirmed; LockedUntil is zero unless a lock set by a release before v0.20.0 is in force (nothing locks an account since); Orgs are the organisations it is a member of, by slug.",
         "properties": {
           "email": {
             "description": "Email is the account's address for notifications (\"\" none), and EmailVerified whether it was verified: shown to operators and to the account itself, never to other members.",
@@ -81,6 +81,10 @@
           },
           "totp": {
             "type": "boolean"
+          },
+          "wrong_codes": {
+            "description": "WrongCodes is how many wrong authenticator codes followed the account's right password in the last loginWindow (checkCode).",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -377,8 +381,21 @@
         },
         "type": "object"
       },
+      "AuditBreak": {
+        "description": "AuditBreak is a break in the audit logs or their signatures that an operator accepted at At. FirstBad is the first bad entry of this log then; without it, this log was intact, and the break was another one's or the signing key's.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "first_bad": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "AuditEntry": {
-        "description": "AuditEntry is one audit record.",
+        "description": "AuditEntry is one audit record. In one from before v0.18.0, a reason that may quote Docker or another tool is replaced (OldReasonHidden). A hash from before v0.20.0 has no salt, and a guess of such a reason could be tested with it: so PrevHash and Hash are empty for those entries, as is the PrevHash of the first one after them. Both are empty for a reader limited to some apps: the chain is the whole organisation's.",
         "properties": {
           "action": {
             "type": "string"
@@ -408,13 +425,105 @@
           },
           "target": {
             "type": "string"
+          },
+          "unreadable": {
+            "description": "Unreadable: the entry's data and hashes are damaged, and are left out.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AuditLink": {
+        "description": "AuditLink is one entry of a proof. Content is \"\" for an entry that can't be opened.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "entry": {
+            "description": "with entries=1: the exact text that was hashed",
+            "type": "string"
+          },
+          "salt": {
+            "description": "with entries=1",
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "withheld": {
+            "description": "Withheld, with entries=1, says that the entry's text and salt are not sent: it holds what the reader may not see (the digest of a spec of an app that is not in the organisation now). Content still links the chain.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AuditProof": {
+        "description": "AuditProof answers GET /v1/audit/proof: what each entry after After adds to the log's hash. Whoever remembers the hash of an entry computes the hash of the newest one from it, and so sees that the log only grew. After is the number asked for, or the first one that a proof can begin after. Start is that entry's hash, \"\" when the log doesn't have the entry.",
+        "properties": {
+          "after": {
+            "type": "integer"
+          },
+          "hash": {
+            "description": "its hash",
+            "type": "string"
+          },
+          "head_line": {
+            "description": "HeadLine is the newest entry as the one line that a machine outside the server keeps (`sheerglass audit head`); \"\" before the log is signed.",
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/AuditLink"
+            },
+            "type": "array"
+          },
+          "log_id": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "seq": {
+            "description": "the newest entry",
+            "type": "integer"
+          },
+          "signs_at": {
+            "description": "SignsAt is, while LogID is \"\" (the log isn't signed yet), about when the server makes its first signing key: a quarter of an hour after a start that found none. Zero when it doesn't know.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          },
+          "went_back": {
+            "$ref": "#/components/schemas/AuditWentBack",
+            "description": "WentBack is the server's record of its last rollback or restore, as far as it concerns this log: what it took away. An explanation for a person, never a proof."
+          }
+        },
+        "type": "object"
+      },
+      "AuditRange": {
+        "description": "AuditRange is entries From to To.",
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
           }
         },
         "type": "object"
       },
       "AuditResponse": {
-        "description": "AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1; FirstBad is the seq of the first broken entry (0 = intact).",
+        "description": "AuditResponse answers GET /v1/audit. Verified, State and Breaks are set only with ?verify=1, as GET /v1/audit/verify sets them; FirstBad is the seq of the first broken entry (0 = intact).",
         "properties": {
+          "breaks": {
+            "description": "Breaks are the breaks that an operator accepted, beside the verdict: a log intact since one is never said intact alone.",
+            "items": {
+              "$ref": "#/components/schemas/AuditBreak"
+            },
+            "type": "array"
+          },
           "entries": {
             "items": {
               "$ref": "#/components/schemas/AuditEntry"
@@ -424,6 +533,14 @@
           "first_bad": {
             "type": "integer"
           },
+          "more": {
+            "description": "More: the page is full (MaxAuditPage, or the limit asked): ask again with before (newest first) or after (oldest first) its last seq.",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "State is \"intact\", \"broken\" or \"unknown\" (AuditVerifyResponse.State).",
+            "type": "string"
+          },
           "verified": {
             "type": "boolean"
           }
@@ -431,13 +548,131 @@
         "type": "object"
       },
       "AuditVerifyResponse": {
-        "description": "AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when the whole chain checks out, else FirstBad is the seq of the first broken entry.",
+        "description": "AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when every hash and every signature checks out, else FirstBad is the seq of the first entry that nothing vouches for (which may be gone, or not written yet) and Reason says why, in one of a few fixed sentences.\n\nOldEntries is how many entries, the first ones, were there when the log was first signed, or when a break was accepted. Of them the check proves only that they have not changed since.",
         "properties": {
+          "breaks": {
+            "description": "Breaks are the breaks that an operator accepted. They stay here for good, also while Verified is true.",
+            "items": {
+              "$ref": "#/components/schemas/AuditBreak"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "first_bad": {
             "type": "integer"
           },
+          "log_id": {
+            "description": "LogID names the log: the fingerprint of its first signing key, \"\" before the first signature. A machine that remembers it sees when the server begins another log.",
+            "type": "string"
+          },
+          "old_entries": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "signed_to": {
+            "description": "the newest signed entry",
+            "type": "integer"
+          },
+          "state": {
+            "description": "State is \"intact\", \"broken\" or \"unknown\": something can't be read, or only what all logs of the server share is wrong. Verified is true only for intact.",
+            "type": "string"
+          },
           "verified": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AuditWentBack": {
+        "description": "AuditWentBack is a rollback or a restore of the server's database (Cause) at At: the entries of the log it took away, or Carried, when the log was carried over and lost nothing.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "carried": {
+            "type": "boolean"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "confirmed": {
+            "description": "Confirmed: root's copy of the record says the same; Differs: it says something else, and this is root's. Neither: the record is only the word of the server's own user.",
+            "type": "boolean"
+          },
+          "differs": {
+            "type": "boolean"
+          },
+          "lost": {
+            "items": {
+              "$ref": "#/components/schemas/AuditRange"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AuditWitnessConflict": {
+        "description": "AuditWitnessConflict is a head of Org's log that the node saw, and that the log the server showed later doesn't continue.",
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AuditWitnessKnown": {
+        "description": "AuditWitnessKnown is the newest entry of Org's log that the node saw.",
+        "properties": {
+          "org": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AuditWitnessRequest": {
+        "description": "AuditWitnessRequest is what a node knows of the audit logs it keeps: the newest entry it saw of each, by number only, so that the answer can't be shaped to its hash; and the heads that a later log didn't continue.",
+        "properties": {
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/AuditWitnessConflict"
+            },
+            "type": "array"
+          },
+          "known": {
+            "items": {
+              "$ref": "#/components/schemas/AuditWitnessKnown"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AuditWitnessResponse": {
+        "description": "AuditWitnessResponse is, for each log the node may see, the links since what it knows (one page) and the newest head.",
+        "properties": {
+          "log_id": {
+            "type": "string"
+          },
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/AuditProof"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -489,6 +724,24 @@
             "type": "string"
           },
           "role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChangePasswordBody": {
+        "description": "ChangePasswordBody is POST /v1/account/password's body: the current password, a current authenticator code and the new password. KeepGrants keeps the access the account granted agents, which a change otherwise ends.",
+        "properties": {
+          "keep_grants": {
+            "type": "boolean"
+          },
+          "new_password": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "totp": {
             "type": "string"
           }
         },
@@ -675,6 +928,24 @@
         },
         "type": "object"
       },
+      "DBQueryRequest": {
+        "description": "DBQueryRequest is the body of POST /v1/apps/{app}/db/query: SQL to run in the postgres resource Resource of the app (\"\" for its only one), read-only unless Write.",
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "string"
+          },
+          "write": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "DNSRow": {
         "description": "DNSRow is one DNS record.",
         "properties": {
@@ -819,6 +1090,13 @@
           "commit": {
             "type": "string"
           },
+          "digests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Digests are what each service's (or resource's) image was when a node had it for this deployment: name -> \"<reference>@<digest>\", the registry's digest as the node reported it (the reference alone when it reported none).",
+            "type": "object"
+          },
           "error": {
             "type": "string"
           },
@@ -845,6 +1123,13 @@
           "state": {
             "description": "\"running\" | \"done\" | \"failed\"",
             "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings are what the deploy says beside its outcome: what it could not do outside the machines, and what a node found of its images.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -994,6 +1279,90 @@
         },
         "type": "object"
       },
+      "EncryptionView": {
+        "description": "EncryptionView answers GET /v1/platform/encryption.",
+        "properties": {
+          "cloudflare_token": {
+            "description": "CloudflareToken: a Cloudflare API token is set. UnmanagedZones is how many zones it reaches that SheerGlass doesn't manage; -1 when that could not be told.",
+            "type": "boolean"
+          },
+          "master_key": {
+            "description": "MasterKey is where the master key comes from: \"file\" (master.key, the default), \"credential\" (a systemd credential) or \"tpm\" (bound to this machine's TPM).",
+            "type": "string"
+          },
+          "master_rotation": {
+            "description": "MasterRotation: a rotation of the master key is unfinished (rotate-keys --master was stopped); upgrades are refused until it is finished.",
+            "type": "boolean"
+          },
+          "old_backups": {
+            "description": "OldBackups is how many upgrade backups from before encryption still hold the database as plain text and a copy of the master key, waiting for check-recovery-key.",
+            "type": "integer"
+          },
+          "rotation_left": {
+            "description": "RotationLeft is how many values are still under a data key rotated out, and RotationSince when that rotation began (nil: none unfinished).",
+            "type": "integer"
+          },
+          "rotation_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rotation_stuck": {
+            "description": "RotationStuck: the server's last step of it found only values that don't open, so it can't finish by itself.",
+            "type": "boolean"
+          },
+          "scrub_pending": {
+            "description": "ScrubPending: plain text from before encryption is still in the state database's file (or in a copy beside it), because the start could not remove it. ScrubbedAt is when the file was written anew.",
+            "type": "boolean"
+          },
+          "scrubbed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "socket_by_choice": {
+            "type": "boolean"
+          },
+          "socket_nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "telemetry": {
+            "description": "Telemetry: sg-otel runs (telemetry is on). SocketNodes are the nodes where it still has the Docker socket, so it can read every container's env: by choice (SocketByChoice, telemetry.collector_docker_socket) or until the node's agent measures the containers itself.",
+            "type": "boolean"
+          },
+          "tpm": {
+            "description": "TPM: this machine has a TPM 2.0 (/sys/class/tpm) and systemd 250 or newer, so the key could be bound to it. TPMSystemd is that systemd's version: bind-key tries first, and 252 to 254 can't do it.",
+            "type": "boolean"
+          },
+          "tpm_systemd": {
+            "type": "integer"
+          },
+          "unkeyed_nodes": {
+            "description": "UnkeyedNodes have no sealing key (an older agent): secrets bound for them travel and are stored in their assignment as plain text.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unmanaged_zones": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "EndedGrant": {
+        "description": "EndedGrant is an agent's access that a password change ended: the agent's name, as it registered, and the organisation's slug.",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "EnvConfirmRequest": {
         "description": "EnvConfirmRequest is the body of POST /v1/apps/{app}/env/confirm: the variables (\"<service>.<NAME>\") a person has seen, each with its value's hash.",
         "properties": {
@@ -1091,6 +1460,24 @@
           },
           "message": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ExportResponse": {
+        "description": "ExportResponse answers POST /v1/apps/{app}/secrets/export: every secret of the app as a .env file (Env), and their names.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "env": {
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -1206,6 +1593,21 @@
         },
         "type": "object"
       },
+      "ImageReport": {
+        "description": "ImageReport is one container's image as the node had it at an apply. Digest is the registry's digest of it (\"sha256:\" and 64 hex), \"\" when the node knows none (an image built on it); Labelled says the image carries sheerglass.* labels, which SheerGlass never lets its containers take.",
+        "properties": {
+          "container": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "labelled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "ImportResponse": {
         "description": "ImportResponse answers an import request: the request the node picks up.",
         "properties": {
@@ -1315,6 +1717,34 @@
         },
         "type": "object"
       },
+      "InviteView": {
+        "description": "InviteView is an open invite as a listing shows it: never its code or the code's hash.",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "JobInfo": {
         "description": "JobInfo is one scheduled job of the app's latest spec. Next is the next time the schedule fires (shown as UTC); nil when the schedule cannot be read.",
         "properties": {
@@ -1391,6 +1821,10 @@
       "MemberChange": {
         "description": "MemberChange is what changing or removing a member revoked in the org.",
         "properties": {
+          "invites_revoked": {
+            "description": "InvitesRevoked are the open invites the member made that its access no longer lets it make.",
+            "type": "integer"
+          },
           "sessions_revoked": {
             "type": "integer"
           },
@@ -1539,6 +1973,18 @@
         },
         "type": "object"
       },
+      "NetworkConflict": {
+        "description": "NetworkConflict is a network of a node's assignment, by its name on the node, whose pinned range overlaps what the node uses: one of its addresses or routes, another network, or the control plane's address.",
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NodeCleanupView": {
         "description": "NodeCleanupView is one node's cleanup state for operators: its name, the \"clean up now\" requests still pending, and its latest runs, newest first.",
         "properties": {
@@ -1575,6 +2021,16 @@
         },
         "type": "object"
       },
+      "NodeGrantResult": {
+        "description": "NodeGrantResult answers PUT /v1/platform/nodes/{node}/grants/{org}.",
+        "properties": {
+          "key_approval": {
+            "description": "KeyApproval is the key id (or \"none\") that an owner of the organisation must approve before the node takes any of its apps (`sheerglass nodes approve-key`); empty when nothing awaits it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NodeInfo": {
         "description": "NodeInfo is what an agent tells the server about its machine.",
         "properties": {
@@ -1606,6 +2062,16 @@
             "type": "integer"
           },
           "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NodeKeyApproval": {
+        "description": "NodeKeyApproval is the body of POST /v1/org/nodes/{node}/approve-key.",
+        "properties": {
+          "key_id": {
+            "description": "KeyID is the key id the approval is for: the node's key now, as the node's status and the notification name it (\"none\" for a node that re-registered with no key).",
             "type": "string"
           }
         },
@@ -1755,6 +2221,10 @@
           "id": {
             "type": "string"
           },
+          "key_approval": {
+            "description": "KeyApproval is the id of the node's key when it awaits this organisation's approval (\"none\" for no key): the node re-registered with it, or was granted to the organisation with it. None of the organisation's apps is placed on the node, and nothing of its is sealed or sent to it, until an owner approves it (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.",
+            "type": "string"
+          },
           "last_seen": {
             "format": "date-time",
             "type": "string"
@@ -1767,6 +2237,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "plain_http": {
+            "description": "PlainHTTP says the node polls over plain HTTP from another machine, without a pinned key (WarnNodePlainHTTP says what to do).",
+            "type": "boolean"
           },
           "registry_login": {
             "description": "RegistryLogin says whether the node's Docker is logged in to the configured registry's host, from the node's latest report and the live registry setting. Nil: unknown (no registry set, or an agent that does not report registry hosts).",
@@ -1892,6 +2366,10 @@
           "container": {
             "type": "string"
           },
+          "digest": {
+            "description": "Digest is the registry's digest of the image it runs, as its node reported it for the container's deployment; \"\" when none was.",
+            "type": "string"
+          },
           "node": {
             "type": "string"
           },
@@ -1917,6 +2395,33 @@
         },
         "type": "object"
       },
+      "PasswordChanged": {
+        "description": "PasswordChanged is what a change ended and kept: the account's other UI sessions and sign-in tokens ended, the agents' grants ended (by agent and organisation) or kept, the tokens it made (kept), and a note on those, with the commands to list and revoke them.",
+        "properties": {
+          "grants_ended": {
+            "items": {
+              "$ref": "#/components/schemas/EndedGrant"
+            },
+            "type": "array"
+          },
+          "grants_kept": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string"
+          },
+          "sessions_ended": {
+            "type": "integer"
+          },
+          "sign_in_tokens_ended": {
+            "type": "integer"
+          },
+          "tokens_kept": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PlatformAttention": {
         "description": "PlatformAttention is one thing an operator should look at: its kind (an Attention constant), its severity (critical or warning), the node it is about (\"\" for the box) and a sentence.",
         "properties": {
@@ -1931,6 +2436,159 @@
           },
           "severity": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditAcceptRequest": {
+        "description": "PlatformAuditAcceptRequest is POST /v1/platform/audit/accept's body: the log id and the problems as they were shown, and why they are right.",
+        "properties": {
+          "leave_out_locked": {
+            "description": "LeaveOutLocked accepts although an organisation's key is missing from the database, because it is lost for good.",
+            "type": "boolean"
+          },
+          "log_id": {
+            "type": "string"
+          },
+          "problems_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "without_text": {
+            "description": "WithoutText accepts although the text of what is removed from the database can't be kept whole.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditBreak": {
+        "description": "PlatformAuditBreak is a break that was accepted. By and Reason are empty when the entry that says so can't be read.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditProblem": {
+        "description": "PlatformAuditProblem is entries From to To of an organisation's log that the check can't vouch for. Org is its slug, the platform's log \"_platform\", and \"\" for what concerns the keys or every log.",
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "org": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditVerify": {
+        "description": "PlatformAuditVerify answers GET /v1/platform/audit/verify: the state of every log and of the signing keys. ProblemsID names exactly these problems, for accepting them.",
+        "properties": {
+          "breaks": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditBreak"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "foreign": {
+            "description": "what is in the database that SheerGlass didn't make",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from_update": {
+            "description": "FromUpdate is true when the problem is probably a fault of an update of SheerGlass, which accepting does not put right.",
+            "type": "boolean"
+          },
+          "hint": {
+            "description": "Hint is a sentence or two to show beside the problems.",
+            "type": "string"
+          },
+          "last_intact": {
+            "description": "LastIntact is when the server's own check last found nothing; zero if it never did.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "locked": {
+            "description": "Locked is true when an organisation's key is missing from the database, so that accepting needs leave_out_locked.",
+            "type": "boolean"
+          },
+          "log_id": {
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditProblem"
+            },
+            "type": "array"
+          },
+          "problems_id": {
+            "type": "string"
+          },
+          "removed_file": {
+            "description": "RemovedFile is, after accepting, the file of the server's state folder that has the text of what was removed from the database.",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "witnesses": {
+            "description": "Witnesses are the nodes that keep the heads of the logs they may see, and how far, as they said when they last asked since the server started.",
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditWitness"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditWitness": {
+        "description": "PlatformAuditWitness is how far a node holds one log: Org is its slug, or \"_platform\".",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "conflicts": {
+            "description": "Conflicts are the entries the node saw that the log doesn't have now as it saw them, as it said since the server started.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "node": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "stale": {
+            "description": "Stale: the node hasn't asked for an hour.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2127,6 +2785,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "plain_http": {
+            "description": "PlainHTTP says the node polls over plain HTTP from another machine, without a pinned key (AttentionInsecure says what to do).",
+            "type": "boolean"
           },
           "reported_at": {
             "description": "ReportedAt is when its latest report was made (zero: it made none, or it can't be read). Stale says that what the node reported may no longer be so: the report is old or from before SheerGlass started, the node is offline, or DockerSilent.",
@@ -2434,6 +3096,13 @@
       "Report": {
         "description": "Report is the body of POST /v1/nodes/{id}/report.",
         "properties": {
+          "backup_keys_missing": {
+            "description": "BackupKeysMissing is the backends (\"s3\", \"b2\", \"azure\", \"gs\", \"swift\") of the node's backup targets whose access keys the agent's environment lacks; absent when none does, or from an older agent. The control plane words what to do (backup.NoKeysReason). A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "containers": {
             "items": {
               "$ref": "#/components/schemas/ContainerState"
@@ -2465,9 +3134,23 @@
             "description": "the assignment generation applied",
             "type": "integer"
           },
+          "images": {
+            "description": "Images is what the node had of each container's image at its last apply, sent with the report after it (and again until one is delivered); absent otherwise, and from an older agent. A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "$ref": "#/components/schemas/ImageReport"
+            },
+            "type": "array"
+          },
           "key_proof": {
             "description": "KeyProof answers the challenge of a poll (KeyChallengeHeader): the opened nonce, sent with a PublicKey that replaces the stored one. The control plane takes it from here and does not keep it.",
             "type": "string"
+          },
+          "network_conflicts": {
+            "description": "NetworkConflicts are the networks of the node's assignment whose pinned range overlaps what the node uses, as its last apply read it (sent with every report; absent: none, or an older agent). The node keeps such a network as it is; the app's next deploy that pins the same range there is refused, and operators get node.network_conflict. A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "$ref": "#/components/schemas/NetworkConflict"
+            },
+            "type": "array"
           },
           "public_key": {
             "description": "PublicKey is the node's sealing key (base64 of 32 bytes). The control plane takes it from here and does not keep it in the stored report.",
@@ -2727,6 +3410,13 @@
           "output_len": {
             "type": "integer"
           },
+          "query": {
+            "description": "Query marks a run of `db query`: its output is the database's content. QueryFingerprint is the keyed fingerprint of its SQL (the audit's sql_fp), never the SQL; it, the command and the output's length are shown only to whoever holds secrets.read on the app.",
+            "type": "boolean"
+          },
+          "query_fingerprint": {
+            "type": "string"
+          },
           "secret_names": {
             "items": {
               "type": "string"
@@ -2939,6 +3629,11 @@
           },
           "state": {
             "description": "affected, unknown",
+            "type": "string"
+          },
+          "token_refused": {
+            "description": "TokenRefused is when the node last asked for its work with a token this server doesn't know, after it was last heard from: its agent runs, and it must be registered again (a rollback or a restore of the server's database to before its token, say).",
+            "format": "date-time",
             "type": "string"
           },
           "version": {
@@ -3276,7 +3971,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent, WarnAutoPatchPaused, WarnJobFailed).",
+            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnBackupKeys, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent, WarnAutoPatchPaused, WarnJobFailed).",
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
@@ -3441,6 +4136,10 @@
           "managed_in": {
             "type": "string"
           },
+          "old_backups": {
+            "description": "OldBackups says that older upgrade backups on the box still hold the state database as plain text with a copy of the master key, and what to run; \"\" when none do.",
+            "type": "string"
+          },
           "pending": {
             "$ref": "#/components/schemas/upgrade.Request"
           },
@@ -3488,8 +4187,16 @@
             "description": "versions",
             "type": "string"
           },
+          "happened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "node": {
             "type": "string"
+          },
+          "recorded_late": {
+            "description": "RecordedLate: no server took the record when it happened (a full disk, say), and a later upgrade or rollback sends it; HappenedAt is when it happened. A server before v0.20.0 refuses both, and is sent the note in Error instead.",
+            "type": "boolean"
           },
           "server": {
             "description": "upgrading, upgraded, unchanged, rolled_back, rollback_failed, not_attempted",
@@ -3789,6 +4496,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "no_keys": {
+            "description": "NoKeys says that a target's repository needs access keys that the environment restic runs in lacks, and which drop-in gives them; shown until a backup there succeeds. It names variables, never a value.",
+            "type": "string"
+          },
           "pre_move_last_ok": {
             "format": "date-time",
             "type": "string"
@@ -3860,9 +4571,20 @@
           "node_id": {
             "type": "string"
           },
+          "reaches": {
+            "description": "Reaches is what the control plane on the box reaches beyond it, on a node of the box's: no pin there may take it (the host of its own backup target). A Reach with no Host is one that can't be told, and no pin there is made.",
+            "items": {
+              "$ref": "#/components/schemas/model.Reach"
+            },
+            "type": "array"
+          },
           "sealed_to": {
             "description": "SealedTo is the key id (see package seal) of the node key the secret values in this assignment are sealed to; empty when none are.",
             "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/model.StatsTarget",
+            "description": "Stats, on the telemetry node of an agent that announced stats=1, is where the agent sends its containers' figures: VictoriaMetrics on 127.0.0.1. nil elsewhere, and for an older agent."
           },
           "volumes": {
             "items": {
@@ -4039,6 +4761,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "app_id": {
+            "description": "AppID is the id of the app the container is of (\"\" for the box's own), which a rename or a move keeps: the node knows its containers' apps by it. It is set when the node's assignment is composed, never stored in a fragment, and is part of neither config hash.",
+            "type": "string"
           },
           "build_version": {
             "type": "integer"
@@ -4313,6 +5039,18 @@
         },
         "type": "object"
       },
+      "model.Reach": {
+        "description": "Reach is a host the control plane reaches, and what it is.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "model.RegistryAuth": {
         "description": "RegistryAuth is a registry login: Host is the registry host (ghcr.io). Agents fetch it for each pull and never store it; like Env it is never shown, logged or reported.",
         "properties": {
@@ -4342,6 +5080,19 @@
             "type": "string"
           },
           "size_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "model.StatsTarget": {
+        "description": "StatsTarget is VictoriaMetrics' port on the node's loopback address.",
+        "properties": {
+          "host": {
+            "description": "Host is the node's name, the host_name every figure carries, as sg-otel's did.",
+            "type": "string"
+          },
+          "port": {
             "type": "integer"
           }
         },
@@ -4392,6 +5143,10 @@
           },
           "unseen_sha256": {
             "description": "UnseenSHA256, of an unseen variable, is the hex SHA-256 of its value as set (before any reference in it is expanded): what confirming it names, so that a value changed since is not confirmed unseen.",
+            "type": "string"
+          },
+          "unseen_why": {
+            "description": "UnseenWhy, when set, is why an unseen variable counts as one although it may have been seen (an entry of the audit log can't be opened).",
             "type": "string"
           },
           "value": {
@@ -4758,6 +5513,50 @@
         "x-sheerglass-class": "public"
       }
     },
+    "/v1/account/password": {
+      "post": {
+        "description": "Ends your other sessions and sign-in tokens (not the one used); the tokens you created and your agents' access stay. A wrong password or code, or too many attempts, is one 403.",
+        "operationId": "ChangePassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordChanged"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Change your own password, proved by the current one and an authenticator code.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      }
+    },
     "/v1/account/totp": {
       "post": {
         "operationId": "ConfirmTOTP",
@@ -5013,6 +5812,63 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "app.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/db/query": {
+      "post": {
+        "operationId": "DBQuery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DBQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Run SQL in one of the app's postgres resources, read-only unless write (a run of psql).",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "deploy",
+          "secrets.read"
         ]
       }
     },
@@ -6252,6 +7108,52 @@
         ]
       }
     },
+    "/v1/apps/{app}/secrets/export": {
+      "post": {
+        "operationId": "ExportSecrets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Every secret of the app, as a .env file (audited with the names).",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.read"
+        ]
+      }
+    },
     "/v1/apps/{app}/secrets/{name}": {
       "delete": {
         "description": "Refused with nothing changed unless the plan still has the digest. A managed database's password is never deleted.",
@@ -6644,7 +7546,7 @@
             }
           },
           {
-            "description": "Only entries before this sequence number (a page).",
+            "description": "Only entries before this sequence number (a page, newest first).",
             "in": "query",
             "name": "before",
             "schema": {
@@ -6652,7 +7554,15 @@
             }
           },
           {
-            "description": "At most this many entries.",
+            "description": "Only entries after this sequence number (a page, oldest first).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most this many entries (and never more than 500 at once: more says there are more).",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -6701,6 +7611,60 @@
         ]
       }
     },
+    "/v1/audit/proof": {
+      "get": {
+        "operationId": "AuditProof",
+        "parameters": [
+          {
+            "description": "The number of the last entry the caller knows (0: none).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 adds each entry's text and salt.",
+            "in": "query",
+            "name": "entries",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditProof"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What each entry of the audit log since one adds to its hash, at most 5000 (500 with entries).",
+        "tags": [
+          "audit"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "audit.read"
+        ]
+      }
+    },
     "/v1/audit/verify": {
       "get": {
         "operationId": "VerifyAudit",
@@ -6726,7 +7690,7 @@
             "description": "An error."
           }
         },
-        "summary": "Verify the audit log's hash chain.",
+        "summary": "Verify the audit log's hashes and signatures.",
         "tags": [
           "audit"
         ],
@@ -7461,6 +8425,14 @@
             }
           },
           {
+            "description": "1: the agent measures its containers and sends the figures to VictoriaMetrics itself.",
+            "in": "query",
+            "name": "stats",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "1: the agent opens answers sealed to its key.",
             "in": "query",
             "name": "seal",
@@ -7511,6 +8483,60 @@
           }
         },
         "summary": "Long-poll the node's assignment.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      }
+    },
+    "/v1/nodes/{id}/audit-witness": {
+      "post": {
+        "description": "429: the node asked too often. Organisations the node isn't granted are left out, as ones that don't exist. A head the server's log has at that number is no conflict.",
+        "operationId": "AuditWitness",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuditWitnessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditWitnessResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Tell how far the node holds each audit log it may see; get the links since and the newest heads.",
         "tags": [
           "node protocol"
         ],
@@ -8991,6 +10017,43 @@
       }
     },
     "/v1/org/invites": {
+      "get": {
+        "operationId": "Invites",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InviteView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's open invites (never their codes).",
+        "tags": [
+          "org"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "members.invite"
+        ]
+      },
       "post": {
         "operationId": "CreateInvite",
         "requestBody": {
@@ -9026,6 +10089,45 @@
           }
         },
         "summary": "Invite someone to the organisation.",
+        "tags": [
+          "org"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "members.invite"
+        ]
+      }
+    },
+    "/v1/org/invites/{id}": {
+      "delete": {
+        "operationId": "RevokeInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Revoke an open invite, so that nobody can accept it.",
         "tags": [
           "org"
         ],
@@ -9259,6 +10361,56 @@
         ]
       }
     },
+    "/v1/org/nodes/{node}/approve-key": {
+      "post": {
+        "description": "Only an owner who is a member, never an agent. Until the organisation approves, none of its apps is placed on the node and nothing of its is sealed or sent to it; a re-registered key keeps the whole node waiting until every organisation with apps there has approved it.",
+        "operationId": "ApproveNodeKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeKeyApproval"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Approve a node's key (one it re-registered with, or the key of a node granted to the organisation), so that the organisation's secrets are sealed to it.",
+        "tags": [
+          "org"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "members.manage"
+        ]
+      }
+    },
     "/v1/orgs": {
       "post": {
         "operationId": "CreateOrg",
@@ -9471,7 +10623,7 @@
             "description": "An error."
           }
         },
-        "summary": "Unlock an account locked by failed sign-ins.",
+        "summary": "Clear an account's failed sign-ins and wrong codes, so its answers stop waiting and no address is refused its codes.",
         "tags": [
           "platform"
         ],
@@ -9524,7 +10676,23 @@
             }
           },
           {
-            "description": "At most this many entries.",
+            "description": "Only entries before this sequence number (a page, newest first).",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only entries after this sequence number (a page, oldest first).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most this many entries (and never more than 500 at once: more says there are more).",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -9555,6 +10723,134 @@
           }
         },
         "summary": "The platform's audit log.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/audit/accept": {
+      "post": {
+        "description": "Never an agent's. Refused with nothing changed unless the problems are still the ones that problems_id names.",
+        "operationId": "AcceptAuditBreak",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformAuditAcceptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAuditVerify"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Accept the problems of the audit logs: they are sealed as they are, under a new log id.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/audit/proof": {
+      "get": {
+        "operationId": "PlatformAuditProof",
+        "parameters": [
+          {
+            "description": "The number of the last entry the caller knows (0: none).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 adds each entry's text and salt.",
+            "in": "query",
+            "name": "entries",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditProof"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "GET /v1/audit/proof for the platform's audit log.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/audit/verify": {
+      "get": {
+        "operationId": "PlatformAuditVerify",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAuditVerify"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Check every audit log and the signing keys.",
         "tags": [
           "platform"
         ],
@@ -9634,6 +10930,39 @@
           }
         },
         "summary": "Ask a node to clean up its images now; the request waits until a run answers it.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/encryption": {
+      "get": {
+        "operationId": "Encryption",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EncryptionView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What is encrypted at rest on the box, and what is left to do, with the command for each: states and counts, never a key.",
         "tags": [
           "platform"
         ],
@@ -9765,6 +11094,40 @@
       }
     },
     "/v1/platform/invites": {
+      "get": {
+        "operationId": "PlatformInvites",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InviteView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The open operator invites (never their codes).",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
       "post": {
         "operationId": "PlatformInvite",
         "requestBody": {
@@ -9800,6 +11163,42 @@
           }
         },
         "summary": "Invite someone to the box (no organisation).",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/invites/{id}": {
+      "delete": {
+        "operationId": "RevokePlatformInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Revoke an open operator invite.",
         "tags": [
           "platform"
         ],
@@ -9931,6 +11330,7 @@
         "x-sheerglass-class": "private"
       },
       "put": {
+        "description": "key_approval is set while the grant waits for an owner of the organisation to approve the node's key (`sheerglass nodes approve-key`).",
         "operationId": "GrantNode",
         "parameters": [
           {
@@ -9951,7 +11351,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeGrantResult"
+                }
+              }
+            },
             "description": "Done."
           },
           "default": {

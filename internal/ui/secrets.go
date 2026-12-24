@@ -136,7 +136,7 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	sec := "secrets-" + app
-	err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
+	notice, err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
 	switch {
 	case app != backup.PlatformApp && err != nil:
 		serviceRefusal(w, err)
@@ -145,12 +145,14 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 		redirect(w, r, pages.SectionPath(app, pages.SecEnv))
 		return
 	}
-	u.ownSecretAnswer(w, r, q, "#"+sec+"-notice", fmt.Sprintf("%s was set at %s.", name, time.Now().Local().Format("15:04")), err)
+	u.ownSecretAnswer(w, r, q, "#"+sec+"-notice", fmt.Sprintf("%s was set at %s.", name, time.Now().Local().Format("15:04"))+after(notice), err, notice)
 }
 
 // ownSecretAnswer ends an action on the organisation's own secrets: a
-// refusal goes to errTo, a success is the group's panel with note.
-func (u *UI) ownSecretAnswer(w http.ResponseWriter, r *http.Request, q *request, errTo, note string, err error) {
+// refusal goes to errTo, a success is the group's panel with note. notice is
+// what the service said besides (SetSecret): a page without htmx shows it
+// rather than go back to the list, which would lose it.
+func (u *UI) ownSecretAnswer(w http.ResponseWriter, r *http.Request, q *request, errTo, note string, err error, notice ...string) {
 	sec := "secrets-" + backup.PlatformApp
 	if err != nil {
 		code, _ := api.ErrorStatus(err)
@@ -168,6 +170,10 @@ func (u *UI) ownSecretAnswer(w http.ResponseWriter, r *http.Request, q *request,
 		return
 	}
 	if !isHTMX(r) {
+		if len(notice) > 0 && notice[0] != "" { // a redirect would lose it
+			u.secretsPageWith(w, r, q, http.StatusOK, &pages.Notice{Section: sec, Message: note}, nil)
+			return
+		}
 		http.Redirect(w, r, "/secrets", http.StatusSeeOther)
 		return
 	}

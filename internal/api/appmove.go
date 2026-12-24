@@ -107,7 +107,8 @@ func (s *Service) legacySealEntries(ctx context.Context, sc *store.Scoped, id st
 			return nil, err
 		}
 		for _, e := range es {
-			if e.AppID == "" {
+			// A damaged entry has nothing to carry.
+			if e.AppID == "" && !e.Unreadable {
 				out = append(out, e)
 			}
 		}
@@ -391,6 +392,15 @@ func (s *Server) handleMoveApp(w http.ResponseWriter, r *http.Request, p princip
 // nodes and the ingress node are composed again (settleApp); the result's
 // State is "" once they are, else moving: SettleApps finishes it.
 func (s *Service) MoveApp(ctx context.Context, a Actor, app string, req MoveRequest) (MoveResult, error) {
+	// The app's secrets go with it, and the other organisation's members
+	// then read them: from a web session, an operator's move needs the
+	// proof (needProof). An agent, or anyone else, is refused by moveTx as
+	// before.
+	if refuseAgent(a, "MoveApp") == nil && needOperator(a) == nil {
+		if err := s.needProof(ctx, a); err != nil {
+			return MoveResult{}, err
+		}
+	}
 	p, m, err := s.moveTx(ctx, a, app, req, false)
 	if err != nil {
 		return MoveResult{}, err
@@ -438,7 +448,8 @@ type moveIDs struct {
 //     nodes (F3);
 //  4. nodes: each node of the app not granted to the target is granted,
 //     with GrantNode's own checks (an agent that renames, no name clash),
-//     audited node.grant with move: true;
+//     audited node.grant with move: true; refused while the target's
+//     approval of a node's key is awaited (moveKeyHeld);
 //  5. the source's access to the app is dropped (DropAppAccess, before
 //     the rows move), and each member left with no binding is removed
 //     (removeMember, member.remove with move: true);
@@ -612,7 +623,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err != nil {
 			return err
 		}
-		if err := sharedOnNode(ctx, from, app, frags, nodeNames); err != nil {
+		if err := sharedOnNode(ctx, tx, from, app, frags, nodeNames); err != nil {
 			return err
 		}
 
@@ -778,6 +789,11 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 	if plan && errors.Is(err, errMovePlanned) {
 		return out, moveIDs{}, nil
 	}
+	if held := new(moveHeldError); errors.As(err, &held) {
+		// Refused for the target's key approval, which another person may
+		// have to give: both organisations read it, the plan's refusal too.
+		s.auditMoveRefused(ctx, a, app, src, early, held)
+	}
 	if err != nil {
 		var se *ServiceError
 		if errors.As(err, &se) {
@@ -863,9 +879,9 @@ func (s *Service) moveTarget(ctx context.Context, st *store.Store, a Actor, slug
 // the same node uses: within one organisation compose lets a duplicate it
 // already holds stand (Ruling F-4), but across two it refuses the node,
 // which would then never compose again.
-func sharedOnNode(ctx context.Context, from *store.Scoped, app string, frags map[string]*model.Assignment, nodeNames map[string]string) error {
+func sharedOnNode(ctx context.Context, st *store.Store, from *store.Scoped, app string, frags map[string]*model.Assignment, nodeNames map[string]string) error {
 	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
-		rows, err := nodeFragments(ctx, from, nodeID)
+		rows, err := carriedNodeFragments(ctx, st, from, nodeID)
 		if err != nil {
 			return err
 		}
@@ -873,6 +889,9 @@ func sharedOnNode(ctx context.Context, from *store.Scoped, app string, frags map
 		for _, r := range rows {
 			if r.app == app {
 				continue
+			}
+			if r.damaged != nil {
+				return fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, r.damaged)
 			}
 			var f model.Assignment
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
@@ -899,14 +918,18 @@ func sharedOnNode(ctx context.Context, from *store.Scoped, app string, frags map
 // moveGrants grants dst every node of frags (an app's fragments, by node)
 // not granted to it yet, with GrantNode's checks and texts, read and
 // written through tx, and audits each node.grant with move: true. It
+// refuses while dst's approval of a node's key is awaited (moveKeyHeld). It
 // returns the nodes granted, by name.
 func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frags map[string]*model.Assignment, nodeNames map[string]string, dst store.Org, now time.Time) ([]string, error) {
 	ids := slices.SortedFunc(maps.Keys(frags), func(x, y string) int { return strings.Compare(nodeNames[x], nodeNames[y]) })
 	var granted []string
 	for _, nodeID := range ids {
 		node := nodeNames[nodeID]
-		ok, err := s.grantNodeIn(ctx, tx, a, nodeID, node, dst, now, map[string]any{"move": true})
+		ok, err := s.grantNodeIn(ctx, tx, a, nodeID, node, dst, now, map[string]any{"move": true}, true)
 		if err != nil {
+			return nil, err
+		}
+		if err := moveKeyHeld(ctx, tx, nodeID, node, dst, ok); err != nil {
 			return nil, err
 		}
 		if ok {
@@ -914,6 +937,67 @@ func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frag
 		}
 	}
 	return granted, nil
+}
+
+// moveKeyHeld refuses a move onto node (nodeID) while dst's approval of its
+// key is awaited (read through tx, after the move's grant): dst's own grant
+// was held, or the node re-registered with a key that an organisation granted
+// it has not approved, a hold the move's new grant (granted) inherited. The
+// move takes no consent for the key: an approval names the key it approves
+// (ApproveNodeKey), and a move's plan shows none. The way out is the
+// approval, then the move again.
+func moveKeyHeld(ctx context.Context, tx *store.Store, nodeID, node string, dst store.Org, granted bool) error {
+	holds, err := tx.NodeKeyHolds(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	h, ok := holds[dst.ID]
+	if !ok {
+		return nil
+	}
+	held := &moveHeldError{node: node, key: h}
+	if granted {
+		held.se = serviceErr(KindConflict, "node %s re-registered with the key %s, which not every organisation granted it has approved: "+
+			"nothing is sealed to it until each has (`sheerglass nodes approve-key %s %s`, by an owner of each), and no app moves onto it meanwhile; "+
+			"plan the move again then", node, h, node, h)
+		return held
+	}
+	held.se = serviceErr(KindConflict, "node %s awaits the approval of its key %s by organisation %s: no app of %s is placed on it, nor moved onto it, "+
+		"until an owner of %s approves it with `sheerglass nodes approve-key %s %s` (in %s); plan the move again then",
+		node, h, dst.Slug, dst.Slug, dst.Slug, node, h, dst.Slug)
+	return held
+}
+
+// moveHeldError is moveKeyHeld's refusal: a conflict (se) for node's key
+// (key) awaiting an approval.
+type moveHeldError struct {
+	se        error
+	node, key string
+}
+
+func (e *moveHeldError) Error() string { return e.se.Error() }
+func (e *moveHeldError) Unwrap() error { return e.se }
+
+// auditMoveRefused writes app.move_refused, a move of app from src to dst
+// refused for held (its plan or the move itself), in both organisations'
+// logs. Names, ids and the refusal only. A failure to write is logged: the
+// refusal stands either way.
+func (s *Service) auditMoveRefused(ctx context.Context, a Actor, app, src string, dst store.Org, held *moveHeldError) {
+	srcOrg, err := s.st.Org(ctx, src)
+	if err != nil {
+		LogInternal("api", fmt.Errorf("move %s: audit its refusal: %w", app, err))
+		return
+	}
+	for _, e := range []audit.Entry{
+		{OrgID: src, Actor: a.Name, Action: "app.move_refused", Target: app,
+			Data: map[string]any{"app": app, "to": dst.Slug, "node": held.node, "key_id": held.key, "reason": held.se.Error()}},
+		{OrgID: dst.ID, Actor: a.Name, Action: "app.move_refused", Target: app,
+			Data: map[string]any{"app": app, "from": srcOrg.Slug, "node": held.node, "key_id": held.key, "reason": held.se.Error()}},
+	} {
+		if _, err := s.log.Append(ctx, e); err != nil {
+			LogInternal("api", fmt.Errorf("move %s: audit its refusal: %w", app, err))
+		}
+	}
 }
 
 // preMoveSnapshots counts app's successful backups (read through from) in

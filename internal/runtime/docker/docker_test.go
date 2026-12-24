@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -57,10 +59,25 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.imageLabels = nil // the engine's images, not the unit tests' fake
+	d.RecordFile = filepath.Join(root, "containers.json")
 	d.Selector = map[string]string{testLabel: id}
 	d.HealthWait = 90 * time.Second
 	d.AuthFile = filepath.Join(root, "no-such-config.json") // missing: anonymous pulls
+	// What the node reaches resolves here, never through the network: a
+	// lookup that times out under load would refuse a test's pinned range,
+	// and hold its app back (reached.go), as it should on a node.
+	d.LookupHost = testLookup
 	sweepOnce.Do(func() { sweep(d) })
+	// The tests' images are on the node before their applies, which never
+	// wait for a pull (imagejobs.go): an apply here applies at once.
+	pullOnce.Do(func() {
+		for _, img := range []string{nginxImage, plainImage} {
+			if _, err := d.ensureImage(context.Background(), img, ""); err != nil {
+				t.Logf("pull %s: %v", img, err)
+			}
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	e := &env{t: t, d: d, id: id, ctx: ctx, root: root}
 	t.Cleanup(func() {
@@ -77,7 +94,7 @@ func (e *env) cleanup() {
 	e.d.cli.Close()
 }
 
-var sweepOnce sync.Once
+var sweepOnce, pullOnce sync.Once
 
 // sweepAge is how old a test object must be for sweep to remove it: far
 // longer than any test run (testTimeout, go test's 10 minute default), so
@@ -411,6 +428,134 @@ func TestPinnedSubnet(t *testing.T) {
 	if err != nil || n2.Network.ID != n.Network.ID {
 		t.Fatalf("network recreated on a label change (err %v)", err)
 	}
+	if got, want := n2.Network.Labels[labelPinned], v4+","+v6; got != want {
+		t.Errorf("network's %s = %q, want %q", labelPinned, got, want)
+	}
+
+	// The pin taken away: the network is made again, on a range Docker
+	// chooses, and says it pins nothing.
+	a.Networks[0].IPv4Subnet, a.Networks[0].IPv6Subnet = "", ""
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply without the pin: %v (events %q)", err, rep.Events)
+	}
+	n3, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{})
+	if err != nil || n3.Network.ID == n.Network.ID {
+		t.Fatalf("the pin taken away: network kept (err %v)", err)
+	}
+	for _, c := range n3.Network.IPAM.Config {
+		if c.Subnet.String() == v4 || c.Subnet.String() == v6 {
+			t.Errorf("the network still holds the pinned %s", c.Subnet)
+		}
+	}
+	if got := n3.Network.Labels[labelPinned]; got != "," {
+		t.Errorf("network's %s = %q, want \",\"", labelPinned, got)
+	}
+	if !e.inspect(web.Name).State.Running {
+		t.Error("web is not running on the network made again")
+	}
+	// Applied again: kept.
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if n4, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{}); err != nil || n4.Network.ID != n3.Network.ID {
+		t.Fatalf("network made again on an unchanged apply (err %v)", err)
+	}
+}
+
+// TestKeptPinOverWhatTheNodeTookIsReported: once the node uses a range a
+// network of the assignment pins (a route added after it was made), the
+// next apply reports the conflict and keeps the network and its container
+// as they are, running; with the route gone, it reports none.
+func TestKeptPinOverWhatTheNodeTookIsReported(t *testing.T) {
+	e := newEnv(t)
+	v4, _ := subnet()
+	net := e.name("default")
+	web := e.web("h1")
+	web.Networks = []string{net}
+	a := &model.Assignment{Containers: []model.Container{web},
+		Networks: []model.NetworkSpec{{Name: net, IPv4Subnet: v4, Labels: e.labels(resolve.LabelNetwork, "default")}}}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.NetworkConflicts == nil || len(rep.NetworkConflicts) != 0 {
+		t.Fatalf("a free pin: conflicts %+v", rep.NetworkConflicts)
+	}
+	n, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := e.inspect(web.Name).State.StartedAt
+	route := netip.MustParsePrefix(v4)
+	e.d.HostNets = func(ctx context.Context) ([]HostNet, error) {
+		host, err := ReadHostNets(ctx)
+		return append(host, HostNet{Prefix: netip.PrefixFrom(route.Addr(), 25), Iface: "tun-test"}), err
+	}
+	rep, err = e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("an apply with the conflict: %v", err)
+	}
+	if want := []runtime.NetworkConflict{{Network: net, Range: v4}}; !slices.Equal(rep.NetworkConflicts, want) {
+		t.Errorf("conflicts = %+v, want %+v", rep.NetworkConflicts, want)
+	}
+	n2, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{})
+	if err != nil || n2.Network.ID != n.Network.ID {
+		t.Fatalf("the network was made again or removed (err %v)", err)
+	}
+	if st := e.inspect(web.Name).State; !st.Running || st.StartedAt != started {
+		t.Errorf("web was stopped or restarted: %+v", st)
+	}
+	e.d.HostNets = ReadHostNets
+	if rep, err = e.d.Apply(e.ctx, a); err != nil || len(rep.NetworkConflicts) != 0 {
+		t.Errorf("the route gone: conflicts %+v, %v", rep.NetworkConflicts, err)
+	}
+}
+
+// TestPinOverTheNodesLinkRefused: a pinned subnet over an address of the
+// node's own link is refused before anything is made, read live: the
+// network is not made, its app is held back with why, and the range is
+// reported in conflict.
+func TestPinOverTheNodesLinkRefused(t *testing.T) {
+	e := newEnv(t)
+	host, err := ReadHostNets(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nets, err := e.d.cli.NetworkList(e.ctx, client.NetworkListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridges := dockerBridges(nets.Items)
+	var link netip.Addr
+	for _, h := range host {
+		if h.Addr && !bridges[h.Iface] && h.Prefix.Addr().Is4() && h.Prefix.Addr().IsPrivate() && h.Prefix.Bits() == 32 {
+			link = h.Prefix.Addr()
+			break
+		}
+	}
+	if !link.IsValid() {
+		t.Skip("the node has no private IPv4 address of its own")
+	}
+	pin := netip.PrefixFrom(link, 30).Masked().String()
+	net := e.name("default")
+	web := e.web("h1")
+	web.Networks = []string{net}
+	a := &model.Assignment{Containers: []model.Container{web},
+		Networks: []model.NetworkSpec{{Name: net, IPv4Subnet: pin, Labels: e.labels(resolve.LabelNetwork, "default")}}}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil || !strings.Contains(rep.Held[web.Name], "overlaps what the node uses") {
+		t.Fatalf("pin %s over the node's %s: err = %v, held %q", pin, link, err, rep.Held)
+	}
+	if !slices.Contains(rep.NetworkConflicts, runtime.NetworkConflict{Network: net, Range: pin}) {
+		t.Errorf("conflicts %+v", rep.NetworkConflicts)
+	}
+	if e.exists(web.Name) {
+		t.Errorf("%s made on a refused network", web.Name)
+	}
+	if _, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{}); err == nil {
+		t.Errorf("network %s made over the node's link", net)
+	}
 }
 
 func TestPortConflictNamesHolder(t *testing.T) {
@@ -540,12 +685,12 @@ func TestErrorsNeverIncludeEnv(t *testing.T) {
 	c := e.web("h1")
 	c.Image = "busybox:sheerglass-no-such-tag-" + e.id
 	c.Env = map[string]string{"DATABASE_URL": "postgres://u:" + sentinel + "@db/x"}
-	rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}})
-	if err == nil {
-		t.Fatal("apply of a missing image succeeded")
+	rep, err := applySettled(t, e.d, &model.Assignment{Containers: []model.Container{c}})
+	if err != nil || rep.Held[c.Name] == "" || runtime.Waits(rep.Held[c.Name]) {
+		t.Fatalf("apply of a missing image: err %v, held %q; want its app held back", err, rep.Held)
 	}
-	t.Logf("error: %v", err)
-	if strings.Contains(err.Error(), sentinel) || strings.Contains(fmt.Sprintf("%+v", rep), sentinel) {
+	t.Logf("held: %v", rep.Held[c.Name])
+	if strings.Contains(rep.Held[c.Name], sentinel) || strings.Contains(fmt.Sprintf("%+v", rep), sentinel) {
 		t.Fatalf("env value leaked: err %q report %+v", err, rep)
 	}
 }
@@ -708,4 +853,10 @@ func TestSweepableNeedsATestNameAndItsLabel(t *testing.T) {
 			t.Errorf("sweepable(%q, %v) = %v, want %v", c.name, c.labels, got, c.want)
 		}
 	}
+}
+
+// testLookup resolves every host to a documentation address, clear of the
+// ranges the tests pin.
+func testLookup(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
 }

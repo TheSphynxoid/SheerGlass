@@ -28,6 +28,9 @@ type imageDaemon struct {
 	have   map[string]bool
 	refuse map[string]bool
 	pulls  []string
+	// ids, when it names a ref, is the id of its image now (another
+	// image took the tag); imageID(ref) otherwise.
+	ids map[string]string
 }
 
 func imageID(ref string) string     { return "sha256:id-" + ref }
@@ -64,7 +67,11 @@ func (f *imageDaemon) client(t *testing.T) *client.Client {
 				w.Write([]byte(`{"message":"No such image"}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"Id": imageID(ref), "RepoDigests": []string{imageDigest(ref)}})
+			id := imageID(ref)
+			if f.ids[ref] != "" {
+				id = f.ids[ref]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "RepoDigests": []string{imageDigest(ref)}})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"message":"unexpected"}`))
@@ -127,7 +134,7 @@ func TestEnsureImagesReportsWhatItHas(t *testing.T) {
 		{Name: "c", Image: "fresh:1", Labels: org("o2")},
 		{Name: "d", Image: "broken:1", Labels: org("o1")},
 	}
-	images, err := d.ensureImages(context.Background(), cs)
+	images, err := ensureImages(t, d, cs)
 	if err == nil || !strings.Contains(err.Error(), "container d") {
 		t.Fatalf("err = %v, want container d's pull failure", err)
 	}
@@ -145,10 +152,9 @@ func TestEnsureImagesReportsWhatItHas(t *testing.T) {
 	}
 }
 
-// A container whose organisation was refused an image on the node, or
-// was never checked for it because an organisation before it was
-// refused, has no image use: another organisation's access never stands
-// for its own.
+// A container whose organisation was refused an image on the node has no
+// image use, whatever the order: another organisation's access, or
+// refusal, never stands for its own.
 func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
 	org := func(o string) map[string]string { return map[string]string{resolve.LabelOrg: o} }
 	for _, c := range []struct {
@@ -157,7 +163,7 @@ func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
 		want  []string
 	}{
 		{"refused after the owner", []string{"default", "o-acme"}, []string{"present:1/default"}},
-		{"refused first, the owner never checked", []string{"o-acme", "default"}, nil},
+		{"refused first, the owner still checked", []string{"o-acme", "default"}, []string{"present:1/default"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// The registry check (distribution inspect) is refused.
@@ -170,7 +176,7 @@ func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
 			for i, o := range c.order {
 				cs = append(cs, model.Container{Name: fmt.Sprint("c", i), Image: "present:1", Labels: org(o)})
 			}
-			images, err := d.ensureImages(context.Background(), cs)
+			images, err := ensureImages(t, d, cs)
 			if err == nil {
 				t.Fatal("o-acme used the image without access")
 			}

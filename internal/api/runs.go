@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +36,8 @@ import (
 // cleared. The node reports the start, posts the output in chunks at their
 // byte offset, and reports the end once. Owners follow the output by
 // offset with a long-poll. Run records, listings, audit entries and errors
-// carry env and secret names, never their values.
+// carry env and secret names, never their values. The command is in the run
+// alone: an audit entry has its program and a fingerprint.
 
 const (
 	// maxRunChunk caps one output chunk the node posts.
@@ -100,11 +103,23 @@ func runRecordErr(err error) error {
 // run's env): logs.read on its app, and secrets.read too when r's env held
 // a secret: secrets the run was given, or its service's own (its
 // secrets, and env from a secret or a resource's secret output), which
-// every run of the service carries. Membership of the org is checked on
-// top of it (memberOnly).
+// every run of the service carries. Output that needs secrets.read needs,
+// from a web session, a recent proof of its person too (needProof), as a
+// secret's value does. Membership of the org is checked on top of it
+// (memberOnly).
 func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) error {
 	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
 		return runRecordErr(err)
+	}
+	if r.QueryFP != "" {
+		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) && se.Kind == KindForbidden {
+				return serviceErr(KindForbidden, "this run's output is a database's content: reading it needs the %s permission", authz.SecretsRead)
+			}
+			return runRecordErr(err)
+		}
+		return s.needProof(ctx, a)
 	}
 	if len(r.SecretNames) > 0 || s.serviceHoldsSecrets(ctx, a.Org, r.App, r.Service) {
 		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
@@ -114,6 +129,7 @@ func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) er
 			}
 			return runRecordErr(err)
 		}
+		return s.needProof(ctx, a)
 	}
 	return nil
 }
@@ -155,6 +171,8 @@ type runOpts struct {
 	// inTx, if set, runs in the transaction that stores the run (the
 	// scheduler saves the job's last fire there).
 	inTx func(*store.Store) error
+	// queryFP marks a database query (DBQuery): its SQL's fingerprint.
+	queryFP string
 }
 
 // runInputs is what resolving a service of an app needs, read from the
@@ -204,7 +222,7 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	if err != nil {
 		return nil, err
 	}
-	current, err := s.appNodeIDs(ctx, sc, app)
+	current, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +259,9 @@ func liveImages(ctx context.Context, sc *store.Scoped, app string, deps []store.
 	if errors.Is(err, store.ErrNotFound) {
 		return live, nil
 	}
+	if unreadable(err) {
+		return live, nil // the images its spec named are not known: a change to one shows as a change
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -265,17 +286,25 @@ func (ri *runInputs) serviceSetup(ctx context.Context, service, image string) (r
 }
 
 // appNodeIDs are the nodes holding app's live fragments, read through sc:
-// none for an app outside sc's apps.
-func (s *Service) appNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
-	frags, err := appFragments(ctx, sc, app)
+// none for an app outside sc's apps. It opens no fragment, so a deploy
+// replaces one that can't be opened.
+func appNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT node_id FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
+		ORDER BY node_id`, sql.Named("app", app))
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var out []string
-	for _, f := range frags {
-		out = append(out, f.node)
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // handleStartRun answers POST /v1/apps/{app}/runs (Service.StartRun).
@@ -297,7 +326,7 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request, p princi
 }
 
 // StartRun queues a one-off run of req.Command in a container of
-// req.Service of app, audits run.started (names only) and wakes the node.
+// req.Service of app, audits run.started (names only, and of the command its program) and wakes the node.
 // It refuses, in order: an unknown app or service (KindNotFound); no live
 // image and none given (KindConflict); an empty command or one with NUL
 // (KindInvalid); a bad env name, one the service lists as a secret, or a
@@ -404,6 +433,13 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err != nil {
 		return RunInfo{}, err
 	}
+	if len(req.Secrets) > 0 && o.trigger == store.TriggerManual {
+		// A command given secrets can print them: from a web session, as
+		// showing one does (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return RunInfo{}, err
+		}
+	}
 	s.heldHook(heldRead, app)
 	// 1. The app and the service.
 	ri, err := s.runInputs(ctx, sc, app)
@@ -422,6 +458,13 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		}
 	} else if err := checkRunForm(image); err != nil {
 		return RunInfo{}, err
+	} else if err := checkRunImage(image); err != nil {
+		return RunInfo{}, err
+	}
+	// The live image too: one stored before the rule may hold a password.
+	// Its form is the app's own (an app stored with an odd image goes on).
+	if !plainImageRef.MatchString(image) {
+		return RunInfo{}, serviceErr(KindInvalid, "the image %s", oddAt)
 	}
 	envNames := slices.Sorted(maps.Keys(req.Env))
 	// 3. The secrets, checked through the vault; the values are discarded.
@@ -454,7 +497,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			return RunInfo{}, err
 		}
 	}
-	held, err := s.appNodeIDs(ctx, sc, app)
+	held, err := appNodeIDs(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -473,10 +516,14 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		Org: a.Org, ID: id, App: app, Service: req.Service, Job: o.job, Trigger: o.trigger, Actor: a.Name,
 		NodeID: setup.NodeID, Image: image, Command: slices.Clone(req.Command), EnvNames: envNames,
 		SecretNames: secretNames, PendingEnv: maps.Clone(req.Env), Timeout: timeout, State: store.RunQueued,
-		CreatedAt: o.at,
+		CreatedAt: o.at, QueryFP: o.queryFP,
 	}
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = time.Now()
+	}
+	fp, err := s.commandFingerprint(ctx, a.Org, appID, run.Service, run.Command)
+	if err != nil {
+		return RunInfo{}, err
 	}
 	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
@@ -494,7 +541,8 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if o.trigger == store.TriggerSchedule {
 			return nil // audited only if it fails (finishRun)
 		}
-		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": image, "command": run.Command,
+		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": shownImage(image),
+			"program": audit.Program(run.Command), "command_fp": fp,
 			"env": nonNil(envNames), "secrets": nonNil(secretNames), "timeout": timeout.String(), "trigger": o.trigger,
 			"node": setup.NodeID}
 		if o.job != "" {
@@ -509,6 +557,25 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	}
 	s.wake.notify(nodeKey(setup.NodeID)) // the node fetches it now, not at its next poll
 	return runInfo(run), nil
+}
+
+// hashAuditCommand is what an audit entry's command_fp is of.
+const hashAuditCommand = "audit-command"
+
+// commandFingerprint tells in org's audit log whether two runs of a service had
+// the same command. It is keyed: without the server nobody can test a guess
+// with it. And it is bound to the app, by its id, and the service: who may run
+// commands in one app can't test a guess of another's by running it.
+func (s *Service) commandFingerprint(ctx context.Context, org, appID, service string, argv []string) (string, error) {
+	k, err := s.st.HashKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal([]any{org, appID, service, argv})
+	if err != nil {
+		return "", err
+	}
+	return k.Hash(hashAuditCommand, string(b)), nil
 }
 
 func nonNil(v []string) []string {
@@ -533,8 +600,20 @@ func runInfo(r store.Run) RunInfo {
 		Command: nonNil(r.Command), EnvNames: nonNil(r.EnvNames), SecretNames: nonNil(r.SecretNames),
 		State: r.State, ExitCode: r.ExitCode, Error: r.Error,
 		CreatedAt: timePtr(r.CreatedAt), StartedAt: timePtr(r.StartedAt), FinishedAt: timePtr(r.FinishedAt),
-		OutputLen: r.OutputLen,
+		OutputLen: r.OutputLen, Query: r.QueryFP != "", QueryFingerprint: r.QueryFP,
 	}
+}
+
+// shownRunInfo is r as a reads it: a database query's command, fingerprint
+// and output length only for whoever holds secrets.read on its app; anyone
+// else sees that it exists and its state.
+func (s *Service) shownRunInfo(ctx context.Context, a Actor, r store.Run) RunInfo {
+	info := runInfo(r)
+	if r.QueryFP != "" && s.can(ctx, a, authz.SecretsRead, r.App) != nil {
+		info.Command, info.EnvNames, info.SecretNames = []string{}, []string{}, []string{}
+		info.QueryFingerprint, info.OutputLen, info.Error = "", 0, ""
+	}
+	return info
 }
 
 // runFinished reports whether state is an end state.
@@ -632,7 +711,7 @@ func (s *Service) Runs(ctx context.Context, a Actor, app, job string) ([]RunInfo
 	}
 	out := make([]RunInfo, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, runInfo(r))
+		out = append(out, s.shownRunInfo(ctx, a, r))
 	}
 	return out, nil
 }
@@ -664,7 +743,7 @@ func (s *Service) RunInfo(ctx context.Context, a Actor, id string) (RunInfo, err
 	if err != nil {
 		return RunInfo{}, err
 	}
-	return runInfo(r), nil
+	return s.shownRunInfo(ctx, a, r), nil
 }
 
 // handleRunOutput answers GET /v1/runs/{id}/output?from=&wait=
@@ -896,6 +975,12 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			return NodeRuns{}, err
 		}
 	}
+	// What is sent of an organisation goes only to a node whose key it
+	// approved (unheldOrgs).
+	open, held, err := s.unheldOrgs(ctx, nodeID, orgs)
+	if err != nil {
+		return NodeRuns{}, err
+	}
 	pending, err := nc.PendingRuns(ctx)
 	if err != nil {
 		return NodeRuns{}, err
@@ -905,6 +990,7 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 	for _, r := range pending {
 		switch {
 		case r.State == store.RunRunning:
+			// Sent whatever the hold (unheldOrgs): the run's id alone.
 			out.Stops = append(out.Stops, r.ID)
 			continue
 		case r.StopRequested:
@@ -914,6 +1000,13 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			continue
 		case !r.FetchedAt.IsZero():
 			continue // delivered already; the node reports it
+		case held[r.Org]:
+			if err := s.endRun(ctx, nc, r.Org, r.ID, store.RunFailed, keyHeldWhy); err != nil {
+				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
+			}
+			continue
+		case r.Unopened:
+			continue // its key may be back before it runs out
 		case limit >= 0 && len(out.Runs) >= limit:
 			continue // no free slot: stays queued
 		}
@@ -932,7 +1025,10 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			continue
 		}
 		nr, why, err := s.prepareRun(ctx, inputs, r, now)
-		if err != nil {
+		switch {
+		case errors.Is(err, store.ErrKeyHeld):
+			why = "the node re-registered with a new key that awaits approval, and is sent nothing until it is approved"
+		case err != nil:
 			log.Printf("sheerglassd: run %s: prepare: %v", r.ID, err)
 			why = "could not prepare the run: internal error"
 		}
@@ -949,8 +1045,8 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 		}
 		out.Runs = append(out.Runs, nr)
 	}
-	out.Copies = s.copies.take(orgs, nodeID) // last: a failure above loses none
-	out.Logs = s.logReads.take(orgs, nodeID)
+	out.Copies = s.copies.take(open, nodeID) // last: a failure above loses none
+	out.Logs = s.logReads.take(open, nodeID)
 	return out, nil
 }
 
@@ -968,6 +1064,9 @@ func (s *Service) endRun(ctx context.Context, nc *store.NodeScoped, org, id, sta
 // prepareRun resolves r's container. why is set (names only, never a
 // value) when the run cannot be prepared; err is for store failures.
 func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, r store.Run, now time.Time) (NodeRun, string, error) {
+	if r.Damaged {
+		return NodeRun{}, "could not prepare the run: its stored command or env can't be read; start it again", nil
+	}
 	// Keyed by organisation and app: two organisations a node serves may
 	// each have an app of the name.
 	key := r.Org + "\x00" + r.App
@@ -995,7 +1094,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	}
 	setup, err := ri.serviceSetup(ctx, r.Service, r.Image)
 	if err != nil {
-		return NodeRun{}, "could not prepare the run: " + redact.Env(err.Error(), r.PendingEnv), nil
+		return NodeRun{}, "could not prepare the run: " + redact.Secrets(err.Error(), slices.Collect(maps.Values(r.PendingEnv))...), nil // every --env value is secret
 	}
 	if setup.NodeID != r.NodeID {
 		return NodeRun{}, "could not prepare the run: the app's placement changed since its last deploy; redeploy first", nil

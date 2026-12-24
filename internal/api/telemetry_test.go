@@ -78,10 +78,11 @@ func TestDeployAddsTelemetryPlatform(t *testing.T) {
 			t.Errorf("%s log = %+v, want fluentd", c.Name, c.Log)
 		}
 		want := c
+		want.Labels = maps0(c.Labels)
 		if err := resolve.SetConfigHash(&want); err != nil {
 			t.Fatal(err)
 		}
-		if c.ConfigHash != want.ConfigHash || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
+		if c.ConfigHash != keyedOf(t, f.st, want.ConfigHash) || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
 			t.Errorf("%s config hash is stale", c.Name)
 		}
 	}
@@ -426,19 +427,39 @@ func TestLogsFollowStaysOpenWithNoNodeHoldingTheApp(t *testing.T) {
 	}
 }
 
-// A followed log stream ends once its token is revoked, or its account
-// stops being a member, while the stream is open.
+// A followed log stream stays open, and carries what comes, over several
+// checks of its access while that access holds; it ends once its token is
+// revoked, or its account stops being a member, while the stream is open.
 func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
+	var more atomic.Pointer[chan struct{}] // closed: the store sends its second line
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"_time":"2026-12-02T10:00:00Z","_msg":"first","sheerglass.service":"web"}`+"\n")
 		w.(http.Flusher).Flush()
+		select {
+		case <-*more.Load():
+			io.WriteString(w, `{"_time":"2026-12-02T10:00:01Z","_msg":"second","sheerglass.service":"web"}`+"\n")
+			w.(http.Flusher).Flush()
+		case <-r.Context().Done():
+			return
+		}
 		<-r.Context().Done()
 	}))
 	t.Cleanup(hs.Close)
 	conf := telemetryConf
 	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
-	f.srv.Service().logsRecheck = 20 * time.Millisecond
+	svc := f.srv.Service()
+	svc.logsRecheck = 20 * time.Millisecond
+	var passed, failed atomic.Int64
+	count := func(ok bool) {
+		if ok {
+			passed.Add(1)
+		} else {
+			failed.Add(1)
+		}
+	}
+	svc.afterLogsRecheck.Store(&count)
+	t.Cleanup(func() { svc.afterLogsRecheck.Store(nil) })
 	deployGalerie(t, f)                                   // the store is read by its containers' names
 	vic := memberActor(t, f.st, org, "vic", RoleDeployer) // a viewer reads no logs
 	for _, tc := range []struct {
@@ -457,6 +478,10 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ch := make(chan struct{})
+			more.Store(&ch)
+			passed.Store(0)
+			failed.Store(0)
 			tok := putToken(t, f.st, org, vic.Account, kindPersonal, tc.name, []string{"read"}, time.Time{})
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
 			defer cancel()
@@ -465,15 +490,23 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rc.Close()
-			line := make([]byte, len("2026-12-02T10:00:00Z web first\n"))
-			if _, err := io.ReadFull(rc, line); err != nil {
-				t.Fatalf("first line: %v", err)
+			br := bufio.NewReader(rc)
+			if l, err := br.ReadString('\n'); err != nil || l != "2026-12-02T10:00:00Z web first\n" {
+				t.Fatalf("first line %q, %v", l, err)
 			}
-			// Still allowed: the stream stays open over several checks.
-			time.Sleep(100 * time.Millisecond)
+			// While access holds: open over several checks, which all pass,
+			// and a line that comes after them is carried.
+			testwait.For(t, "three checks of the stream's access", func() bool { return passed.Load() >= 3 })
+			close(ch)
+			if l, err := br.ReadString('\n'); err != nil || l != "2026-12-02T10:00:01Z web second\n" {
+				t.Fatalf("a line after the checks: %q, %v (the stream ended while access held?)", l, err)
+			}
+			if n := failed.Load(); n != 0 {
+				t.Fatalf("%d checks failed while access held", n)
+			}
 			tc.end(tok)
 			done := make(chan error, 1)
-			go func() { _, err := io.Copy(io.Discard, rc); done <- err }()
+			go func() { _, err := io.Copy(io.Discard, br); done <- err }()
 			select {
 			case <-done:
 				if ctx.Err() != nil {
@@ -481,6 +514,9 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 				}
 			case <-time.After(testwait.Ceiling):
 				t.Fatal("the stream stayed open after access ended")
+			}
+			if failed.Load() == 0 {
+				t.Error("the stream ended, but not by a failed check of its access")
 			}
 		})
 	}

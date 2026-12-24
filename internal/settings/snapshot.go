@@ -112,6 +112,15 @@ type Snapshot struct {
 	NotifyAllowedPrivateHosts []string
 	// Cleanup is the nodes' image cleanup (cleanup.*, server).
 	Cleanup Cleanup
+	// Unread are the keys whose stored value can't be opened, at their
+	// default here (Store.Repairing). A snapshot in use has none.
+	Unread []string
+	// Loose are the keys whose stored value is written in a form a save
+	// now refuses (a key in another case, or given twice: saved before
+	// v0.20.0). Each is read as that release read it, once, and every
+	// reader of it reads that one value (Row.Loose); saving it again
+	// stores it as a save writes it.
+	Loose []string
 }
 
 // Cleanup is when and how much each node's agent cleans up: Time is HH:MM
@@ -131,6 +140,12 @@ type Cleanup struct {
 // set, and its value is not kept. Each value is validated on its own, and
 // then the cross-key rules run (Check). Errors name the key.
 func Build(values map[string]json.RawMessage, secretsSet map[string]bool) (*Snapshot, error) {
+	return build(values, secretsSet, nil)
+}
+
+// build is Build, with the keys in stored read as stored values are
+// (Entry.lax): a value saved before, not one a save brings.
+func build(values map[string]json.RawMessage, secretsSet map[string]bool, stored []string) (*Snapshot, error) {
 	var errs []error
 	for _, k := range sortedKeys(values) {
 		if _, ok := index[k]; !ok {
@@ -161,7 +176,11 @@ func Build(values map[string]json.RawMessage, secretsSet map[string]bool) (*Snap
 			}
 			r = e.defaultJSON()
 		}
-		v, err := e.parse(r)
+		parse := e.parse
+		if e.lax != nil && slices.Contains(stored, e.Key) {
+			parse = e.lax
+		}
+		v, err := parse(r)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", e.Key, err))
 			continue

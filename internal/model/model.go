@@ -20,6 +20,29 @@ type Assignment struct {
 	// SealedTo is the key id (see package seal) of the node key the secret
 	// values in this assignment are sealed to; empty when none are.
 	SealedTo string `json:"sealed_to,omitempty"`
+	// Stats, on the telemetry node of an agent that announced stats=1, is
+	// where the agent sends its containers' figures: VictoriaMetrics on
+	// 127.0.0.1. nil elsewhere, and for an older agent.
+	Stats *StatsTarget `json:"stats,omitempty"`
+	// Reaches is what the control plane on the box reaches beyond it, on
+	// a node of the box's: no pin there may take it (the host of its own
+	// backup target). A Reach with no Host is one that can't be told, and
+	// no pin there is made.
+	Reaches []Reach `json:"reaches,omitempty"`
+}
+
+// Reach is a host the control plane reaches, and what it is.
+type Reach struct {
+	Host string `json:"host,omitempty"`
+	What string `json:"what"`
+}
+
+// StatsTarget is VictoriaMetrics' port on the node's loopback address.
+type StatsTarget struct {
+	Port int `json:"port"`
+	// Host is the node's name, the host_name every figure carries, as
+	// sg-otel's did.
+	Host string `json:"host"`
 }
 
 // RegistryAuth is a registry login: Host is the registry host (ghcr.io).
@@ -132,6 +155,11 @@ type Container struct {
 	// renames it, live, to Name; "" when no rename is pending. It is part
 	// of neither config hash: a rename changes no container.
 	PriorName string `json:"prior_name,omitempty"`
+	// AppID is the id of the app the container is of ("" for the box's
+	// own), which a rename or a move keeps: the node knows its containers'
+	// apps by it. It is set when the node's assignment is composed, never
+	// stored in a fragment, and is part of neither config hash.
+	AppID string `json:"app_id,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

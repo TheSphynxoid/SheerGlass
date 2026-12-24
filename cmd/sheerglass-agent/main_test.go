@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -24,12 +23,13 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func TestJoinRegistersAndWritesToken(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ type controlPlane struct {
 
 func newControlPlane(t *testing.T) *controlPlane {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ type keyPlane struct {
 
 func newKeyPlane(t *testing.T) *keyPlane {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,11 +342,7 @@ func newKeyPlane(t *testing.T) *keyPlane {
 	kp := &keyPlane{}
 	// A poll says rolling=1, which recomposes the node: that reads the
 	// vault (the local backup target's password).
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	h := api.New(api.Options{Store: st, Audit: log, Vault: vault, PollTimeout: 100 * time.Millisecond}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/assignment") {

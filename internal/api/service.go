@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+	"github.com/TheSphynxoid/sheerglass/internal/textcap"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -80,8 +83,12 @@ type Options struct {
 	// ReleaseHTTP is the client of the on-demand release check; nil means
 	// a plain client (tests inject one).
 	ReleaseHTTP *http.Client
-	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
+	// Now is the clock of sign-in limits and TOTP; nil means time.Now.
 	Now func() time.Time
+	// AttemptClock times the waits of sign-in attempts after failures
+	// (signin.go); nil means the real clock. Tests set one that does not
+	// wait.
+	AttemptClock clock.Clock
 	// RenameWake is sent to (never blocking) when the prefix rename has
 	// something to do now (rename.go): sheerglassd's rename loop runs a
 	// pass. nil: no wake is sent.
@@ -96,10 +103,19 @@ type Options struct {
 	// NotifyResolver looks up the hosts notifications are sent to (nil:
 	// the system's). Tests set a fake, so they never do real DNS.
 	NotifyResolver notify.Resolver
+	// AtRest is what the server knows of its machine for the encryption
+	// page (encryption.go).
+	AtRest AtRestHost
 }
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	refused        refusalTally // refused sign-ins written once a window (auditSignInRefusal)
+	refusedWrites  refusalTally // refused writes written once a window (auditRefusal)
+	attemptsPruned atomic.Int64 // when pruneAttempts last ran (unix ns)
+	// getenv reads the server's environment (os.Getenv); tests replace it.
+	getenv func(string) string
+
 	// badSpecs are the stored spec versions the cleanup history could not
 	// read ("<org>/<app>/<version>"), each logged once.
 	badSpecs sync.Map
@@ -108,6 +124,9 @@ type Service struct {
 	deploying deploys
 	// refusals are the agents' deploys refused lately (auditAgentRefusal).
 	refusals agentRefusals
+	// refusedTokens is when each node last polled with a token this server
+	// doesn't know (nodeTokenRefused).
+	refusedTokens refusedNodeTokens
 
 	// boundaryMu orders the saves and revokes whose checks read another
 	// organisation's state: a cloudflare.zones save (no zone in two
@@ -133,7 +152,10 @@ type Service struct {
 	ignored      []string
 	version      string
 	updatePaths  UpdatePaths
-	publicListen string // Options.PublicListen
+	atRest       AtRestHost // Options.AtRest
+	tpm          tpmOnce    // atRest.TPM's answer
+	zoneCount    zoneCount  // the encryption page's count of unmanaged zones
+	publicListen string     // Options.PublicListen
 	updateMu     sync.Mutex
 	releaseHTTP  *http.Client
 	latestCache  latestCache
@@ -155,11 +177,15 @@ type Service struct {
 	publicAct    *PublicActivity  // Options.PublicActivity
 	publicWatch  atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
 	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
+	damagedSeen  sync.Map         // damaged records already logged (damaged.go)
 	renames      renameState      // the prefix rename's lock and sends (rename.go)
 	renameWake   chan struct{}    // Options.RenameWake
 	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
+	nameKey      [32]byte         // keys the counts of names no account has (unknownSubject); memory only
+	strangers    strangerQueues   // the codes from new places, by account and listener (strangers.go)
+	plainSeen    sync.Map         // node id -> whether its last poll was plain HTTP from elsewhere (notePlainHTTP)
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.
 	pwChecks, pwEvaluated, pwHashes atomic.Int64
@@ -167,9 +193,13 @@ type Service struct {
 	// clk times the waits of long-polls (assignments, run output), of a
 	// copy-out and a past log read for their nodes, and a follow's checks
 	// and backoff (waitClock); nil means clock.Real. Tests set a fake. It
-	// is not clock (Options.Now, the clock of sign-in, lockout and TOTP,
+	// is not clock (Options.Now, the clock of sign-in limits and TOTP,
 	// read through now()): a fake here moves only the waits it times.
 	clk clock.Clock
+	// attemptClk times the waits of sign-in attempts (beginAttempt):
+	// Options.AttemptClock; nil means waitClock. Tests set one that records
+	// them.
+	attemptClk clock.Clock
 	// readLock, when set (tests), tells of UpdatePaths.Lock and CheckLock in
 	// place of upgrade.ReadLock.
 	readLock func(string) upgrade.LockState
@@ -190,6 +220,8 @@ type Service struct {
 	// audited is which reads were written to the platform log lately
 	// (platformoverview.go).
 	audited auditedReads
+	// audits is what the checks of the audit logs remember.
+	audits auditWatch
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -206,12 +238,15 @@ type Service struct {
 	beforeDeployTx      atomic.Pointer[func()]
 	afterDeployCommit   atomic.Pointer[func()]                  // Deploy, after its transaction commits and before it publishes
 	beforeGrantTx       atomic.Pointer[func()]                  // CreateToken and putInvite, before their transaction
+	beforePasswordTx    atomic.Pointer[func()]                  // ChangePassword, after the proof and before its transaction
+	beforeSignInIssue   atomic.Pointer[func()]                  // signInToken and platformToken, before their transaction
 	beforeHeldTx        atomic.Pointer[func(stage, app string)] // node work held while its app changes (heldHook): after its id read, and before its transaction
 	beforeTicketTx      atomic.Pointer[func()]                  // useTicket, after its checks and before its transaction
 	beforeBackfillWrite atomic.Pointer[func() error]            // backfillFragment, before its write; an error fails it
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
+	afterLogsRecheck    atomic.Pointer[func(ok bool)]    // a followed log stream, after each check of its principal
 
 	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
 	// step.
@@ -225,11 +260,13 @@ type Service struct {
 // NewService returns a Service over opts.
 func NewService(opts Options) *Service {
 	s := &Service{
-		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
+		refusedWrites: refusalTally{groupKeys: maxRefusedKeysPerCaller},
+		st:            opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
+		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, atRest: opts.AtRest, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
+		poll: opts.PollTimeout, clock: opts.Now, attemptClk: opts.AttemptClock, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
+	rand.Read(s.nameKey[:]) // never fails (crypto/rand)
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
 			return settings.Build(nil, nil)
@@ -238,6 +275,7 @@ func NewService(opts Options) *Service {
 	if s.poll <= 0 {
 		s.poll = DefaultPollTimeout
 	}
+	s.getenv = os.Getenv
 	s.edgeGW.load(opts.EdgeGatewaysFile)
 	s.publicAct = opts.PublicActivity
 	s.publicWatch.Store(s.now().UnixNano())
@@ -438,11 +476,13 @@ func (e *ServiceError) code() string {
 
 // serviceErrCode is serviceErr with a specific code.
 func serviceErrCode(k Kind, code, format string, args ...any) error {
-	return &ServiceError{Kind: k, Code: code, Message: fmt.Sprintf(format, args...)}
+	return &ServiceError{Kind: k, Code: code, Message: textcap.Cut(fmt.Sprintf(format, args...))}
 }
 
+// serviceErr makes the error a caller is answered, bounded (textcap): its
+// text can quote what was sent.
 func serviceErr(k Kind, format string, args ...any) error {
-	return &ServiceError{Kind: k, Message: fmt.Sprintf(format, args...)}
+	return &ServiceError{Kind: k, Message: textcap.Cut(fmt.Sprintf(format, args...))}
 }
 
 // ErrorStatus maps err to an HTTP status and a message for the client: a
@@ -461,7 +501,7 @@ func errorAnswer(err error) (int, ErrorBody) {
 	var se *ServiceError
 	if errors.As(err, &se) {
 		if code := se.Kind.status(); code != http.StatusInternalServerError {
-			body := ErrorBody{Error: se.Message, Code: se.code()}
+			body := ErrorBody{Error: textcap.Cut(se.Message), Code: se.code()}
 			if se.OldName {
 				body.RenamedTo = &se.RenamedTo
 			}

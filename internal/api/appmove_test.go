@@ -3,7 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -19,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // MoveApp (Task 10): the move of the default organisation's galerie into
@@ -217,7 +221,7 @@ func TestMoveStopsNoContainer(t *testing.T) {
 // movedFragments is app's stored fragments in acme, by node.
 func movedFragments(t *testing.T, r *moveRig, app string) map[string]string {
 	t.Helper()
-	rows, err := store.Unscoped(r.st, "test: a moved app's stored fragments, as stored").QueryContext(context.Background(),
+	rows, err := storetest.Read(t, r.st).QueryContext(context.Background(),
 		`SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, r.acme.ID, app)
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +402,7 @@ func TestMoveRecordsFollow(t *testing.T) {
 		`INSERT INTO imports (org_id, id, node_id, app, resource, spec, actor, created_at, done_at, ok) VALUES ('` + org + `', 'im-1', 'n', 'galerie', 'db', '{}', 'owner', 1, 2, 1)`,
 		`INSERT INTO job_state (org_id, app, job, last_fire) VALUES ('` + org + `', 'galerie', 'nightly', 1)`,
 	} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
+		if err := storetest.Exec(ctx, r.st, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -524,8 +528,9 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 	r := newMoveRig(t, nil)
 	ctx := context.Background()
-	var ciphers []string
-	rows, err := store.Unscoped(r.st, "test: the app's ciphertexts").QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
+	ciphers := storedCiphertexts(t, r.st)
+	var opened []string
+	rows, err := storetest.Read(t, r.st).QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,10 +539,10 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 		if err := rows.Scan(&c); err != nil {
 			t.Fatal(err)
 		}
-		ciphers = append(ciphers, string(c))
+		opened = append(opened, string(c))
 	}
 	rows.Close()
-	if len(ciphers) == 0 {
+	if len(opened) == 0 {
 		t.Fatal("fixture: galerie has no secret")
 	}
 	c := testClient(t, r.http.URL, putToken(t, r.st, org, r.olga.ID, kindPersonal, "laptop", []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{}))
@@ -559,7 +564,8 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acme's local backup password after the move: %v", err)
 	}
-	canaries := append([]string{sessionSecret, dbPassword, b2Password, acmeB2Password, dPullToken, acmePullToken, tunnelToken, localPW}, ciphers...)
+	canaries := append([]string{sessionSecret, dbPassword, b2Password, acmeB2Password, dPullToken, acmePullToken, tunnelToken, localPW}, opened...)
+	canaries = append(append(canaries, ciphers...), storedCiphertexts(t, r.st)...)
 	texts := map[string]string{
 		"the answers":                          strings.Join(answers, "\n"),
 		"the plan":                             toJSON(t, p),
@@ -575,6 +581,36 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 			}
 		}
 	}
+}
+
+// storedCiphertexts is every encrypted value in the vault as it is stored
+// now, in each form a message could carry it: raw, hex, base64, %v and %q
+// (that one in JSON too). A move or
+// a rename encrypts an app's values again, so ask before and after.
+func storedCiphertexts(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := store.Unscoped(st, "look for ciphertexts in output").QueryContext(context.Background(), `SELECT value_enc FROM secrets`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		quoted := strings.Trim(fmt.Sprintf("%q", b), `"`)
+		out = append(out, strings.Trim(fmt.Sprintf("%v", b), "[]"), quoted, strings.Trim(toJSON(t, quoted), `"`), string(b), hex.EncodeToString(b), strings.ToUpper(hex.EncodeToString(b)),
+			base64.RawStdEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
+		t.Fatal("fixture: the vault is empty")
+	}
+	return out
 }
 
 // TestMoveRefusesChangedPlan: a move whose plan changed since it was made
@@ -723,5 +759,38 @@ func TestMoveSettleOutlivesTheRequest(t *testing.T) {
 	}
 	if res.State != "" {
 		t.Errorf("state %q after the client went: the settle ended with its context", res.State)
+	}
+}
+
+// From a web session, a move needs the proof of its person (needProof): the
+// app's secrets go with it into the other organisation, whose members then
+// read them. Its plan does not; a token is never asked.
+func TestMoveFromAWebSessionNeedsTheProof(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	now := r.svc.now()
+	for _, s := range []struct {
+		hash   string
+		proved bool
+	}{{"lapsed", false}, {"proved", true}} {
+		if err := r.st.PutSession(ctx, org, r.olga.ID, s.hash, now, now.Add(-time.Hour), now.Add(-time.Hour), s.proved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui := r.op
+	ui.Source, ui.SessionHash = SourceUI, "lapsed"
+	p, err := r.svc.PlanMove(ctx, ui, "galerie", MoveRequest{To: "acme"})
+	if err != nil {
+		t.Fatalf("a plan from a lapsed session: %v", err)
+	}
+	if _, err := r.svc.MoveApp(ctx, ui, "galerie", MoveRequest{To: "acme", Plan: p.Digest}); !errors.Is(err, ErrProofNeeded) {
+		t.Fatalf("a move from a lapsed session = %v, want the proof asked for", err)
+	}
+	if !galerieSecretIn(t, r, org, "galerie") {
+		t.Fatal("the refused move moved the app")
+	}
+	ui.SessionHash = "proved"
+	if _, err := r.svc.MoveApp(ctx, ui, "galerie", MoveRequest{To: "acme", Plan: p.Digest}); err != nil {
+		t.Fatalf("a move from a proved session: %v", err)
 	}
 }

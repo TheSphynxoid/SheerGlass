@@ -53,6 +53,9 @@ func overviewNode(t *testing.T, f *secretsFixture) (*api.Client, string) {
 		t.Fatal("galerie has no volume")
 	}
 	if err := c.Report(ctx, n.ID, api.Report{Generation: a.Generation, Volumes: vols, Containers: []api.ContainerState{
+		// Every container of the assignment: one the node lacks would end
+		// the deployment failed.
+		{Name: galerieName(t, f, "db"), State: "running"},
 		{Name: galerieName(t, f, "api"), State: "running", Health: "healthy"},
 		{Name: galerieName(t, f, "web"), State: "running"},
 		{Name: galerieName(t, f, "caddy"), State: "restarting"},

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // The leak test: every exported method of the scoped handle and of the
@@ -93,11 +95,89 @@ func appRow(sc *Scoped, err error, id string) result {
 
 const leakFar = int64(1) << 62 // an expiry far ahead
 
+// storedSpec is the stored encrypted spec of org's app, read past every
+// handle.
+func storedSpec(ctx context.Context, s *Store, org, app string) (atrest.Sealed, []string, error) {
+	var v atrest.Sealed
+	if err := s.q.QueryRowContext(ctx, `SELECT raw_enc FROM specs WHERE org_id=? AND app=? AND version=1`, org, app).Scan(&v); err != nil {
+		return v, nil, err
+	}
+	row, err := RowKey(app, 1)
+	return v, row, err
+}
+
 // scopedFixtures call each exported *Scoped method; ctx is background.
 func scopedFixtures() map[string]func(*Scoped) []result {
 	ctx := context.Background()
 	at := time.Unix(0, 5)
 	fixtures := map[string]func(*Scoped) []result{
+		// The periods are the box's, and hold no organisation's data.
+		"AuditPeriod": func(sc *Scoped) []result {
+			p, ok, err := sc.AuditPeriod(ctx, 0)
+			if err == nil && (!ok || p.Number != 1) {
+				err = fmt.Errorf("AuditPeriod = %+v, %v", p, ok)
+			}
+			return []result{res(err, p)}
+		},
+		"AuditEnd": func(sc *Scoped) []result {
+			n, err := sc.AuditEnd(ctx)
+			if n > 100 { // o2's numbers
+				return []result{res(err, leak("AuditEnd"))}
+			}
+			return []result{res(err, n)}
+		},
+		"Schema": func(sc *Scoped) []result { // the box's, and no row
+			mark, changes, err := sc.Schema(ctx, "")
+			return []result{res(err, mark, changes)}
+		},
+		"AfterCommit": func(sc *Scoped) []result {
+			did := false
+			sc.AfterCommit(func() { did = true })
+			return []result{res(nil, did)}
+		},
+		"AuditHead": func(sc *Scoped) []result {
+			h, ok, err := sc.AuditHead(ctx)
+			return []result{res(err, h, ok)}
+		},
+		// The head it names is the other organisation's: only its own is written.
+		"PutAuditHead": func(sc *Scoped) []result {
+			return []result{res(sc.PutAuditHead(ctx, AuditHead{Org: "o2", Period: 1, Seq: 9, Hash: "new", Signature: make([]byte, 64)})),
+				res(sc.PutAuditHead(ctx, AuditHead{Org: "o2", Period: 2, Seq: 9, Hash: "new", Signature: make([]byte, 64)}))}
+		},
+		"Seal": func(sc *Scoped) []result {
+			// The value is never in the answer, and an app outside the handle
+			// gets none.
+			row, err := RowKey("a2", 1)
+			if err != nil {
+				return []result{res(err)}
+			}
+			v, err := sc.Seal(ctx, "specs", "raw_enc", row, []byte("canary-o2-plain"))
+			out := []result{res(err, v)}
+			if err := sc.Tx(ctx, func(tx *Scoped) error {
+				v, err := tx.Seal(ctx, "specs", "raw_enc", row, []byte("canary-o2-plain"))
+				if err == nil && !sc.AppSet().All {
+					out = append(out, res(nil, leak("Seal for an app outside the handle")))
+				}
+				out = append(out, res(err, v))
+				return nil
+			}); err != nil {
+				out = append(out, res(err))
+			}
+			return out
+		},
+		"Unseal": func(sc *Scoped) []result {
+			// Even with another's encrypted value in hand.
+			var out []result
+			for _, w := range [][2]string{{"o1", "a1"}, {"o1", "a2"}, {"o2", "a1"}} {
+				v, row, err := storedSpec(ctx, sc.st, w[0], w[1])
+				if err != nil {
+					return []result{res(err)}
+				}
+				b, err := sc.Unseal(ctx, "specs", "raw_enc", row, v)
+				out = append(out, res(err, string(b)))
+			}
+			return out
+		},
 		"EnsureApp": func(sc *Scoped) []result {
 			a2, err2 := sc.EnsureApp(ctx, "a2")
 			a3, err3 := sc.EnsureApp(ctx, "a3")
@@ -258,6 +338,11 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err1, s), res(err2, o)}
 		},
 		"Members": func(sc *Scoped) []result { v, err := sc.Members(ctx); return []result{res(err, v)} },
+		"Invites": func(sc *Scoped) []result { v, err := sc.Invites(ctx, time.Unix(0, 1)); return []result{res(err, v)} },
+		"DeleteInvites": func(sc *Scoped) []result {
+			n, err := sc.DeleteInvites(ctx, inviteRef("inv-o2"))
+			return []result{res(err, n)}
+		},
 		"PutInvite": func(sc *Scoped) []result {
 			return []result{res(sc.PutInvite(ctx, Invite{Hash: "new-inv", OrgID: "o2", Role: "viewer", ExpiresAt: time.Unix(0, leakFar)}))}
 		},
@@ -544,7 +629,7 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 		},
 		"DeleteJobStates": func(sc *Scoped) []result { return []result{res(sc.DeleteJobStates(ctx, "a2", nil))} },
 		"PutSpec": func(sc *Scoped) []result {
-			v, err := sc.PutSpec(ctx, "a2", []byte("new"), "new")
+			v, err := sc.PutSpec(ctx, "a2", []byte("new"))
 			return []result{res(err, v)}
 		},
 		"LatestSpec": func(sc *Scoped) []result {
@@ -583,6 +668,15 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 				res(sc.PutDeployment(ctx, Deployment{ID: "dep-a1", App: "a2", State: "new", StartedAt: at})),
 				res(sc.PutDeployment(ctx, Deployment{ID: "dep-a1", OrgID: "o2", App: "a1", State: "new", StartedAt: at})),
 			}
+		},
+		"NoteDeploymentDigest": func(sc *Scoped) []result {
+			// a2's deployment under a1's name, and the other organisation's.
+			ok1, err1 := sc.NoteDeploymentDigest(ctx, "a1", "dep-a2", "web", "x:1@sha256:00")
+			ok2, err2 := sc.NoteDeploymentDigest(ctx, "a2", "dep-a2", "web", "x:1@sha256:00")
+			return []result{res(err1, ok1), res(err2, ok2)}
+		},
+		"AddDeploymentWarnings": func(sc *Scoped) []result {
+			return []result{res(sc.AddDeploymentWarnings(ctx, "dep-a2", []string{"new"}))}
 		},
 		"SetDeploymentWarnings": func(sc *Scoped) []result {
 			return []result{res(sc.SetDeploymentWarnings(ctx, "dep-a2", []string{"new"}))}
@@ -713,10 +807,10 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 				atMost(sc, err2, "UnreadCount(o2only)", m, 0, 0), atMost(sc, err4, "UnreadCount(o2only, box)", mb, 0, 0)}
 		},
 		"MarkRead": func(sc *Scoped) []result {
-			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, false, "", at)
-			n2, err2 := sc.MarkRead(ctx, "o2only", nil, false, "", at)
-			n3, err3 := sc.MarkRead(ctx, "shared", nil, false, "", at)
-			n4, err4 := sc.MarkRead(ctx, "shared", nil, true, "", at)
+			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, false, false, at)
+			n2, err2 := sc.MarkRead(ctx, "o2only", nil, false, false, at)
+			n3, err3 := sc.MarkRead(ctx, "shared", nil, false, false, at)
+			n4, err4 := sc.MarkRead(ctx, "shared", nil, true, false, at)
 			return []result{atMost(sc, err1, "MarkRead(ev-a2)", n1, 0, 1), atMost(sc, err2, "MarkRead(o2only)", n2, 0, 0),
 				atMost(sc, err3, "MarkRead(shared)", n3, 1, 5), atMost(sc, err4, "MarkRead(shared, box)", n4, 0, 1)}
 		},
@@ -801,6 +895,18 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 		return "n1"
 	}
 	return map[string]func(*NodeScoped) []result{
+		"Unseal": func(nc *NodeScoped) []result {
+			var out []result
+			for _, org := range []string{"o1", "o2"} {
+				v, row, err := storedSpec(ctx, nc.st, org, "a1")
+				if err != nil {
+					return []result{res(err)}
+				}
+				b, err := nc.Unseal(ctx, org, "specs", "raw_enc", row, v)
+				out = append(out, res(err, string(b)))
+			}
+			return out
+		},
 		"Rolling": func(nc *NodeScoped) []result {
 			on, err := nc.Rolling(ctx)
 			if on && nc.Node() != "n2" { // only n2 rolls
@@ -958,7 +1064,7 @@ func seedLeakWorld(t *testing.T) *Store {
 	ctx := context.Background()
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatalf("seed %q: %v", q, err)
 		}
 	}
@@ -974,7 +1080,7 @@ func seedLeakWorld(t *testing.T) *Store {
 				id, o, a, mk(a+"-names"), mk(a+"-state"), o, mk(a+"-data"))
 			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES(?,?,'container','web',?,?,1)`,
 				o, id, mk(a+"-object"), mk(a+"-object-next"))
-			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,1,?,?,1)`, o, a, []byte(mk(a+"-spec")), mk(a))
+			exec(`INSERT INTO specs(org_id,app,version,raw,created_at) VALUES(?,?,1,?,1)`, o, a, []byte(mk(a+"-spec")))
 			exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, a, mk(a+"-override"))
 			exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
 				VALUES(?,?,?,1,'{}','done',?,'x',1,1)`, o, "dep-"+a, a, mk(a+"-deployment"))
@@ -999,8 +1105,8 @@ func seedLeakWorld(t *testing.T) *Store {
 			}
 		}
 		org := mk("org")
+		exec(`INSERT INTO audit_heads(org_id,epoch,seq,hash,signature) VALUES(?,1,?,?,zeroblob(64))`, o, seq, org+"-head")
 		exec(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id) VALUES(?,?,'x','org.x',?,'{}',1,'','','')`, o, seq, org)
-		exec(`INSERT INTO secret_data_keys(org_id,wrapped,created_at) VALUES(?,?,1)`, o, []byte(org))
 		exec(`INSERT INTO host_assignments(host,subtree,org_id,created_at,created_by) VALUES(?,1,?,1,?)`, org+"-host", o, org+"-host-by")
 		exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,'k',?,1,'x')`, o, `"`+org+`"`)
 		exec(`INSERT INTO members(org_id,account_id,role) VALUES(?,'shared',?)`, o, org+"-role")
@@ -1065,6 +1171,7 @@ func seedLeakWorld(t *testing.T) *Store {
 		exec(`INSERT INTO notify_state(org_id,key,open,severity,pending_since,last_sent_at,data) VALUES(?,?,1,'critical',1,1,?)`,
 			o, "svc/id-"+o+"-a1/web", mk("org-state"))
 	}
+	exec(`INSERT INTO audit_epochs(epoch,kind,public_key,prev_hash,logs_hash,signature,started_at) VALUES(1,'first',zeroblob(32),zeroblob(32),zeroblob(32),zeroblob(64),1)`)
 	// The box's nodes: n1 granted to o1, n2 to o1 and o2. A node's own rows
 	// are marked as o1's (o1 holds both).
 	for _, n := range leakNodes {
@@ -1127,6 +1234,8 @@ func protectedRows(t *testing.T, s *Store, where func(table string) string) map[
 			if err := rows.Scan(ptrs...); err != nil {
 				t.Fatal(err)
 			}
+			cols := slices.Clone(cols)
+			openRow(t, s, table, cols, vals)
 			var b strings.Builder
 			for i, v := range vals {
 				if bs, ok := v.([]byte); ok {

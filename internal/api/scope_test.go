@@ -101,7 +101,7 @@ func TestFirstWriteCreatesAppRow(t *testing.T) {
 		t.Error("deploy: newapp has no apps row")
 	}
 
-	if err := svc.SetSecret(ctx, admin, "secretapp", "SESSION_SECRET", "s3cret-value"); err != nil {
+	if _, err := svc.SetSecret(ctx, admin, "secretapp", "SESSION_SECRET", "s3cret-value"); err != nil {
 		t.Fatal(err)
 	}
 	if !listed("secretapp") {

@@ -35,44 +35,27 @@ const rollingCapability = "rolling"
 // renameCapability is the poll query key (value "1") an A2b agent sends.
 const renameCapability = "rename"
 
+// statsCapability is the poll query key (value "1") of an agent that
+// measures its containers and sends the figures to VictoriaMetrics itself
+// (v0.20.0): on the telemetry node, sg-otel then loses the Docker socket.
+const statsCapability = "stats"
+
 // finishAssignment ends a compose of node's assignment a, on plaintext
 // before sealing: for a node that cannot rename (renames false) every
 // pending rename is undone first (keepOldNames); then for a rolling node
 // it stamps every container (resolve.StampBuild, the prior hash carried
-// from the stored assignment's container of the same name, or, for a
+// from the container of h it goes on as: the one of the same name, or, for a
 // container being renamed, of its PriorName); for any other it strips the
-// U1 fields. Each container is given its own labels map first.
-func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling, renames bool, a *model.Assignment) error {
-	nodeID := node.Node()
+// U1 fields. Each container is given its own labels map first. Last, each
+// gets the hash text the node knows its config by, or the keyed hash
+// (nodeHashes.keyHash).
+func finishAssignment(h *nodeHashes, rolling, renames bool, a *model.Assignment) error {
 	for i := range a.Containers {
 		a.Containers[i].Labels = maps.Clone(a.Containers[i].Labels)
 	}
 	if !renames {
 		if err := keepOldNames(a); err != nil {
-			return fmt.Errorf("assignment of %s: %w", nodeID, err)
-		}
-	}
-	if !rolling {
-		for i := range a.Containers {
-			resolve.StripU1(&a.Containers[i])
-		}
-		return nil
-	}
-	// Only the old containers' ConfigHash, BuildVersion and PriorHash are
-	// read: none is sealed.
-	old := map[string]*model.Container{}
-	body, _, err := node.Assignment(ctx)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-	case err != nil:
-		return err
-	default:
-		var prev model.Assignment
-		if err := json.Unmarshal(body, &prev); err != nil {
-			return fmt.Errorf("assignment of %s: %w", nodeID, err)
-		}
-		for i := range prev.Containers {
-			old[prev.Containers[i].Name] = &prev.Containers[i]
+			return fmt.Errorf("assignment of %s: %w", a.NodeID, err)
 		}
 	}
 	priorOf := map[string]string{}
@@ -83,27 +66,56 @@ func finishAssignment(ctx context.Context, node *store.NodeScoped, rolling, rena
 	}
 	for i := range a.Containers {
 		c := &a.Containers[i]
-		o := previous(old, *c)
-		if o != nil && o.BuildVersion == 0 && o.Name != c.Name && c.PriorName != "" {
+		if err := h.unrecorded(*c); err != nil {
+			return fmt.Errorf("assignment of %s: %w", a.NodeID, err)
+		}
+		olds := h.of(*c)
+		if rolling {
+			if err := h.stamp(c, olds, priorOf); err != nil {
+				return fmt.Errorf("assignment of %s: %w", a.NodeID, err)
+			}
+		} else {
+			resolve.StripU1(c)
+		}
+		h.keyHash(c, olds)
+	}
+	return nil
+}
+
+// stamp is resolve.StampBuild of c over the first of olds that has c's
+// config, or else the first. priorOf is the assignment's pending renames.
+func (h *nodeHashes) stamp(c *model.Container, olds []*model.Container, priorOf map[string]string) error {
+	var first *model.Container
+	if len(olds) > 0 {
+		first = olds[0]
+	}
+	for _, o := range olds {
+		try := *c
+		if o.BuildVersion == 0 && o.Name != c.Name && c.PriorName != "" {
 			// A container stored before U1's stamping carries the legacy
 			// hash, taken over its names as they were: compared so, a
 			// rename alone keeps it. It is taken before normaliseEmpty,
 			// over the container as resolved (an empty env is {} there,
 			// as when the legacy hash was taken).
-			h, err := legacyHashAsBefore(*c, priorOf)
+			l, err := legacyHashAsBefore(*c, priorOf)
 			if err != nil {
-				return fmt.Errorf("assignment of %s: %w", nodeID, err)
+				return err
 			}
-			if h == o.ConfigHash {
-				c.ConfigHash = h
-			}
+			try.ConfigHash = l
 		}
-		normaliseEmpty(c)
-		if err := resolve.StampBuild(c, o); err != nil {
-			return fmt.Errorf("assignment of %s: %w", nodeID, err)
+		normaliseEmpty(&try)
+		kept, err := resolve.StampBuild(&try, o, h.same)
+		if err != nil {
+			return err
+		}
+		if kept {
+			*c = try
+			return nil
 		}
 	}
-	return nil
+	normaliseEmpty(c)
+	_, err := resolve.StampBuild(c, first, h.same)
+	return err
 }
 
 // keepOldNames undoes a's pending renames, for a node whose agent cannot
@@ -390,9 +402,9 @@ func olderBuildWarningsOf(ctx context.Context, q *store.Store, sc *store.Scoped,
 	var rows []fragmentRow
 	var err error
 	if app != "" {
-		rows, err = appFragments(ctx, sc, app)
+		rows, err = readableRows(appFragmentRows(ctx, sc, app))
 	} else {
-		rows, err = fragments(ctx, sc)
+		rows, err = readableRows(fragmentRows(ctx, sc))
 	}
 	if err != nil || len(rows) == 0 {
 		return nil, err
@@ -463,4 +475,35 @@ func olderContainers(ctx context.Context, q *store.Store, org string, own map[st
 		}
 	}
 	return older, nil
+}
+
+// statsRecomposeHook, when set (tests), is noteStats' recompose.
+var statsRecomposeHook func() error
+
+// noteStats stores whether nodeID's agent said it measures its containers
+// (on), as noteRolling does the rolling flag: a change audits node.stats (as
+// actor) and recomposes the node, so the telemetry node's assignment gains
+// the metrics store's port and sg-otel loses the Docker socket (or the
+// reverse, for an agent rolled back), under a raised generation; the flag is
+// put back when that recompose fails. A poll that changes nothing only reads.
+func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) error {
+	changed, err := s.st.SetNodeStats(ctx, nodeID, on)
+	if err != nil || !changed {
+		return err
+	}
+	recompose := func() error { _, err := s.recompose(ctx, []string{nodeID}, nil, false); return err }
+	if statsRecomposeHook != nil {
+		recompose = statsRecomposeHook
+	}
+	if err := recompose(); err != nil {
+		if _, rerr := s.st.SetNodeStats(ctx, nodeID, !on); rerr != nil {
+			log.Printf("sheerglassd: api: node %s: restoring its stats flag: %v", nodeID, rerr)
+		}
+		return err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.stats",
+		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
+		log.Printf("sheerglassd: api: node %s: audit node.stats (on=%v): %v", nodeID, on, err)
+	}
+	return nil
 }

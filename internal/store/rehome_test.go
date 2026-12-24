@@ -1,17 +1,19 @@
 package store
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // rehomeApps is the rehome world: o1 {shop, blog}, o2 {shop, wiki}. Data
@@ -32,7 +34,7 @@ func seedRehome(t *testing.T) *Store {
 	ctx := context.Background()
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatalf("seed %q: %v", q, err)
 		}
 	}
@@ -49,7 +51,7 @@ func seedRehome(t *testing.T) *Store {
 		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'container','web',?,1)`, o, id, "sg-"+o+"-"+app+"-web")
 		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'volume','data',?,1)`, o, id, "sg-"+o+"-"+app+"-data")
 		for v := 1; v <= 2; v++ {
-			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,?,?,?,1)`, o, app, v, []byte(mk(fmt.Sprint("spec", v))), mk("digest"))
+			exec(`INSERT INTO specs(org_id,app,version,raw,created_at) VALUES(?,?,?,?,1)`, o, app, v, []byte(mk(fmt.Sprint("spec", v))))
 		}
 		exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, app, mk("override"))
 		exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
@@ -124,8 +126,10 @@ func (rawSecrets) Rehome(ctx context.Context, from, to *Scoped, app, newName str
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	_, err = from.st.q.ExecContext(ctx, `UPDATE secrets SET org_id=?, app=? WHERE org_id=? AND app=?`, to.scope.org, newName, from.scope.org, app)
-	return names, err
+	return names, from.st.resealMoved(ctx, "secrets", from.scope.org, app, to.scope.org, newName, func() error {
+		_, err := from.st.q.ExecContext(ctx, `UPDATE secrets SET org_id=?, app=? WHERE org_id=? AND app=?`, to.scope.org, newName, from.scope.org, app)
+		return err
+	})
 }
 
 // rehomeRows is what a move of one app of the world changes: every row,
@@ -158,6 +162,8 @@ func rowsWhere(t *testing.T, s *Store, table, where string) []map[string]any {
 		if err := rows.Scan(ptrs...); err != nil {
 			t.Fatal(err)
 		}
+		cols := slices.Clone(cols)
+		openRow(t, s, table, cols, vals)
 		m := map[string]any{}
 		for i, c := range cols {
 			v := vals[i]
@@ -399,7 +405,7 @@ func TestRehomeRefusals(t *testing.T) {
 				"secrets":     `INSERT INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(?,?,'S','c','set','x',1)`,
 			}
 			if c.left != "" {
-				if _, err := s.q.ExecContext(context.Background(), seed[c.left], c.to, c.new); err != nil {
+				if err := execPlain(s, seed[c.left], c.to, c.new); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -480,7 +486,7 @@ func TestRehomeNeedsOneTransaction(t *testing.T) {
 }
 
 // TestRewriteSpecsKeepsVersions: every version of the app is rewritten in
-// place: its number kept, its raw the rewrite, its digest the rewrite's;
+// place: its number kept, its raw the rewrite;
 // the deployments' spec versions and the other apps' specs are unchanged.
 // An error from fn changes no version.
 func TestRewriteSpecsKeepsVersions(t *testing.T) {
@@ -497,7 +503,7 @@ func TestRewriteSpecsKeepsVersions(t *testing.T) {
 	}
 	for v := 1; v <= 3; v++ {
 		for _, sc := range []*Scoped{o1, o2} {
-			if _, err := sc.PutSpec(ctx, "galerie", []byte(spec(v)), "old"); err != nil {
+			if _, err := sc.PutSpec(ctx, "galerie", []byte(spec(v))); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -543,9 +549,8 @@ func TestRewriteSpecsKeepsVersions(t *testing.T) {
 	for i, r := range got {
 		v := i + 1
 		want := fmt.Sprintf("# v%d\nname: perline # codename\nservices:\n  web:\n    image: example.net/web:%d\n", v, v)
-		sum := sha256.Sum256([]byte(want))
-		if r["version"] != int64(v) || r["raw"] != want || r["digest"] != "sha256:"+hex.EncodeToString(sum[:]) {
-			t.Errorf("version %d = %v; want raw %q and its digest", v, r, want)
+		if r["version"] != int64(v) || r["raw"] != want {
+			t.Errorf("version %d = %v; want raw %q", v, r, want)
 		}
 	}
 	if d, err := o1.Deployment(ctx, "dep-1"); err != nil || d.SpecVersion != 2 {
@@ -760,5 +765,249 @@ func TestRehomeMovesSecretsOrNothing(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("the rehomer ran %d times, want once", calls)
+	}
+}
+
+// sealedCell is one encrypted value as it lies in the database.
+type sealedCell struct {
+	SealedColumn
+	rowid int64
+	org   string
+	app   string // "" in a table without one
+	row   []string
+	v     atrest.Sealed
+}
+
+// sealedCells is every encrypted value of s, by column and rowid.
+func sealedCells(t *testing.T, s *Store) map[string]sealedCell {
+	t.Helper()
+	ctx := context.Background()
+	out := map[string]sealedCell{}
+	for _, c := range SealedColumns {
+		org, app := "''", "''"
+		if c.Org != "" {
+			org = c.Org
+		}
+		if hasColumn(t, s, c.Table, "app") {
+			app = "app"
+		}
+		rows, err := s.q.QueryContext(ctx, `SELECT rowid, `+org+`, `+app+`, `+c.New+`, `+strings.Join(c.Row, ", ")+` FROM `+c.Table+` WHERE `+c.New+` IS NOT NULL`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			cell := sealedCell{SealedColumn: c}
+			key := make([]any, len(c.Row))
+			dest := []any{&cell.rowid, &cell.org, &cell.app, &cell.v}
+			for i := range key {
+				dest = append(dest, &key[i])
+			}
+			if err := rows.Scan(dest...); err != nil {
+				t.Fatal(err)
+			}
+			if cell.row, err = RowKey(key...); err != nil {
+				t.Fatal(err)
+			}
+			out[fmt.Sprintf("%s.%s/%d", c.Table, c.New, cell.rowid)] = cell
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+func hasColumn(t *testing.T, s *Store, table, column string) bool {
+	t.Helper()
+	var n int
+	if err := s.q.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pragma_table_info('`+table+`') WHERE name=?`, column).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n > 0
+}
+
+// rehomedSealed are the tables with encrypted values that follow an app; and
+// staysSealed those that name an app and stay with their organisation.
+var (
+	rehomedSealed = append([]string{"backup_runs", "secrets"}, rehomeByName...)
+	staysSealed   = map[string]string{
+		"audit":          "an entry stays in the log it was written to",
+		"approval_holds": "a move revokes the grant; the hold stays with it",
+		"notify_events":  "a notice stays with the people who got it",
+	}
+)
+
+// seedSealed is seedRehome with a value in every encrypted column of a table
+// that follows an app. It fails for one that has none: a new encrypted column
+// needs a value here, or the tests below prove nothing about it.
+func seedSealed(t *testing.T) *Store {
+	t.Helper()
+	s := seedRehome(t)
+	for _, q := range []string{
+		`UPDATE runs SET pending_env='{"A":"env of ' || id || '"}', output='output of ' || id, error='error of ' || id WHERE 1`,
+		`UPDATE backup_runs SET error='error of ' || app || node_id WHERE 1`,
+		`UPDATE imports SET error='error of ' || id, result='result of ' || id WHERE 1`,
+		`UPDATE deployments SET warnings='["warning of ' || id || '"]' WHERE 1`,
+	} {
+		if err := execPlain(s, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cells := sealedCells(t, s)
+	for _, c := range SealedColumns {
+		if !slices.Contains(rehomedSealed, c.Table) {
+			if why := staysSealed[c.Table]; why == "" && (hasColumn(t, s, c.Table, "app") || hasColumn(t, s, c.Table, "app_id")) {
+				t.Fatalf("%s names an app and has encrypted values: add it to rehomeByName, or to staysSealed with the reason", c.Table)
+			}
+			continue
+		}
+		for _, a := range rehomeApps {
+			if !slices.ContainsFunc(slices.Collect(maps.Values(cells)), func(x sealedCell) bool {
+				return x.Table == c.Table && x.New == c.New && x.org == a.org && x.app == a.app
+			}) {
+				t.Fatalf("%s.%s has no value for %s/%s: seed one", c.Table, c.New, a.org, a.app)
+			}
+		}
+	}
+	return s
+}
+
+// After a rename and after a move every encrypted value of the app opens to
+// what it was at its new place and, where the place changed, no longer at the
+// old one. Every other value in the database keeps its exact bytes.
+func TestRehomeResealsEveryColumn(t *testing.T) {
+	ctx := context.Background()
+	for _, to := range []string{"o1", "o2"} {
+		t.Run("to "+to, func(t *testing.T) {
+			s := seedSealed(t)
+			before := sealedCells(t, s)
+			text := map[string][]byte{}
+			for k, c := range before {
+				b, err := s.unseal(ctx, c.Table, c.New, c.org, c.row, c.v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text[k] = b
+			}
+			if _, err := rehomeIn(t, s, "o1", to, "shop", "store"); err != nil {
+				t.Fatal(err)
+			}
+			after := sealedCells(t, s)
+			if len(after) != len(before) {
+				t.Errorf("%d values, were %d", len(after), len(before))
+			}
+			moved := map[string]int{}
+			for k, was := range before {
+				now, ok := after[k]
+				if !ok {
+					t.Errorf("%s is gone", k)
+					continue
+				}
+				if was.org != "o1" || was.app != "shop" {
+					if !reflect.DeepEqual(was, now) {
+						t.Errorf("%s of %s/%s changed", k, was.org, was.app)
+					}
+					continue
+				}
+				if now.org != to || now.app != "store" {
+					t.Errorf("%s is at %s/%s", k, now.org, now.app)
+				}
+				b, err := s.unseal(ctx, now.Table, now.New, now.org, now.row, now.v)
+				if err != nil || !bytes.Equal(b, text[k]) {
+					t.Errorf("%s at its new place: %v", k, err)
+				}
+				if was.org == now.org && slices.Equal(was.row, now.row) {
+					if !reflect.DeepEqual(was.v, now.v) {
+						t.Errorf("%s was encrypted again, and its place is the same", k)
+					}
+					continue
+				}
+				moved[was.Table+"."+was.New]++
+				if b, err := s.unseal(ctx, was.Table, was.New, was.org, was.row, now.v); err == nil {
+					t.Errorf("%s still opens at its old place (%d bytes)", k, len(b))
+				}
+			}
+			for _, c := range SealedColumns {
+				if slices.Contains(rehomedSealed, c.Table) && (to != "o1" || slices.Contains(c.Row, "app")) && moved[c.Table+"."+c.New] == 0 {
+					t.Errorf("no value of %s.%s was looked at", c.Table, c.New)
+				}
+			}
+		})
+	}
+}
+
+// After a move the target's keys open the app's values and none needs the
+// source's, which goes when the source organisation is deleted.
+func TestMoveUsesTheTargetsKey(t *testing.T) {
+	ctx := context.Background()
+	s := seedSealed(t)
+	if _, err := rehomeIn(t, s, "o1", "o2", "shop", "store"); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for k, c := range sealedCells(t, s) {
+		if c.org != "o2" || c.app != "store" {
+			continue
+		}
+		n++
+		id, _ := c.v.KeyID()
+		var org string
+		if err := s.q.QueryRowContext(ctx, `SELECT org_id FROM data_keys WHERE id=?`, id.String()).Scan(&org); err != nil || org != "o2" {
+			t.Errorf("%s is encrypted with a key of organisation %q, %v", k, org, err)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no value moved")
+	}
+	// So it stays readable with every key of the source gone.
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE org_id='o1'`); err != nil {
+		t.Fatal(err)
+	}
+	ring, err := newKeyring(testOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ring = ring // nothing in memory
+	for k, c := range sealedCells(t, s) {
+		if c.org == "o2" {
+			if _, err := s.unseal(ctx, c.Table, c.New, c.org, c.row, c.v); err != nil {
+				t.Errorf("%s without the source's keys: %v", k, err)
+			}
+		}
+	}
+}
+
+// One value of the app that doesn't open undoes the whole rename or move, also
+// for a caller that commits after the error: every row and every byte is as it
+// was, and once the value is put right the same rename goes through.
+func TestRehomeFailsWhole(t *testing.T) {
+	ctx := context.Background()
+	s := seedSealed(t)
+	for _, to := range []string{"o1", "o2"} {
+		for _, c := range SealedColumns {
+			if !slices.Contains(rehomedSealed, c.Table) || to == "o1" && !slices.Contains(c.Row, "app") {
+				continue // not encrypted again: it is not opened
+			}
+			t.Run(c.Table+"."+c.New+" to "+to, func(t *testing.T) {
+				// The app's last row, so the others are done by then.
+				var id int64
+				var was []byte
+				if err := s.q.QueryRowContext(ctx, `SELECT rowid, `+c.New+` FROM `+c.Table+` WHERE org_id='o1' AND app='shop' ORDER BY rowid DESC LIMIT 1`).Scan(&id, &was); err != nil {
+					t.Fatal(err)
+				}
+				mustExec(t, s.db, `UPDATE `+c.Table+` SET `+c.New+`=`+flipLast(c.New)+` WHERE rowid=?`, id)
+				defer mustExec(t, s.db, `UPDATE `+c.Table+` SET `+c.New+`=? WHERE rowid=?`, was, id)
+				before := dumpTables(t, s.db)
+				if _, err := rehomeIn(t, s, "o1", to, "shop", "store"); !errors.Is(err, atrest.ErrCannotOpen) {
+					t.Errorf("err = %v, want ErrCannotOpen", err)
+				}
+				if after := dumpTables(t, s.db); !maps.Equal(before, after) {
+					t.Error("the database changed")
+				}
+			})
+		}
+	}
+	if _, err := rehomeIn(t, s, "o1", "o2", "shop", "store"); err != nil {
+		t.Errorf("with nothing damaged: %v", err)
 	}
 }

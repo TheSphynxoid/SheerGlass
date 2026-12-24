@@ -63,6 +63,9 @@ type NotifyProps struct {
 	ChannelBase, ChannelNote string
 	// NotRead is set when only what is shown once could be shown.
 	NotRead bool
+	// Proved is set while the session's proof of its person lasts: a
+	// webhook's signing secret needs it (ProofField).
+	Proved bool
 }
 
 // channelBase is p's channels' path, without a trailing slash.
@@ -276,6 +279,7 @@ templ channelActions(p NotifyProps, i int, c ChannelRow) {
 					<input type="checkbox" name="confirm" value="yes" required/>
 					<span>{ "Replace the secret of " + c.Name }</span>
 				</label>
+				@ProofField(p.Proved, true)
 				@components.DialogButtons(rowDialog("channel", i, "secret")) {
 					<button type="submit" class="btn btn-danger">Replace</button>
 				}
@@ -322,6 +326,7 @@ templ newChannelDialog(p NotifyProps) {
 				<input class="input" type="password" name="url" required autocomplete="off"/>
 			</label>
 			<p class="modal-note">A Shoutrrr service URL (slack://..., ntfy://...), or for a webhook the https:// address SheerGlass POSTs to. A webhook's signing secret is shown once, on the next page.</p>
+			@ProofField(p.Proved, false)
 			@components.DialogButtons("new-channel") {
 				<button type="submit" class="btn btn-primary">Add</button>
 			}

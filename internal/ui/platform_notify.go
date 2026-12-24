@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
@@ -30,7 +31,7 @@ func (u *UI) platformNotifyWith(w http.ResponseWriter, r *http.Request, q *reque
 		internalError(w, err)
 		return
 	}
-	p := pages.NotifyProps{Layout: u.platformShell(r, q, "Box notifications", "platform-notify"), CSRF: q.csrf(),
+	p := pages.NotifyProps{Layout: u.platformShell(r, q, "Box notifications", "platform-notify"), CSRF: q.csrf(), Proved: u.proved(q),
 		CanChannels: true, Services: notify.ChannelServices, ChannelBase: boxChannelsBase, ChannelNote: pages.BoxChannelNote,
 		Notice: ans.notice, NewSecret: ans.secret, Test: ans.test}
 	if err != nil {
@@ -49,7 +50,11 @@ func (u *UI) platformNotifyRefused(w http.ResponseWriter, r *http.Request, q *re
 // url). The URL is never put back in the form; a webhook's secret is
 // shown once.
 func (u *UI) platformCreateChannel(w http.ResponseWriter, r *http.Request, q *request) {
-	out, err := u.svc.CreateBoxChannel(r.Context(), q.actor, channelRequestForm(r))
+	err := u.proveTypedOperator(r, q)
+	var out api.ChannelCreated
+	if err == nil {
+		out, err = u.svc.CreateBoxChannel(r.Context(), q.actor, channelRequestForm(r))
+	}
 	if err != nil {
 		u.platformNotifyRefused(w, r, q, err)
 		return
@@ -98,6 +103,9 @@ func (u *UI) platformTestChannel(w http.ResponseWriter, r *http.Request, q *requ
 func (u *UI) platformRotateWebhookSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("name")
 	err := confirmed(r, "replace the signing secret")
+	if err == nil {
+		err = u.proveTypedOperator(r, q)
+	}
 	var secret string
 	if err == nil {
 		secret, err = u.svc.RotateBoxWebhookSecret(r.Context(), q.actor, name)

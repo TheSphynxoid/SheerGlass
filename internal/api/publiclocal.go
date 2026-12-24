@@ -252,6 +252,12 @@ func (s *Service) gatePublic(ctx context.Context, nodeID string, pub *ingress.Pu
 		return nil, nil, nil
 	}
 	a, err := s.assignment(ctx, nodeID)
+	if unreadable(err) {
+		// Neither guessed on, to an address that may not be sg-edge's, nor
+		// off, which would stop the public Caddy: the node's next report has
+		// the gateway.
+		err = fmt.Errorf("the public entry's route can't be told before the node reports sg-edge's gateway: %w", err)
+	}
 	if err != nil || a == nil {
 		return nil, nil, err
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -103,13 +104,15 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err := s.can(ctx, a, authz.DataImport, app); err != nil {
 		return ImportResponse{}, err
 	}
-	// A container or a host path is a source of the whole node, not of the
-	// organisation: on a node shared by several, it can be another's data.
-	// Only the box's owner (the default organisation) or an operator
-	// imports from one; a restore from the app's own backup is anyone's.
-	if (req.FromContainer != "" || req.FromPath != "") && a.Org != s.settings.DefaultOrg() && !a.Operator {
+	// A container or a host path is a source of the whole node, outside
+	// SheerGlass, not of the organisation: on a node shared by several it
+	// can be another's data, and on any node a project SheerGlass does not
+	// run. Only an operator imports from one, in any organisation, as from
+	// anything else outside SheerGlass; a restore from the app's own backup
+	// is its admin's.
+	if (req.FromContainer != "" || req.FromPath != "") && !a.Operator {
 		return ImportResponse{}, serviceErr(KindForbidden,
-			"an import from a container or a host path reads the node itself: only the box's owner or an operator can start one; restore from a backup instead, or ask an operator")
+			"an import from a container or a host path reads the node itself: only an operator can start one; restore from a backup instead, or ask an operator")
 	}
 	sc, err := s.scope(ctx, a, authz.DataImport)
 	if err != nil {
@@ -181,10 +184,18 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+		row, err := store.RowKey(id)
+		if err != nil {
+			return err
+		}
+		sealed, err := txs.Seal(ctx, "imports", "spec_enc", row, spec)
+		if err != nil {
+			return err
+		}
+		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec_enc, actor, created_at)
 			VALUES(@sg_org, @id, @node, @app, @resource, @spec, @actor, @at)`,
 			sql.Named("id", id), sql.Named("node", nodeID), sql.Named("app", app), sql.Named("resource", resource),
-			sql.Named("spec", string(spec)), sql.Named("actor", a.Name), sql.Named("at", now.UnixNano())); err != nil {
+			sql.Named("spec", sealed), sql.Named("actor", a.Name), sql.Named("at", now.UnixNano())); err != nil {
 			return err
 		}
 		data := map[string]any{"request": id, "kind": req.Kind, "node": nodeID, "from": importFrom(req), "replace": req.Replace}
@@ -280,33 +291,67 @@ type importRow struct {
 // nodeImportRow is import id of nc's node: another node's import is
 // store.ErrNotFound, as an unknown one is.
 func nodeImportRow(ctx context.Context, nc *store.NodeScoped, id string) (*importRow, error) {
-	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec, created_at, done_at, ok, error, result
-		FROM imports WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id)
+	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec_enc, created_at, done_at, ok, error_enc, result_enc
+		FROM imports WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id,
+		func(org, column string, v atrest.Sealed) ([]byte, error) {
+			row, err := store.RowKey(id)
+			if err != nil {
+				return nil, err
+			}
+			return nc.Unseal(ctx, org, "imports", column, row, v)
+		})
 }
 
 // scopedImportRow is importRow through sc: an import of an app outside sc
 // is store.ErrNotFound, as an unknown one is.
 func scopedImportRow(ctx context.Context, sc *store.Scoped, id string) (*importRow, error) {
-	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec_enc, created_at, done_at, ok, error_enc, result_enc
 		FROM imports WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
-		sql.Named("id", id)), id)
+		sql.Named("id", id)), id,
+		func(_, column string, v atrest.Sealed) ([]byte, error) {
+			row, err := store.RowKey(id)
+			if err != nil {
+				return nil, err
+			}
+			return sc.Unseal(ctx, "imports", column, row, v)
+		})
 }
 
-// scanImportRow scans import id's row; sql.ErrNoRows is store.ErrNotFound.
-func scanImportRow(row *sql.Row, id string) (*importRow, error) {
+// scanImportRow scans import id's row, whose encrypted columns unseal opens
+// (the row's organisation is org); sql.ErrNoRows is store.ErrNotFound.
+func scanImportRow(row *sql.Row, id string, unseal func(org, column string, v atrest.Sealed) ([]byte, error)) (*importRow, error) {
 	var ir importRow
-	var spec string
+	var spec, errText, result atrest.Sealed
 	err := row.Scan(&ir.org, &ir.id, &ir.node, &ir.app, &ir.resource, &spec,
-		&ir.created, &ir.done, &ir.ok, &ir.errText, &ir.result)
+		&ir.created, &ir.done, &ir.ok, &errText, &result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal([]byte(spec), &ir.spec); err != nil {
+	text, err := unseal(ir.org, "spec_enc", spec)
+	if unreadable(err) {
+		text, err = []byte(`{}`), nil // it was never handed out, or is done
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(text, &ir.spec); err != nil {
 		return nil, fmt.Errorf("import %s: spec: %w", id, err)
 	}
+	if text, err = unseal(ir.org, "error_enc", errText); unreadable(err) {
+		text = []byte(store.Unreadable)
+	} else if err != nil {
+		return nil, err
+	}
+	ir.errText = string(text)
+	if text, err = unseal(ir.org, "result_enc", result); unreadable(err) {
+		text = nil
+	} else if err != nil {
+		return nil, err
+	}
+	ir.result = string(text)
 	return &ir, nil
 }
 
@@ -384,12 +429,57 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 	if !readJSON(w, r, &in) {
 		return
 	}
-	res := in.ImportResult
-	var refused string
 	node := s.nodeScope(p)
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	// The node's error is worded before the transaction, for the import's
+	// organisation and app as read then (reading and redacting it takes
+	// time, and the transaction holds the store's writer for every
+	// organisation). Should they change before the transaction, it is
+	// worded again; after importWordings tries the node is told to send it
+	// again.
+	for range importWordings {
+		res := in.ImportResult
+		var org, app string
+		if ir, err := nodeImportRow(ctx, node, res.RequestID); err == nil {
+			org, app = ir.org, ir.app
+			res.Error = s.takeToolText(ctx, s.eventScope(ir.org, nil), ir.app, in.Error)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			internalError(w, err)
+			return
+		}
+		refused, again, err := s.recordImportResult(ctx, p, node, res, org, app)
+		switch {
+		case err != nil:
+			internalError(w, err)
+		case again:
+			continue
+		case refused != "":
+			writeError(w, http.StatusBadRequest, refused)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
+	writeError(w, http.StatusConflict, "the import changed while its result was taken: send it again")
+}
+
+// importWordings is how often an import result is worded before the node is
+// told to send it again.
+const importWordings = 3
+
+// recordImportResult records res, whose error was worded for the import of
+// organisation org and app app ("" when no import was found then), in one
+// transaction. It answers why the result is refused ("" when it is not),
+// and again when the import is no longer org's app's: res must be worded
+// again.
+func (s *Server) recordImportResult(ctx context.Context, p principal, node *store.NodeScoped, res ImportResult,
+	org, app string) (refused string, again bool, err error) {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		nc := node.In(tx)
 		ir, err := nodeImportRow(ctx, nc, res.RequestID)
+		if err == nil && (ir.org != org || ir.app != app) {
+			again = true
+			return nil
+		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			refused = fmt.Sprintf("no import %q", res.RequestID)
@@ -422,7 +512,6 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			res.Snapshot = ""
 		}
 		res.App = ir.app // stored, and shown, under the app's name
-		res.Error = s.takeToolText(ctx, s.eventScope(ir.org, tx), ir.app, in.Error)
 		raw, err := json.Marshal(res)
 		if err != nil {
 			return err
@@ -455,29 +544,29 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			Target: ir.app + "/" + ir.resource, App: ir.app, Data: data})
 		return err
 	})
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	if refused != "" {
-		writeError(w, http.StatusBadRequest, refused)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return refused, again, err
 }
 
 // pendingImports lists the imports of nc's node not yet reported (at
 // most requestTTL old), oldest first, as requests naming each app by its
 // data name (dataNames, nodeDataNames's lookup): the node's jobs do. An
-// import of an app that is gone is left out.
+// import of an app that is gone is left out, and so is one of an
+// organisation whose approval of node's key is awaited (unheldOrgs).
 func (s *Server) pendingImports(ctx context.Context, dataNames func(ctx context.Context, org, app string) (string, bool, error),
-	nc *store.NodeScoped) ([]BackupRequest, error) {
+	nc *store.NodeScoped, node string) ([]BackupRequest, error) {
 	rows, err := nc.PendingImports(ctx, time.Now().Add(-requestTTL))
+	if err != nil {
+		return nil, err
+	}
+	_, held, err := s.unheldOrgs(ctx, node, distinctOrgs(rows))
 	if err != nil {
 		return nil, err
 	}
 	var out []BackupRequest
 	for _, r := range rows {
+		if held[r.Org] {
+			continue
+		}
 		var im backup.ImportSpec
 		if err := json.Unmarshal([]byte(r.Spec), &im); err != nil {
 			return nil, fmt.Errorf("import %s: spec: %w", r.ID, err)

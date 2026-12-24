@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,6 +98,22 @@ type Agent struct {
 	// refused disks: they are not sent again until the agent restarts.
 	exitRefused  bool
 	disksRefused bool
+	// keysRefused is set once a server older than the field refused
+	// backup_keys_missing: it is not sent again until the agent restarts.
+	keysRefused bool
+	// imagesRefused is set once a server older than the field refused
+	// images: they are not sent again until the agent restarts. images is
+	// what the last apply had of its containers' images, until a report
+	// delivers it. Under a.mu.
+	imagesRefused bool
+	toReport      []api.ImageReport
+	// conflictsRefused is set once a server older than the field refused
+	// network_conflicts: they are not sent again until the agent restarts.
+	// conflicts are the networks the last apply that read them found in
+	// conflict (runtime.Report.NetworkConflicts), sent with every report.
+	// Under a.mu.
+	conflictsRefused bool
+	conflicts        []api.NetworkConflict
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -109,10 +127,25 @@ type Agent struct {
 	keyProof    string
 
 	current *model.Assignment // last applied (or attempted) assignment
+	// failure is the last apply that failed, while no apply of the same
+	// assignment has succeeded since: each report marks the containers it
+	// left as they were (markFailed). Under a.mu.
+	failure applyFailure
 	// held is current, for the goroutines that serve log reads and follows
 	// (heldAssignment): it decides which containers a read may reach. Set
 	// with current (hold), never changed in place.
-	held    atomic.Pointer[model.Assignment]
+	held atomic.Pointer[model.Assignment]
+	// scrubHeld is the scrubber of the held assignment, kept only while a
+	// container has an error and for scrubKeep at most (heldScrubber); under
+	// a.mu.
+	scrubHeld heldScrub
+	// scrubClock dates scrubHeld and pullPWs (clock.Real when nil).
+	scrubClock clock.Clock
+	// pullPWs are the registry passwords opened for pulls since an apply
+	// last took them, for scrubKeep at most (notePullPassword), under
+	// pullMu.
+	pullMu  sync.Mutex
+	pullPWs []pullPW
 	applied int64       // its generation
 	seen    int64       // highest generation received, applied or rejected
 	pending []api.Event // events not yet delivered
@@ -139,6 +172,23 @@ type Agent struct {
 	imagesOnce sync.Once
 	images     *imageBook
 	imageClock clock.Clock
+	// statsClock is the measuring loop's clock (clock.Real when nil), and
+	// statsTimeout bounds one round (statsTimeout when 0).
+	statsClock   clock.Clock
+	statsTimeout time.Duration
+	// statsTimeoutClock times a round out (statsClock when nil): a test
+	// moves it apart from the rounds' schedule.
+	statsTimeoutClock clock.Clock
+	// witnessClock is the loop's clock that keeps the audit logs' heads
+	// (witness.go; clock.Real when nil), witnessTimeoutClock times a round out
+	// (witnessClock when nil), and witnessRand the random part of a wait.
+	witnessClock        clock.Clock
+	witnessTimeoutClock clock.Clock
+	witnessRand         func(time.Duration) time.Duration
+	witnessNotes        witnessNotes // what was said once (witness.go)
+	// writeHeads writes the heads file (WriteFileAtomic when nil); tests
+	// make it fail.
+	writeHeads func(path string, b []byte) error
 	// imageUptime is the uptime the record checks its clock against
 	// (uptime when nil, unless imageClock is set: then none).
 	imageUptime func() (boot string, up time.Duration)
@@ -156,6 +206,20 @@ type Agent struct {
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
 	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
 	heldByRun bool          // the last apply of current was refused: a run holds a network
+	// heldAt is when the current assignment, whose last apply held an app
+	// back, is applied again (zero: none is due); heldDelay the wait it
+	// was given, doubled at each apply that holds one still (heldretry.go).
+	// heldClock keeps it (clock.Real when nil).
+	heldAt    time.Time
+	heldDelay time.Duration
+	heldClock clock.Clock
+	// heldSaid is the reason last said of each held container (sayHeld);
+	// heldLast the containers the last apply held, with why, and
+	// timerRetry whether the apply under way is the timer's retry
+	// (heldNext).
+	heldSaid   map[string]string
+	heldLast   map[string]string
+	timerRetry bool
 
 	copyMu  sync.Mutex
 	copying map[string]bool // copy-outs in progress, by id
@@ -277,6 +341,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	// is never left waiting.
 	defer a.runWatch(ctx)()
 	defer a.runCleanup(ctx)()
+	// Beside the work, never in its way (stats.go).
+	defer a.runStats(ctx)()
+	// Beside the work too: the heads of the audit logs (witness.go).
+	defer a.runWitness(ctx)()
 	a.mu.Lock()
 	a.locked = true
 	defer func() { a.locked = false; a.mu.Unlock() }()
@@ -310,7 +378,12 @@ func (a *Agent) Run(ctx context.Context) error {
 				continue
 			}
 		}
-		next, target, err := a.poll(ctx)
+		next, target, retry, err := a.poll(ctx)
+		if err != nil && retry.fired && ctx.Err() == nil {
+			// The poll was cut to apply again (heldretry.go): not a failure.
+			a.applyAgain(ctx, retry.byTimer)
+			continue
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -338,6 +411,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.report(ctx, nil)
 		}
 		handled := next == nil || a.handle(ctx, next)
+		if retry.fired && next == nil {
+			a.applyAgain(ctx, retry.byTimer)
+		}
 		if a.Follower != nil && target != "" {
 			a.Follower.Follow(ctx, target)
 		}
@@ -359,8 +435,10 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 // poll long-polls for an assignment newer than seen; it also returns the
-// version the server asks the agent to follow ("" for none).
-func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
+// version the server asks the agent to follow ("" for none), and whether
+// the current assignment is to be applied again (retry: the poll is cut
+// short for it, heldretry.go).
+func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, retried, error) {
 	var (
 		ans api.PollAnswer
 		err error
@@ -369,16 +447,23 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 	defer cancel()
 	a.refreshStaged()
 	seen, next := a.seen, a.keys != nil && a.keys.Next != nil
+	stop := a.watchRetry(cancel)
 	// The long poll waits without the lock, so the watcher may report.
 	a.unlocked(func() { ans, err = a.Client.PollKey(pctx, a.NodeID, seen, a.Version, next) })
+	var retry retried
+	retry.fired, retry.byTimer = stop()
 	if err == nil {
 		rotate := a.keys != nil && a.keys.Next != nil
 		a.noChallenge = rotate && ans.KeyChallenge == ""
 		a.takeChallenge(ans.KeyChallenge)
 	}
 	a.reportAsked = err == nil && ans.ReportRequested
-	return ans.Assignment, ans.TargetVersion, err
+	return ans.Assignment, ans.TargetVersion, retry, err
 }
+
+// retried is whether a wait was cut short to apply the current assignment
+// again, and whether by the held timer (heldretry.go).
+type retried struct{ fired, byTimer bool }
 
 // wait sleeps d, re-applying the current assignment on every reconcile tick.
 // It waits without a.mu, and takes it back for each apply and to return.
@@ -388,6 +473,8 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 	ended := a.runEnded()
 	for {
 		var fired int
+		due := make(chan struct{})
+		stop := a.watchRetry(func() { close(due) })
 		a.unlocked(func() {
 			select {
 			case <-ctx.Done():
@@ -397,19 +484,35 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 				fired = 2
 			case <-ended:
 				fired = 3
+			case <-due:
 			}
 		})
+		// A retry that fired while another case won is not lost: it is
+		// applied with that case.
+		retry, byTimer := stop()
+		retry = retry && ctx.Err() == nil
 		switch fired {
 		case 0:
-			return ctx.Err()
+			if !retry {
+				return ctx.Err()
+			}
+			a.applyAgain(ctx, byTimer)
 		case 1:
+			if retry {
+				a.applyAgain(ctx, byTimer)
+			}
 			return nil
 		case 2:
+			// The reconcile tick: no retry of the hold, unless the timer
+			// fired too.
 			if a.current != nil {
-				a.apply(ctx, a.current)
+				a.applyAgain(ctx, retry && byTimer)
 			}
 		case 3:
 			a.reapplyHeld(ctx)
+			if retry {
+				a.applyAgain(ctx, byTimer)
+			}
 		}
 	}
 }
@@ -504,6 +607,9 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 		return false
 	}
 	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
+	// A new assignment's holds are its own: said again, retried from the
+	// shortest wait.
+	a.heldAt, a.heldDelay, a.heldSaid, a.heldLast = time.Time{}, 0, nil, nil
 	a.hold(next)
 	// The persisted copy is sealed to the new key now: the old one is
 	// not needed to start again.
@@ -516,7 +622,12 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 
 // hold makes as the assignment log reads are checked against
 // (heldAssignment). It runs wherever current is set.
-func (a *Agent) hold(as *model.Assignment) { a.held.Store(as) }
+// A change drops the old one's opened secret values (forgetScrubber).
+func (a *Agent) hold(as *model.Assignment) {
+	if a.held.Swap(as) != as {
+		a.forgetScrubber()
+	}
+}
 
 // heldAssignment is the assignment the node holds (current, as last set),
 // nil before one is; safe from any goroutine. It is never changed in place.
@@ -530,6 +641,7 @@ func (a *Agent) reject(ctx context.Context, msg string) {
 }
 
 // maxPending bounds undelivered events during a long outage; the oldest go.
+// The server takes no more than this from one report (api's maxReportEvents).
 const maxPending = 100
 
 func (a *Agent) event(kind, msg string) {
@@ -542,7 +654,10 @@ func (a *Agent) event(kind, msg string) {
 // apply runs the runtime on as and reports the outcome. The apply holds the
 // work lock shared (taken after a.mu, which Run's loop holds) until the
 // runtime returns and the images it had are in the image record, so image
-// cleanup never runs during it nor sees an image it pulled unrecorded; the
+// cleanup never runs during it. An image the runtime pulls beside the apply
+// is recorded by the apply after it; until then cleanup keeps every image
+// of its repository (the driver's UntagImage refuses), and one the
+// assignment names in any case (keepRefs); the
 // report after it is not work and holds nothing. The loop does not poll
 // meanwhile, so the node is shown alive until the runtime returns
 // (showAlive), the wait for the lock included.
@@ -560,12 +675,32 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		release()
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, oerr)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d not applied: %v", as.Generation, oerr))
+		// Its containers are not applied, and say so (markFailure), in
+		// words of the agent's own that the server knows: never the error,
+		// which names the values.
+		a.failure = applyFailure{as: as, err: unopenedAssignment}
+		if as == a.current {
+			a.heldNext(nil) // nothing held: no retry is due
+		}
 		a.report(ctx, nil)
 		return
 	}
 	rep, err := a.Runtime.Apply(ctx, opened)
+	// Docker may quote a value it was given: no secret value goes on.
+	scrub := newScrubber(opened, a.takePullPasswords()...)
+	err = scrub.err(err)
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
+	a.toReport = imageReports(rep.Images)
+	if rep.NetworkConflicts != nil {
+		next := networkConflicts(rep.NetworkConflicts)
+		if !slices.Equal(next, a.conflicts) {
+			for _, c := range next {
+				a.logf("sheerglass-agent: network %s pins %s, which overlaps what the node uses now; it is kept as it is, and the server is told", c.Network, c.Range)
+			}
+		}
+		a.conflicts = next
+	}
 	release()
 	quiet()
 	// Counted again once it returns: a listing the watcher took while it
@@ -575,14 +710,60 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		return
 	}
 	for _, e := range rep.Events {
-		a.event(EventRuntime, e)
+		a.event(EventRuntime, scrub.text(e))
 	}
-	states := toStates(rep.Containers)
+	states := toStates(rep.Containers, func() scrubber { return scrub })
+	// Kept for the reports after it only while a container has an error.
+	a.keepScrubber(as, scrub, states)
 	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
+	// The apps the apply held back: it went on with the others. Each held
+	// container says why, in this report and the next ones, until an apply
+	// of the same assignment holds it no more.
+	var held map[string]string
+	for _, name := range slices.Sorted(maps.Keys(rep.Held)) {
+		if held == nil {
+			held = map[string]string{}
+		}
+		held[name] = scrub.text(rep.Held[name])
+		if as != a.current || !a.sayHeld(name, held[name]) {
+			continue // said already
+		}
+		a.logf("sheerglass-agent: apply generation %d: %s", as.Generation, held[name])
+		// One that waits (for its image) has not failed.
+		if !runtime.Waits(held[name]) {
+			a.event(EventApplyFailed, fmt.Sprintf("generation %d: %s", as.Generation, held[name]))
+		}
+	}
+	if as == a.current {
+		a.heldNext(held)
+		for name := range a.heldSaid {
+			if _, ok := held[name]; !ok {
+				delete(a.heldSaid, name)
+			}
+		}
+	}
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %v", as.Generation, err))
-		states = markFailed(states, as, err)
+		a.failure = applyFailure{as: as, err: err.Error(), held: held}
+		states = markFailed(states, rep.Containers, as, a.failure)
+	} else if held != nil {
+		a.failure = applyFailure{as: as, held: held}
+		states = markFailed(states, rep.Containers, as, a.failure)
+	} else if as == a.current {
+		a.failure = applyFailure{}
+	}
+	if err == nil && as == a.current {
+		// Applied without an error, an app held back or not: the
+		// assignments a join set aside, which hold secret values, are
+		// needed no more.
+		removed, rerr := removeOldAssignments(a.StateDir)
+		for _, n := range removed {
+			a.logf("sheerglass-agent: removed %s, an assignment a join had set aside", n)
+		}
+		if rerr != nil {
+			a.logf("sheerglass-agent: remove an assignment a join had set aside: %v", rerr)
+		}
 	}
 	a.report(ctx, states)
 }
@@ -596,10 +777,20 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 // the report reached the server.
 func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	seq := a.reportStarts.Add(1)
+	a.expireScrub()
 	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
 		Volumes: a.volumeUsage(ctx)}
 	if !a.disksRefused {
 		r.Disks = a.lastDisks()
+	}
+	if !a.keysRefused {
+		r.BackupKeysMissing = a.backupKeysMissing()
+	}
+	if !a.imagesRefused {
+		r.Images = a.toReport
+	}
+	if !a.conflictsRefused {
+		r.NetworkConflicts = a.conflicts
 	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
@@ -618,7 +809,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			a.logf("sheerglass-agent: list running containers: %v", err)
 			r.ContainersUnknown = true
 		} else {
-			r.Containers = toStates(obs)
+			r.Containers = a.markFailure(a.statesOf(obs), obs)
 		}
 	}
 	// What the backstop compares against: the containers as observed,
@@ -717,7 +908,37 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	dropUnknownKeys := func() {
+		if err != nil && !a.keysRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "backup_keys_missing"`) {
+			a.keysRefused = true
+			a.logf("sheerglass-agent: the server is older than backup_keys_missing and refused it; it is not sent again until the agent restarts")
+			r.BackupKeysMissing = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
+	dropUnknownImages := func() {
+		if err != nil && !a.imagesRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "images"`) {
+			a.imagesRefused = true
+			a.logf("sheerglass-agent: the server is older than images and refused them; they are not sent again until the agent restarts")
+			r.Images = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
+	dropUnknownConflicts := func() {
+		if err != nil && !a.conflictsRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "network_conflicts"`) {
+			a.conflictsRefused = true
+			a.logf("sheerglass-agent: the server is older than network_conflicts and refused them; they are not sent again until the agent restarts")
+			r.NetworkConflicts = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownConflicts()
+		dropUnknownImages()
+		dropUnknownKeys()
 		dropUnknownKey()
 		dropUnknownGateway()
 		dropUnknownBuild()
@@ -783,6 +1004,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	a.keyProof = "" // a proof is good for one report
 	a.pending = nil
+	if r.Images != nil {
+		a.toReport = nil
+	}
 	if sent != nil {
 		a.reported.Store(&sent)
 	}
@@ -836,12 +1060,18 @@ func (a *Agent) registryHosts() []string {
 // toStates converts observed containers. It copies only names, states,
 // engine messages, restart counts, exit codes and times, and the build
 // version label: nothing from a
-// model.Container's Env reaches a report. A container without the label
-// (built before U1, exactly as build 1 builds it) is build 1; an unreadable
-// label is 0.
-func toStates(obs []runtime.Observed) []api.ContainerState {
+// model.Container's Env reaches a report. An engine message may quote one,
+// so each goes through the scrubber, made (scrub) only when there is one. A
+// container without the label (built before U1, exactly as build 1 builds
+// it) is build 1; an unreadable label is 0.
+func toStates(obs []runtime.Observed, scrub func() scrubber) []api.ContainerState {
 	out := make([]api.ContainerState, 0, len(obs))
+	var s *scrubber
 	for _, o := range obs {
+		if o.Error != "" && s == nil {
+			made := scrub()
+			s = &made
+		}
 		bv := 1
 		if v, ok := o.Labels[resolve.LabelBuildVersion]; ok {
 			n, err := strconv.Atoi(v)
@@ -850,8 +1080,11 @@ func toStates(obs []runtime.Observed) []api.ContainerState {
 			}
 			bv = n
 		}
-		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv,
+		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, BuildVersion: bv,
 			RestartCount: o.RestartCount, ExitCode: o.ExitCode, FinishedAt: o.FinishedAt}
+		if o.Error != "" {
+			st.Error = s.text(o.Error)
+		}
 		if o.State == runtime.StateRunning {
 			st.StartedAt = o.StartedAt // zero when the runtime could not read it
 		}
@@ -882,24 +1115,108 @@ func clearBuild(states []api.ContainerState) {
 	}
 }
 
+// markFailure marks states, of the containers observed as obs, with the
+// last failed apply of the held assignment (markFailed), until an apply of
+// it succeeds: what was not applied is never reported as if it were. Callers
+// hold a.mu.
+func (a *Agent) markFailure(states []api.ContainerState, obs []runtime.Observed) []api.ContainerState {
+	if f := a.failure; f.as != nil && f.as == a.current {
+		return markFailed(states, obs, f.as, f)
+	}
+	return states
+}
+
+// imageReports is what the server is told of uses, an apply's images: each
+// container's image's registry digest, and whether the image carries
+// sheerglass.* labels.
+// networkConflicts is cs as a report carries them (none: nil).
+func networkConflicts(cs []runtime.NetworkConflict) []api.NetworkConflict {
+	var out []api.NetworkConflict
+	for _, c := range cs {
+		out = append(out, api.NetworkConflict{Network: c.Network, Range: c.Range})
+	}
+	return out
+}
+
+func imageReports(uses []runtime.ImageUse) []api.ImageReport {
+	var out []api.ImageReport
+	for _, u := range uses {
+		if u.Container == "" {
+			continue
+		}
+		out = append(out, api.ImageReport{Container: u.Container, Digest: runtime.RepoDigest(u.Ref, u.Digests), Labelled: u.Labelled})
+	}
+	return out
+}
+
+// applyFailure is an apply of as that failed with err (scrubbed; "" when
+// it went through but held apps back), and the containers of the apps it
+// held back, by name, with why (scrubbed; runtime.Report.Held).
+// unopenedAssignment is the error of the containers of an assignment the
+// node can't open.
+const unopenedAssignment = "cannot open the sealed values of the assignment"
+
+type applyFailure struct {
+	as   *model.Assignment
+	err  string
+	held map[string]string
+}
+
 // markFailed gives every container of as that has no reported error the
-// apply error, so the server can fail the deployment instead of waiting.
-func markFailed(states []api.ContainerState, as *model.Assignment, err error) []api.ContainerState {
+// apply error f.err (a held container its own reason, f.held): one not
+// running, or not there, so the server can fail the deployment instead of
+// waiting; and one that runs without as's config (applied), marked
+// api.NotAppliedPrefix, so the server never reports a deployment done that
+// the node did not apply. A held container that runs is marked so even when
+// it carries as's config: what was held may be its network, which the
+// config does not hold. With no f.err, only the held are marked. obs is what
+// the runtime observed (their config hashes).
+func markFailed(states []api.ContainerState, obs []runtime.Observed, as *model.Assignment, f applyFailure) []api.ContainerState {
 	idx := map[string]int{}
 	for i, s := range states {
 		idx[s.Name] = i
 	}
+	seen := map[string]runtime.Observed{}
+	for _, o := range obs {
+		seen[o.Name] = o
+	}
 	for _, c := range as.Containers {
-		i, ok := idx[c.Name]
-		if !ok {
-			states = append(states, api.ContainerState{Name: c.Name, Error: err.Error()})
+		msg, held := f.held[c.Name]
+		if !held {
+			msg = f.err
+		}
+		if msg == "" {
 			continue
 		}
-		if states[i].Error == "" && states[i].State != api.StateRunning {
-			states[i].Error = err.Error()
+		i, ok := idx[c.Name]
+		if !ok {
+			states = append(states, api.ContainerState{Name: c.Name, Error: msg})
+			continue
+		}
+		switch {
+		case states[i].Error != "":
+		case states[i].State != api.StateRunning:
+			states[i].Error = msg
+		case held || !applied(c, seen[c.Name]):
+			states[i].Error = api.NotAppliedPrefix + msg
 		}
 	}
 	return states
+}
+
+// applied reports whether the observed container o runs c's config: it
+// carries the config hash c wants, or, built before U1 (no build version),
+// c's prior hash, as the runtime's own check has it.
+func applied(c model.Container, o runtime.Observed) bool {
+	want := c.ConfigHash
+	if want == "" {
+		want = c.Labels[resolve.LabelConfigHash]
+	}
+	if o.ConfigHash == want {
+		return true
+	}
+	_, hasBuild := o.Labels[resolve.LabelBuildVersion]
+	return !hasBuild && c.PriorHash != "" && o.ConfigHash == c.PriorHash
 }
 
 // HTTPClient is the agent's HTTP client: a blackholed or half-open server

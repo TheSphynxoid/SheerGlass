@@ -36,18 +36,22 @@ const (
 // ports on 127.0.0.1 only (cfg.VMPort, cfg.VLPort), sg-otel its fluentd
 // port likewise. Retention comes from cfg; images from cfg.Images. None of
 // them uses the fluentd log driver: sg-otel would log to itself.
-func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []AppNet) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
+//
+// agentStats says that the node's agent measures the containers and sends
+// the figures to VictoriaMetrics (it announced stats=1): sg-otel then gets no
+// Docker socket, unless cfg.CollectorSocket, the operator's choice, keeps it.
+func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []AppNet, agentStats bool) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
 	for _, k := range config.TelemetryImageKeys {
 		if cfg.Images[k] == "" {
 			return nil, nil, nil, fmt.Errorf("telemetry: no image for %s (telemetry.images.%s)", k, k)
 		}
 	}
-	vmURL := "http://" + VMName + ":" + strconv.Itoa(VMHTTPPort)
-	vlURL := "http://" + VLName + ":" + strconv.Itoa(VLHTTPPort)
 	appNets = slices.Clone(appNets)
 	slices.SortFunc(appNets, func(a, b AppNet) int { return strings.Compare(a.Name, b.Name) })
 	appNets = slices.CompactFunc(appNets, func(a, b AppNet) bool { return a == b })
-	otelConf, err := CollectorConfig(node, vmURL, vlURL, appNets)
+	socket := SocketForCollector(cfg, agentStats)
+	vmURL, vlURL := storeURLs(!socket)
+	otelConf, err := CollectorConfig(node, vmURL, vlURL, appNets, socket)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -85,7 +89,7 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 			Image:     cfg.Images["otel"],
 			Cmd:       []string{"--config=" + ConfigPath},
 			Env:       map[string]string{},
-			Mounts:    []model.Mount{{HostPath: DockerSocket, ContainerPath: DockerSocket, ReadOnly: true}},
+			Mounts:    otelMounts(socket),
 			Networks:  append([]string{Network}, nets...),
 			Aliases:   []string{OtelName},
 			Labels:    labels(resolve.LabelService, "otel"),
@@ -106,4 +110,35 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 	}
 	tel := model.NetworkSpec{Name: Network, Labels: labels(resolve.LabelNetwork, "telemetry")}
 	return cs, []model.NetworkSpec{tel}, vols, nil
+}
+
+// storeURLs are the stores' addresses in sg-otel's config. sg-otel joins
+// every app network on the node, and Docker's DNS answers a short name from
+// the network whose name sorts first, so the stores are named with their
+// network (<name>.sg-telemetry), which only a container on sg-telemetry
+// answers to: an app's alias has no dot, nor a name beginning with sg-
+// (spec.IsPlatformName). Where sg-otel keeps what it had before v0.20.0
+// (the Docker socket: an older agent, or the operator's choice), qualified
+// is false and so are the names, so that nothing is recreated.
+func storeURLs(qualified bool) (vm, vl string) {
+	vmHost, vlHost := VMName, VLName
+	if qualified {
+		vmHost, vlHost = VMName+"."+Network, VLName+"."+Network
+	}
+	return "http://" + vmHost + ":" + strconv.Itoa(VMHTTPPort), "http://" + vlHost + ":" + strconv.Itoa(VLHTTPPort)
+}
+
+// SocketForCollector reports whether sg-otel gets the Docker socket: for an
+// agent that doesn't measure the containers itself, or by the operator's
+// choice.
+func SocketForCollector(cfg config.TelemetryConf, agentStats bool) bool {
+	return !agentStats || cfg.CollectorSocket
+}
+
+// otelMounts is sg-otel's mounts: the Docker socket, read-only, or none.
+func otelMounts(socket bool) []model.Mount {
+	if !socket {
+		return nil
+	}
+	return []model.Mount{{HostPath: DockerSocket, ContainerPath: DockerSocket, ReadOnly: true}}
 }

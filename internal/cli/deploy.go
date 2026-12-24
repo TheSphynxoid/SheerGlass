@@ -243,14 +243,26 @@ func (c *CLI) build(ctx context.Context, root, tag string, b spec.Build) (string
 // follow polls the deployment until it is done (nil) or failed (its
 // error), or timeout passes.
 func (c *CLI) follow(ctx context.Context, cl *api.Client, id string, timeout time.Duration) error {
+	var waiting string // why it is not applied yet, as the server last said
 	return c.await(ctx, timeout,
 		func() error {
+			if waiting != "" {
+				return fmt.Errorf("deployment %s timed out after %s, still running: %s; see sheerglass status", id, timeout, waiting)
+			}
 			return fmt.Errorf("deployment %s timed out after %s, still running; see sheerglass status", id, timeout)
 		},
 		func(ctx context.Context) (bool, error) {
 			d, err := cl.Deployment(ctx, id)
 			if err != nil {
 				return false, err
+			}
+			if d.State == api.DeployRunning {
+				// Why it is not applied yet (the node pulls its image, say),
+				// said once each time it changes.
+				if d.Error != "" && d.Error != waiting {
+					fmt.Fprintf(c.Stderr, "deployment %s: %s\n", id, termLine(d.Error))
+				}
+				waiting = d.Error
 			}
 			switch d.State {
 			case api.DeployDone:

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // grantOp is an operator acting from the default organisation.
@@ -64,12 +66,12 @@ func TestRevokeGrantRefusedWhileUsed(t *testing.T) {
 		`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?, 'imp-acme', ?, 'shop', 'db', '{}', 'owner', ?)`,
 		`INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at) VALUES(?, 'breq-acme', ?, 'shop', 'db', 'backup', 'owner', ?)`,
 	} {
-		if _, err := db.ExecContext(ctx, q, acme.ID, f.nodeID, now.UnixNano()); err != nil {
+		if err := storetest.Exec(ctx, f.st, q, acme.ID, f.nodeID, now.UnixNano()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A request older than a node answers is abandoned: never in the way.
-	if _, err := db.ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?, 'imp-old', ?, 'gone', 'db', '{}', 'owner', ?)`,
+	if err := storetest.Exec(ctx, f.st, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?, 'imp-old', ?, 'gone', 'db', '{}', 'owner', ?)`,
 		acme.ID, f.nodeID, now.Add(-2*requestTTL).UnixNano()); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +155,7 @@ func TestGrantSecondOrgNeedsRenamingAgent(t *testing.T) {
 	f, acme := twoOrgs(t, false)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	err := svc.GrantNode(ctx, grantOp(), "box", "acme")
+	err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme"))
 	wantKind(t, "a second organisation on an older agent", err, KindConflict)
 	if !strings.Contains(err.Error(), "upgrade the agent on box first") {
 		t.Errorf("refusal %q does not say to upgrade the agent", err)
@@ -164,14 +166,14 @@ func TestGrantSecondOrgNeedsRenamingAgent(t *testing.T) {
 	if _, err := f.st.SetNodeRenames(ctx, f.nodeID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil {
 		t.Fatalf("grant once the agent renames: %v", err)
 	}
 	if !slices.Contains(grantsOf(t, f, f.nodeID), acme.ID) {
 		t.Error("acme not granted box")
 	}
 	// Again: left as it is, not audited twice.
-	if err := svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil || len(platformEntries(t, f, "node.grant")) != 1 {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil || len(platformEntries(t, f, "node.grant")) != 1 {
 		t.Errorf("a second grant = %v, %d entries; want nil and one", err, len(platformEntries(t, f, "node.grant")))
 	}
 
@@ -179,11 +181,11 @@ func TestGrantSecondOrgNeedsRenamingAgent(t *testing.T) {
 	if err := f.st.UpsertNode(ctx, store.Node{ID: "n-spare", Name: "spare"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "spare", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "spare", "acme")); err != nil {
 		t.Fatalf("a first grant: %v", err)
 	}
-	wantKind(t, "an unknown node", svc.GrantNode(ctx, grantOp(), "nowhere", "acme"), KindNotFound)
-	wantKind(t, "an unknown organisation", svc.GrantNode(ctx, grantOp(), "box", "nobody"), KindNotFound)
+	wantKind(t, "an unknown node", grantOnly(svc.GrantNode(ctx, grantOp(), "nowhere", "acme")), KindNotFound)
+	wantKind(t, "an unknown organisation", grantOnly(svc.GrantNode(ctx, grantOp(), "box", "nobody")), KindNotFound)
 	wantKind(t, "revoke an unknown organisation", svc.RevokeNodeGrant(ctx, grantOp(), "box", "nobody"), KindNotFound)
 }
 
@@ -220,7 +222,7 @@ func TestGrantsOperatorOnly(t *testing.T) {
 	if slices.Contains(grantsOf(t, f, f.nodeID), acme.ID) {
 		t.Fatal("a refused caller granted the node")
 	}
-	for i, want := range []int{http.StatusOK, http.StatusNoContent, http.StatusNoContent} {
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusNoContent} {
 		r := routes[i]
 		if code := nodeCall(t, f, r.method, r.path, opTok, "", nil); code != want {
 			t.Errorf("%s %s by an operator = %d, want %d", r.method, r.path, code, want)
@@ -236,7 +238,8 @@ func TestGrantsOperatorOnly(t *testing.T) {
 
 // A grant and a revoke are in the platform log naming node and
 // organisation, and in the organisation's log naming the node alone: never
-// the other organisations sharing it.
+// the other organisations sharing it. A grant that waits is in the log of the
+// organisation it was made in too, naming no other.
 func TestGrantAudited(t *testing.T) {
 	f, acme := twoOrgs(t, false)
 	ctx := context.Background()
@@ -244,7 +247,7 @@ func TestGrantAudited(t *testing.T) {
 	if _, err := f.st.SetNodeRenames(ctx, f.nodeID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.RevokeNodeGrant(ctx, grantOp(), "box", "acme"); err != nil {
@@ -255,16 +258,33 @@ func TestGrantAudited(t *testing.T) {
 		if len(es) != 1 || es[0].Target != "box" || es[0].Data["node"] != "box" || es[0].Data["org"] != "acme" {
 			t.Errorf("platform log %s = %+v; want one, {node: box, org: acme}", action, es)
 		}
+		// The grant says that it awaits acme's approval of the node's key,
+		// which it names (box has none).
 		own := auditEntries(t, f, acme.ID, action)
-		if len(own) != 1 || own[0].Data["node"] != "box" || len(own[0].Data) != 1 {
-			t.Errorf("acme's log %s = %+v; want one, {node: box}", action, own)
+		want := map[string]any{"node": "box"}
+		if action == "node.grant" {
+			want["key_approval"], want["key_id"] = "awaited", store.NoKeyHold
+		}
+		if len(own) != 1 || !reflect.DeepEqual(own[0].Data, want) {
+			t.Errorf("acme's log %s = %+v; want one, %v", action, own, want)
 		}
 		raw, _ := json.Marshal(own)
 		if strings.Contains(string(raw), org) {
 			t.Errorf("acme's %s entry names another organisation: %s", action, raw)
 		}
-		if n := len(auditEntries(t, f, org, action)); n != 0 {
-			t.Errorf("the default organisation's log has %d %s entries; it was not granted or revoked", n, action)
+		// The grant was made in the default organisation and waits: its log
+		// reads that, naming no other organisation (TestKeyHoldStepsAreInEveryLog).
+		// The revoke is the platform's and acme's alone.
+		mine := auditEntries(t, f, org, action)
+		wantMine := 0
+		if action == "node.grant" {
+			wantMine = 1
+		}
+		if len(mine) != wantMine {
+			t.Errorf("the default organisation's log has %d %s entries, want %d", len(mine), action, wantMine)
+		}
+		if raw, _ := json.Marshal(mine); strings.Contains(string(raw), acme.ID) || strings.Contains(string(raw), "acme") {
+			t.Errorf("the default organisation's %s entry names acme: %s", action, raw)
 		}
 	}
 }
@@ -399,3 +419,6 @@ func TestDeleteOrgNamesRevokeForASharedNode(t *testing.T) {
 		t.Errorf("refusal %q, want %q", err, want)
 	}
 }
+
+// grantOnly is GrantNode's error alone.
+func grantOnly(_ NodeGrantResult, err error) error { return err }

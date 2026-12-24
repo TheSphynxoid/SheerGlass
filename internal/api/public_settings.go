@@ -131,7 +131,7 @@ func (s *Service) applyPublic(ctx context.Context, org string, old, cur *setting
 			}
 		}
 	}
-	out, err := s.applyRecompose(ctx, org, old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
+	out, err := s.applyRecompose(ctx, org, "public.*", old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
 	if err != nil {
 		return out, err
 	}

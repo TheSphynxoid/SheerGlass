@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
 
@@ -95,19 +96,22 @@ func DeployHash(c model.Container) (string, error) {
 // entry, as SetConfigHash leaves it) to the deploy hash, records the build
 // version (see buildFor), and carries the prior hash so a container built
 // before U1 (or by an older build) still matches its replacement. old is the
-// stored assignment's container of the same name, nil for none.
-func StampBuild(c *model.Container, old *model.Container) error {
-	legacy := c.ConfigHash
+// stored assignment's container of the same name, or the one last applied,
+// nil for none; kept says that c's config is old's. The prior hash is old's
+// text, which the running container has for a label. matches says whether a
+// hash text of old's is of the config a hash was just computed of.
+func StampBuild(c *model.Container, old *model.Container, matches func(stored string, computed atrest.OldHash) bool) (kept bool, err error) {
+	legacy := atrest.NewOldHash(c.ConfigHash)
 	d, err := DeployHash(*c)
 	if err != nil {
-		return err
+		return false, err
 	}
 	prior, same := "", false
 	switch {
 	case old == nil:
-	case old.BuildVersion == 0 && old.ConfigHash == legacy:
-		prior, same = legacy, true
-	case old.BuildVersion > 0 && old.ConfigHash == d:
+	case old.BuildVersion == 0 && matches(old.ConfigHash, legacy):
+		prior, same = old.ConfigHash, true
+	case old.BuildVersion > 0 && matches(old.ConfigHash, atrest.NewOldHash(d)):
 		prior, same = old.PriorHash, true
 	}
 	build := buildFor(c, old, same)
@@ -121,7 +125,7 @@ func StampBuild(c *model.Container, old *model.Container) error {
 	}
 	c.Labels[LabelConfigHash] = d
 	c.Labels[LabelBuildVersion] = strconv.Itoa(build)
-	return nil
+	return same, nil
 }
 
 // buildFor is the build version c is stamped with. same reports whether

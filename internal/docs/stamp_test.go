@@ -114,13 +114,51 @@ func TestHandlerStampsAndGates(t *testing.T) {
 				t.Errorf("%s, told %v: %d, stamp %v %q", p, told, w.Code, ok, v)
 			}
 		}
-		// Machines read these: nothing may stand before them.
+		// Machines read these: nothing may stand before them. A stranger
+		// reads no release's name in them.
 		for _, p := range []string{"docs/openapi.json", "docs/sheerglass.schema.json", "internal/spec/testdata/galerie.yaml", "docs/install.md"} {
 			b, _ := fs.ReadFile(FS(), p)
+			if !told {
+				b = Unreleased(b)
+			}
 			if w := get("/" + p); w.Body.String() != string(b) {
 				t.Errorf("%s is not served as it is", p)
 			}
 		}
+	}
+}
+
+// A stranger reads no release's name in any document: the newest one named
+// would be the server's. Who may know the version reads them as they are.
+func TestStrangersReadNoReleaseName(t *testing.T) {
+	tell := false
+	h := Handler("v1.2.3", func(*http.Request) bool { return tell })
+	err := fs.WalkDir(FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		for _, told := range []bool{false, true} {
+			tell = told
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/"+p, nil))
+			named := releaseName.FindString(w.Body.String())
+			if !told && named != "" {
+				t.Errorf("%s names %s to a stranger", p, named)
+			}
+			if told && w.Code == http.StatusOK && p == ReleasesPath && named == "" {
+				t.Errorf("%s names no release to who may know it", p)
+			}
+			if !told && p == ReleasesPath && w.Code != http.StatusUnauthorized {
+				t.Errorf("%s, to a stranger: %d", p, w.Code)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(Unreleased([]byte("v0.19.1, v0.20.0-rc.6, the v0.19 line, /v1/apps, v1.0."))); got != "vX.Y.Z, vX.Y.Z, the vX.Y.Z line, /v1/apps, vX.Y.Z." {
+		t.Errorf("Unreleased: %q", got)
 	}
 }
 

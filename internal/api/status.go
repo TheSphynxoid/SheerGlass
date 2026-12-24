@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -17,7 +18,8 @@ import (
 
 func toDeployment(d store.Deployment) *Deployment {
 	return &Deployment{ID: d.ID, App: d.App, SpecVersion: d.SpecVersion, Images: d.Images, State: d.State,
-		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt}
+		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
+		Digests: d.Digests, Warnings: d.Warnings}
 }
 
 // recoveryKeyWarning is Status's warning until the recovery key is confirmed.
@@ -71,7 +73,15 @@ func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out.Warnings = append(sec, out.Warnings...)
+	atRest, err := s.atRestWarnings(ctx, a)
+	if err != nil {
+		return Status{}, err
+	}
+	if !a.Operator || IsPublic(ctx) {
+		// Only an operator can act on a node's agent.
+		out.Warnings = slices.DeleteFunc(out.Warnings, func(w Warning) bool { return w.Kind == WarnPlaintextSecrets })
+	}
+	out.Warnings = append(append(sec, atRest...), out.Warnings...)
 	return out, nil
 }
 
@@ -128,7 +138,7 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 	if out.Apps, err = s.statusApps(ctx, sc); err != nil {
 		return Status{}, err
 	}
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // their places only
 	if err != nil {
 		return Status{}, err
 	}
@@ -169,7 +179,7 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 // sharedNames is Status's WarnSharedName warnings of sc's apps, naming
 // nodes as in nodes.
 func (s *Service) sharedNames(ctx context.Context, sc *store.Scoped, nodes []NodeStatus) ([]Warning, error) {
-	rows, err := fragments(ctx, sc)
+	rows, err := readableRows(fragmentRows(ctx, sc))
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +218,9 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	if m := s.autoPatchPaused(org, snap.AutoPatchUpdates); m != "" {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnAutoPatchPaused, Message: m})
 	}
+	if m := s.oldBackups(org); m != "" {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnOldBackups, Message: m})
+	}
 	if !snap.RecoveryKeyConfirmed {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnRecoveryKey, Message: recoveryKeyWarning,
 			Key: recoveryKeySetting})
@@ -228,9 +241,15 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 			unkeyed = append(unkeyed, n.Name)
 		}
 	}
+	held, err := s.heldNodeWarnings(ctx, org, out.Nodes)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, held...)
+	out.Warnings = append(out.Warnings, plainNodeWarnings(out.Nodes)...)
 	if len(unkeyed) > 0 {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
-			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each"})
+			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each; a later release will send them no new secrets"})
 	}
 	if kind, msg, err := s.publicGatewayProblem(ctx, org, snap); err != nil {
 		return Status{}, err
@@ -280,10 +299,19 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	return out, nil
 }
 
-// keyRotations are the platform log's node.key_rotate entries since since.
-// Each names a node and key ids only; the caller keeps its own nodes'.
+// keyRotations are the platform log's node.key_rotate and node.key_replace
+// entries since since. Each names a node and key ids only; the caller keeps
+// its own nodes'.
 func (s *Service) keyRotations(ctx context.Context, since time.Time) ([]audit.Entry, error) {
-	return s.log.List(ctx, s.systemScope(platformOrg), audit.Filter{Action: "node.key_rotate", Since: since})
+	var out []audit.Entry
+	for _, action := range []string{"node.key_rotate", "node.key_replace"} {
+		es, err := s.log.List(ctx, s.systemScope(platformOrg), audit.Filter{Action: action, Since: since})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, es...)
+	}
+	return out, nil
 }
 
 // keyChangeWindow is how long a recorded key rotation is a warning.
@@ -326,6 +354,14 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 		}
 		aq.Before = n
 	}
+	if v := q.Get("after"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "after must be a non-negative number")
+			return
+		}
+		aq.After = n
+	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
@@ -334,20 +370,26 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 		}
 		aq.Limit = n
 	}
+	aq.Limit = auditPage(aq.Limit)
 	es, err := s.Audit(ctx, p.as(ctx), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	out := AuditResponse{Entries: es}
+	more, err := auditMore(es, aq, func(q AuditQuery) ([]AuditEntry, error) { return s.Audit(ctx, p.as(ctx), q) })
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	out := AuditResponse{Entries: es, More: more}
 	if v := q.Get("verify"); v == "1" || v == "true" {
-		bad, err := s.VerifyAudit(ctx, p.as(ctx))
+		res, err := s.VerifyAudit(ctx, p.as(ctx))
 		if err != nil {
 			serviceError(w, err)
 			return
 		}
-		ok := bad == 0
-		out.Verified, out.FirstBad = &ok, bad
+		ok := res.FirstBad == 0
+		out.Verified, out.FirstBad, out.State, out.Breaks = &ok, res.FirstBad, string(res.State), auditBreaks(res.Breaks)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -356,12 +398,25 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 // every call and caches nothing: an edit to an old row leaves the head's seq
 // and hash unchanged, so no cheap fingerprint could tell it from a clean chain.
 func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p principal) {
-	bad, err := s.VerifyAudit(r.Context(), p.as(r.Context()))
+	res, err := s.VerifyAudit(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditVerifyResponse{Verified: bad == 0, FirstBad: bad})
+	out := AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo,
+		State: string(res.State), LogID: res.LogID, SignedTo: res.SignedTo, CheckedAt: s.now().UTC()}
+	out.Breaks = auditBreaks(res.Breaks)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// auditBreaks is what an organisation reads of the breaks an operator
+// accepted: when, and its log's first bad entry then.
+func auditBreaks(bs []audit.LogBreak) []AuditBreak {
+	var out []AuditBreak
+	for _, b := range bs {
+		out = append(out, AuditBreak{At: b.At, FirstBad: b.FirstBad})
+	}
+	return out
 }
 
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:
@@ -371,6 +426,8 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 // holding audit.read on some apps only reads the entries about them
 // (audit.Log.List); an app filter outside them lists nothing, as an
 // unknown app's does, and a former name of an app is refused (oldName).
+// With q.more set (TellingMore), it also says there whether entries follow
+// the page.
 func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Audit"); err != nil {
@@ -383,7 +440,16 @@ func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntr
 	if err := s.oldName(ctx, s.st, a, q.App); err != nil {
 		return nil, err
 	}
-	return s.auditList(ctx, sc, q)
+	es, err := s.auditList(ctx, sc, q)
+	if err != nil || q.more == nil {
+		return es, err
+	}
+	more := q.more
+	q.more = nil
+	if *more, err = auditMore(es, q, func(q AuditQuery) ([]AuditEntry, error) { return s.auditList(ctx, sc, q) }); err != nil {
+		return nil, err
+	}
+	return es, nil
 }
 
 // auditList lists the handle's audit chain filtered by q. An app filter
@@ -397,11 +463,11 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	if q.Before < 0 {
 		return nil, serviceErr(KindInvalid, "before must be a non-negative number")
 	}
-	if q.Limit < 0 {
-		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
+	if q.Limit < 0 || q.After < 0 {
+		return nil, serviceErr(KindInvalid, "limit and after must be non-negative numbers")
 	}
 	f := audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
-		Source: q.Source, Newest: q.Newest, Before: q.Before, Limit: q.Limit}
+		Source: q.Source, Newest: q.Newest, Before: q.Before, After: q.After, Limit: auditPage(q.Limit), MaxBytes: maxAuditPageBytes}
 	out := []AuditEntry{}
 	if q.App != "" {
 		// The app's history is found by its id, whatever it was called
@@ -419,23 +485,155 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	if err != nil {
 		return nil, err
 	}
+	shown, err := entryReadFilter(ctx, sc, es)
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range es {
-		out = append(out, AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
-			Data: e.Data, At: e.At, PrevHash: e.PrevHash, Hash: e.Hash})
+		ae := AuditEntry{Seq: e.Seq, Actor: cutShown(e.Actor), Action: cutShown(e.Action), Target: cutShown(e.Target), Source: e.Source,
+			Data: cutData(shown.data(e)), At: e.At, Unreadable: e.Unreadable}
+		// The list leaves out every hash without a salt (audit.Entry): with one,
+		// a reader could test a guess of what it isn't shown, the reason of an
+		// entry from before v0.18.0. The chain is the organisation's, so a
+		// reader of some apps gets no hash at all.
+		if sc.AppSet().All {
+			ae.PrevHash, ae.Hash = e.PrevHash, e.Hash
+		}
+		out = append(out, ae)
 	}
 	return out, nil
 }
 
-// VerifyAudit checks the hash chain of a's org: firstBad is the seq of the
-// first entry that does not verify, 0 when the chain is intact. It walks
+// MaxAuditPage is the most entries one read of an audit log answers; a
+// read that asks for more, or names no limit, gets that many, and More when
+// more follow.
+const MaxAuditPage = 500
+
+// maxAuditPageBytes is the most of the stored entries one read of an audit
+// log loads: a page of large entries ends sooner (audit.Filter.MaxBytes).
+const maxAuditPageBytes = 4 << 20
+
+// auditMore reports whether entries matching q follow es, a page read with
+// q: read, one at most, after its last (a full page too: the log may end
+// with it).
+func auditMore(es []AuditEntry, q AuditQuery, read func(AuditQuery) ([]AuditEntry, error)) (bool, error) {
+	if len(es) == 0 {
+		return false, nil
+	}
+	next := q
+	next.Limit, next.Verify = 1, false
+	if last := es[len(es)-1].Seq; q.Newest {
+		next.Before, next.After = last, 0
+	} else {
+		next.After = last
+	}
+	more, err := read(next)
+	return len(more) > 0, err
+}
+
+// auditPage is the page a read of limit entries gets (0: no limit asked).
+func auditPage(limit int) int {
+	if limit <= 0 || limit > MaxAuditPage {
+		return MaxAuditPage
+	}
+	return limit
+}
+
+// maxShownText is the most of one text of an entry that a listing shows; the
+// entry itself is kept whole, and its hash is of it whole.
+const maxShownText = 4 << 10
+
+// cutShown is s cut to maxShownText.
+func cutShown(s string) string { return cutAt(s, maxShownText) }
+
+// cutAt is s, or its first n bytes or fewer (whole characters) and a mark
+// that it was cut.
+func cutAt(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + " … (cut)"
+}
+
+// cutData is d with each text in it cut to maxShownText, at any depth.
+func cutData(d map[string]any) map[string]any {
+	if d == nil {
+		return nil
+	}
+	out := make(map[string]any, len(d))
+	for k, v := range d {
+		out[cutShown(k)] = cutValue(v)
+	}
+	return out
+}
+
+func cutValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return cutShown(x)
+	case map[string]any:
+		return cutData(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = cutValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+// specDigestsGone tells the spec.put entries of es whose digest is not shown:
+// those of an app that is not in the organisation any more (moved away, or
+// deleted). A member who joined since never could read its specs, and the
+// spec's plain SHA-256 would let them test a guess of a value in one. An
+// entry without an app id, from before entries carried one, is matched by
+// its app's name. The entry itself stays as it is: the chain is checked
+// against it.
+func specDigestsGone(ctx context.Context, sc *store.Scoped, es []audit.Entry) (func(audit.Entry) bool, error) {
+	if !slices.ContainsFunc(es, hasSpecDigest) {
+		return func(audit.Entry) bool { return false }, nil
+	}
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, a := range apps {
+		ids[a.ID], names[a.Name] = true, true
+	}
+	return func(e audit.Entry) bool {
+		if !hasSpecDigest(e) {
+			return false
+		}
+		if e.AppID != "" {
+			return !ids[e.AppID]
+		}
+		name := e.App
+		if name == "" {
+			name = e.Target
+		}
+		return !names[name]
+	}, nil
+}
+
+func hasSpecDigest(e audit.Entry) bool {
+	_, ok := e.Data["digest"]
+	return e.Action == "spec.put" && ok
+}
+
+// VerifyAudit checks the hashes and the signatures of a's org's log. It walks
 // the whole chain, so it needs audit.read at organisation scope.
-func (s *Service) VerifyAudit(ctx context.Context, a Actor) (firstBad int64, err error) {
+func (s *Service) VerifyAudit(ctx context.Context, a Actor) (audit.Result, error) {
 	if err := needPerm(a, authz.AuditRead); err != nil {
-		return 0, err
+		return audit.Result{}, err
 	}
 	sc, err := s.scope(ctx, a, authz.AuditRead)
 	if err != nil {
-		return 0, err
+		return audit.Result{}, err
 	}
 	return s.log.Verify(ctx, sc)
 }

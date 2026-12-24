@@ -11,6 +11,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // Every kind, made to happen twice within its window by what raises it in
@@ -146,6 +147,25 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, f.svc, now)
 			}}
 		},
+		notify.NodePullGivenUp: func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				rep := f.with(func(c *ContainerState) {
+					c.Error = "container " + c.Name + ": pull image registry.example.net/galerie-api:9: the pull made no progress for 5m0s"
+				})
+				f.report(t, rep, now)
+				watchAt(t, f.svc, now)
+			}}
+		},
+		notify.NodeNetworkConflict: func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				rep := f.healthy()
+				rep.NetworkConflicts = []NetworkConflict{{Network: f.prefix + "default", Range: "10.20.0.0/24"}}
+				f.report(t, rep, now)
+				watchAt(t, f.svc, now)
+			}}
+		},
 		notify.CleanupFailed: func(t *testing.T) world {
 			r, _ := route(t)
 			return world{r.fixture, func(n int, _ time.Time) {
@@ -203,6 +223,23 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, r.svc, now)
 			}}
 		},
+		notify.AuditBroken:      func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, false)} },
+		notify.AuditBoxBroken:   func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, false)} },
+		notify.AuditAccepted:    func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, true)} },
+		notify.AuditBoxAccepted: func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, true)} },
+		// One change of a node's key, noted twice (a retried transaction):
+		// keyed on the node and the new key.
+		notify.NodeKeyChanged: func(t *testing.T) world {
+			r, _ := route(t)
+			return world{r.fixture, func(n int, _ time.Time) {
+				if err := r.st.Tx(ctx, func(tx *store.Store) error {
+					return r.svc.noteKeyChange(ctx, tx, keyChange{nodeID: r.nodeID, nodeName: "box", actor: "node:box",
+						action: "node.key_rotate", oldKeyID: "k-old", newKeyID: "k-new"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}}
+		},
 	}
 	// A server with a flaw, updated with its agent before the recovery is made.
 	security := func(fixed bool) func(t *testing.T) world {
@@ -223,6 +260,69 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, s.svc, now)
 			}}
 		}
+	}
+	// Older upgrade backups in plain text: one message however often the
+	// watcher looks.
+	producers[notify.PlainBackups] = func(t *testing.T) world {
+		s := newSecFixture(t, "v0.4.0", nil)
+		if err := upgrade.WriteOldBackupsNote(s.paths.OldBackups, 2); err != nil {
+			t.Fatal(err)
+		}
+		return world{s.fixture, func(n int, now time.Time) {
+			delete(s.svc.watch.last, "plain-backups")
+			watchAt(t, s.svc, now)
+		}}
+	}
+	producers[notify.ScrubPending] = func(t *testing.T) world {
+		r, _ := route(t)
+		scrubPendingIn(t, r.fixture)
+		return world{r.fixture, func(n int, now time.Time) {
+			delete(r.svc.watch.last, "scrub")
+			watchAt(t, r.svc, now)
+		}}
+	}
+	// Ten wrong codes after the right password, twice (from two addresses):
+	// one message per account and window.
+	producers[notify.CodesGuessed] = func(t *testing.T) world {
+		r, _ := route(t)
+		acc, err := r.st.CreateAccount(ctx, "dana", "hash", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return world{r.fixture, func(n int, now time.Time) {
+			r.svc.codesGuessed(ctx, acc, "192.0.2."+strconv.Itoa(n))
+		}}
+	}
+	// A node over plain HTTP, its mark cleared by a poll over TLS between
+	// the two: one message per node while it holds.
+	producers[notify.NodeInsecure] = func(t *testing.T) world {
+		r, _ := route(t)
+		return world{r.fixture, func(n int, now time.Time) {
+			if n > 1 {
+				pollFrom(t, r.fixture, "100.64.0.2:4000", "100.64.0.1:7700", true)
+			}
+			pollFrom(t, r.fixture, "100.64.0.2:4000", "100.64.0.1:7700", false)
+		}}
+	}
+	// A node that polls while it applies, at work for over applyStuckAfter
+	// at both passes: one message per node while it holds.
+	producers[notify.NodeApplyStuck] = func(t *testing.T) world {
+		r, _ := route(t)
+		return world{r.fixture, func(n int, now time.Time) {
+			if n == 1 {
+				if err := r.node.PollApplying(ctx, r.nodeID, "v0.20.0"); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.st.TouchNode(ctx, r.nodeID, now.Add(-applyStuckAfter)); err != nil {
+					t.Fatal(err)
+				}
+				watchAt(t, r.svc, now.Add(-applyStuckAfter))
+			}
+			if err := r.st.TouchNode(ctx, r.nodeID, now); err != nil {
+				t.Fatal(err)
+			}
+			watchAt(t, r.svc, now)
+		}}
 	}
 	producers[notify.SecurityAffected] = security(false)
 	producers[notify.SecurityFixed] = security(true)
@@ -248,5 +348,22 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				t.Errorf("%s made twice in 8 minutes sent %d messages, want 1", k, sent)
 			}
 		})
+	}
+}
+
+// breakLog changes o1's log and has it checked; with mend, that was told of
+// before, and the entry is as it was again.
+func breakLog(t *testing.T, f auditFixture, mend bool) func(int, time.Time) {
+	return func(n int, now time.Time) {
+		if n == 1 {
+			f.sql(t, `UPDATE audit SET target='x' WHERE org_id=? AND seq=2`, f.o1)
+			if mend {
+				f.check(t, now.Add(-time.Hour).Sub(f.t0), 0, true)
+				f.sql(t, `UPDATE audit SET target='s3cret-target' WHERE org_id=? AND seq=2`, f.o1)
+			}
+		}
+		if err := f.svc.CheckAudit(context.Background(), now, 0, true); err != nil {
+			t.Error(err)
+		}
 	}
 }

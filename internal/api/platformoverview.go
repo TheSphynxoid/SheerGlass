@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"maps"
 	"math"
 	"net/http"
@@ -60,6 +61,9 @@ const (
 	AttentionVersion       = "version"
 	AttentionCleanup       = "cleanup"
 	AttentionAuthenticator = "authenticator"
+	AttentionEncryption    = "encryption"
+	AttentionInsecure      = "insecure"
+	AttentionSettings      = "settings"
 )
 
 // PlatformAttention is one thing an operator should look at: its kind (an
@@ -252,6 +256,8 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 	}
 	out.Orgs, out.Accounts = len(orgs), len(accounts)
 	out.Attention = s.platformAttention(out, now)
+	out.Attention = append(out.Attention, s.encryptionAttention(ctx, a, now)...)
+	out.Attention = append(out.Attention, s.looseSettingsAttention(ctx, orgs)...)
 	if err := s.auditRead(ctx, a, audit.Entry{Action: "platform.overview", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformOverview", "nodes": len(nodes)}}); err != nil {
 		return fail(err)
@@ -401,7 +407,7 @@ func (s *Service) everyNode(ctx context.Context, now time.Time) ([]PlatformNode,
 // that can't be read leaves its figures unknown and is named in Unreadable: it fails nothing.
 func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[string]string, now time.Time) (PlatformNode, error) {
 	p := PlatformNode{ID: n.ID, Name: n.Name, Orgs: []string{}, LastSeen: n.LastSeen, Online: nodeOnline(n, now),
-		bestEffort: bestEffort(n)}
+		PlainHTTP: plainHTTPOf(n), bestEffort: bestEffort(n)}
 	if n.CPUs > 0 {
 		p.Cores = &n.CPUs
 	}
@@ -432,7 +438,9 @@ func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[stri
 	cleanup, cleanupErr := s.lastCleanup(ctx, n.ID)
 	p.cleanup = cleanup
 	rep, at, repErr := s.storedReport(ctx, n.ID)
-	found := !errors.Is(repErr, store.ErrNotFound)
+	// One that is stored but doesn't open counts as none elsewhere (the
+	// node sends it again); here it is told as unreadable.
+	found := !errors.Is(repErr, store.ErrNotFound) || errors.Is(repErr, atrest.ErrCannotOpen)
 	if err := ctx.Err(); err != nil {
 		return p, err // the read was given up: that says nothing of the node
 	}
@@ -457,6 +465,9 @@ func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[stri
 		p.DockerSilent, p.Stale = true, true
 	}
 	p.Disks = platformDisks(rep.Disks)
+	// A container error is the apply's: the node's assignment is not all
+	// applied, and the changes after the failure wait.
+	p.blocked = !p.Stale && slices.ContainsFunc(rep.Containers, func(c ContainerState) bool { return c.Error != "" })
 	// What a container does now is known only from a fresh report, and
 	// whether one is missing only with the assignment.
 	if !p.Stale && asgErr == nil {
@@ -733,8 +744,14 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 		if nodeSilent(n.LastSeen, now) && !s.downHeld(n.ID, s.view.worksAt(n.ID), s.view.startedAt(), now) {
 			add(AttentionNode, downSeverity(n.bestEffort), n.Name, notify.Title(notify.Event{Kind: notify.NodeDown, NodeName: n.Name}))
 		}
+		if !nodeSilent(n.LastSeen, now) && s.view.stuckAt(n.ID) {
+			add(AttentionNode, notify.NodeApplyStuck.Severity(), n.Name, notify.Title(notify.Event{Kind: notify.NodeApplyStuck, NodeName: n.Name}))
+		}
 		if n.DockerSilent {
 			add(AttentionNode, notify.Warning, n.Name, dockerSilentMessage(n))
+		}
+		if n.blocked {
+			add(AttentionNode, notify.Warning, n.Name, "node "+n.Name+": its assignment is not all applied yet; the deploys to it say why")
 		}
 	}
 	switch o.SelfBackup.State {
@@ -771,6 +788,11 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 	for _, n := range o.Nodes {
 		if n.Online && n.Behind {
 			add(AttentionVersion, notify.Warning, n.Name, "node "+n.Name+": its agent is "+n.Agent+", older than the server's "+s.version)
+		}
+	}
+	for _, n := range o.Nodes {
+		if n.PlainHTTP {
+			add(AttentionInsecure, notify.NodeInsecure.Severity(), n.Name, plainFix(n.Name))
 		}
 	}
 	for _, n := range o.Nodes {
@@ -833,4 +855,42 @@ func (s *Server) handlePlatformNode(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// looseSettingsAttention is an item for each setting of an organisation
+// that is stored in a form a save now refuses (settings.Snapshot.Loose):
+// it is used as it was read before, and saving it again writes it as a
+// save does. It names the organisation and the setting, never the value.
+func (s *Service) looseSettingsAttention(ctx context.Context, orgs []store.Org) []PlatformAttention {
+	var out []PlatformAttention
+	for _, o := range orgs {
+		snap, err := s.settings.For(ctx, o.ID)
+		if err != nil {
+			continue // an organisation whose settings can't be read says so where they are used
+		}
+		for _, k := range snap.Loose {
+			out = append(out, PlatformAttention{Kind: AttentionSettings, Severity: string(notify.Warning),
+				Message: "organisation " + o.Slug + ": setting " + k + " is stored in a form a save now refuses (" + settings.LooseWhy(k) + "); it is used as it was read before: save it again"})
+		}
+	}
+	return out
+}
+
+// encryptionAttention is an item for each thing left to do for the
+// encryption at rest (EncryptionView.Facts), as warnings: the encryption
+// page says how. A view that can't be read is one item; the overview goes on.
+func (s *Service) encryptionAttention(ctx context.Context, a Actor, now time.Time) []PlatformAttention {
+	v, err := s.Encryption(ctx, a)
+	if err != nil {
+		LogInternal("platform overview: encryption", err)
+		return []PlatformAttention{{Kind: AttentionEncryption, Severity: string(notify.Warning),
+			Message: "what is left to do for the encryption at rest could not be read"}}
+	}
+	var out []PlatformAttention
+	for _, f := range v.Facts(now) {
+		if f.Kind == FactTodo {
+			out = append(out, PlatformAttention{Kind: AttentionEncryption, Severity: string(notify.Warning), Message: f.State})
+		}
+	}
+	return out
 }

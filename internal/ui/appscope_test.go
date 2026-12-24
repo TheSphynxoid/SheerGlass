@@ -74,8 +74,8 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		"GET /device":         hidden, "GET /oauth/authorize": hidden,
 		"GET /platform": hidden, "GET /platform/orgs": hidden, "GET /platform/orgs/{slug}": hidden,
 		"GET /platform/accounts": hidden, "GET /platform/audit": hidden,
-		"GET /platform/nodes": hidden, "GET /platform/nodes/{node}": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden,
-		"GET /{$}": served, "GET /apps": served, "GET /audit": served, "GET /logs": served,
+		"GET /platform/nodes": hidden, "GET /platform/nodes/{node}": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden, "GET /platform/encryption": hidden,
+		"GET /{$}": served, "GET /apps": served, "GET /audit": served, "GET /audit/head": org, "GET /logs": served,
 		"GET /backups": served, "GET /secrets": org,
 		// Streams and chart data: TestAppScopedMemberUIRoutesHideOtherApps
 		// reads each for x, y and an unknown app.
@@ -96,7 +96,7 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		// the app is read.
 		"GET /apps/{app}/remove": org,
 		"GET /apps/{app}/move":   org,
-		"GET /members":           org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
+		"GET /members":           org, "GET /members/invites": org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
 		"GET /settings/updates": org, "GET /settings/updates/status": org, "GET /settings/updates/check": org, "GET /settings/{group}": org,
 	}
 	for _, rt := range routes {

@@ -146,8 +146,10 @@ func TestSecurityPolicyAgrees(t *testing.T) {
 	_, s, _ := strings.Cut(string(b), "## Which versions get fixes\n")
 	s, _, ok := strings.Cut(s, "\n## ")
 	s = strings.Join(strings.Fields(s), " ")
-	if !ok || !strings.HasPrefix(s, "Two: the newest minor version") {
-		t.Errorf("SECURITY.md does not name two versions: %q", s)
+	// branch-rule tells of any patch of an older minor before v1.0, and from
+	// v1.0 on of one more than supportDays after the next minor.
+	if !ok || !strings.HasPrefix(s, "Before v1.0, one: the newest minor version") || !strings.Contains(s, "From v1.0 on, two: the newest minor") {
+		t.Errorf("SECURITY.md does not name one minor before v1.0 and two from it: %q", s)
 	}
 	if days := regexp.MustCompile(`(\d+) days`).FindAllStringSubmatch(s, -1); len(days) != 1 || days[0][1] != fmt.Sprint(supportDays) {
 		t.Errorf("SECURITY.md promises %v, branch-rule %d days", days, supportDays)

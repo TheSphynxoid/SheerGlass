@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // The prefix rename's tests run on the v0.15.3 fixture (upgrade_compose_test.go):
@@ -293,6 +294,20 @@ func TestRenameWaitsForCompletionRecord(t *testing.T) {
 	if n := r.nextNames("galerie"); len(n) != 0 {
 		t.Fatalf("next names %v after a completion to another version", n)
 	}
+	// A completion of this version that a later run recorded late is an
+	// earlier run's, rolled back since perhaps: it opens nothing.
+	if err := r.svc.RecordUpgrade(r.ctx, OwnerActor(org, SourceCLI), UpgradeRecord{Event: "completed", From: "v0.15.3", To: renameVersion,
+		Server: "upgraded", Agent: "upgraded", RecordedLate: true, HappenedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.svc.RecordUpgrade(r.ctx, OwnerActor(org, SourceCLI), UpgradeRecord{Event: "completed", From: "v0.15.3", To: renameVersion,
+		Server: "upgraded", Agent: "upgraded", Error: audit.UpgradeLateNote + "; it happened at 2026-12-19T14:30:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(time.Now())
+	if n := r.nextNames("galerie"); len(n) != 0 {
+		t.Fatalf("next names %v after a completion recorded late", n)
+	}
 	r.woken() // the record wakes the pass, whatever its version
 	r.complete(renameVersion)
 	if !r.woken() {
@@ -307,6 +322,28 @@ func TestRenameWaitsForCompletionRecord(t *testing.T) {
 		if got := r.nextNames(app); len(got) == 0 {
 			t.Errorf("%s has no next names", app)
 		}
+	}
+}
+
+// A completion recorded late (no server took it when it happened, and a
+// later upgrade or rollback sent it) opens nothing: after a rollback it
+// would stand for an upgrade the box no longer runs, and open the rename
+// before the next upgrade to that version completes.
+func TestRenameIgnoresALateCompletion(t *testing.T) {
+	r := newRenameRig(t)
+	r.renamesOn(r.box, r.far)
+	if err := r.svc.RecordUpgrade(r.ctx, OwnerActor(org, SourceCLI), UpgradeRecord{Event: "completed", From: "v0.15.3", To: renameVersion,
+		Server: "upgraded", Agent: "upgraded", RecordedLate: true, HappenedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(time.Now())
+	if n := r.nextNames("galerie"); len(n) != 0 {
+		t.Fatalf("next names %v after a late completion record only", n)
+	}
+	r.complete(renameVersion)
+	r.pass(time.Now())
+	if n := r.nextNames("galerie"); len(n) == 0 {
+		t.Error("no next names after the completion itself")
 	}
 }
 
@@ -726,7 +763,7 @@ func TestSendRenamesRechecksMountsAndNodes(t *testing.T) {
 	if _, err := r.st.SetNodeRenames(r.ctx, r.box, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := rewriteFragments(r.ctx, all, "galerie", func(f *model.Assignment) (bool, error) {
+	if err := rewriteInTx(r.ctx, all, "galerie", func(f *model.Assignment) (bool, error) {
 		for i := range f.Containers {
 			if f.Containers[i].Name == "sg-galerie-web" {
 				f.Containers[i].Mounts = []model.Mount{{Volume: "sg-galerie-media", ContainerPath: "/media"}}
@@ -821,7 +858,7 @@ func TestRenameStuckAfterRestartAndClosedWhenDropped(t *testing.T) {
 	// The container leaves blog's fragment unconfirmed (another, under a
 	// legacy name, in its place: nothing to finish): the pending rename is
 	// dropped, and the note closed.
-	if err := rewriteFragments(r.ctx, allApps(r.st, org), "blog", func(f *model.Assignment) (bool, error) {
+	if err := rewriteInTx(r.ctx, allApps(r.st, org), "blog", func(f *model.Assignment) (bool, error) {
 		for i := range f.Containers {
 			if f.Containers[i].Name == site {
 				f.Containers[i].Name, f.Containers[i].PriorName = "sg-blog-other", ""
@@ -1352,7 +1389,7 @@ func TestRewriteFragmentsStaysInItsScope(t *testing.T) {
 	rows := func() map[string]string {
 		t.Helper()
 		out := map[string]string{}
-		rs, err := store.Unscoped(f.st, "test: every fragment row").QueryContext(ctx, `SELECT org_id, app, node_id, fragment FROM app_fragments`)
+		rs, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT org_id, app, node_id, fragment FROM app_fragments`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1387,7 +1424,7 @@ func TestRewriteFragmentsStaysInItsScope(t *testing.T) {
 		allApps(f.st, org),
 		f.st.For(store.NewScope(org, store.AppSet{IDs: []string{shopID}})),
 	} {
-		if err := rewriteFragments(ctx, h, "shop", mark); err != nil {
+		if err := rewriteInTx(ctx, h, "shop", mark); err != nil {
 			t.Fatal(err)
 		}
 		after := rows()
@@ -1407,10 +1444,15 @@ func TestRewriteFragmentsStaysInItsScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	mid := rows()
-	if err := rewriteFragments(ctx, f.st.For(store.NewScope(org, store.AppSet{IDs: []string{galID}})), "shop", mark); err != nil {
+	if err := rewriteInTx(ctx, f.st.For(store.NewScope(org, store.AppSet{IDs: []string{galID}})), "shop", mark); err != nil {
 		t.Fatal(err)
 	}
 	if after := rows(); !maps.Equal(after, mid) {
 		t.Error("a handle on galerie alone rewrote a fragment")
 	}
+}
+
+// rewriteInTx is rewriteFragments in a transaction of its own.
+func rewriteInTx(ctx context.Context, sc *store.Scoped, app string, change func(*model.Assignment) (bool, error)) error {
+	return sc.Tx(ctx, func(tx *store.Scoped) error { return rewriteFragments(ctx, tx, app, change) })
 }

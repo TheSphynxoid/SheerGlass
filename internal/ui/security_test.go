@@ -45,7 +45,8 @@ func flawedFixtureWith(t *testing.T, running, releaseConfig string, change func(
 		o.Settings, o.SettingsStore = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store)), ss
 	},
 		func(o *Options) { o.Version = running })}
-	notice, err := json.Marshal(map[string]any{"format": 1, "serial": 2, "issued": "2026-12-15", "fixes": []any{map[string]any{
+	// A serial above that of the list built in.
+	notice, err := json.Marshal(map[string]any{"format": 1, "serial": 1000, "issued": "2026-12-15", "fixes": []any{map[string]any{
 		"id": "SG-2026-002", "advisory": "GHSA-abcd-1234-wxyz", "severity": "high", "title": flawTitle,
 		"allows": "Read <i>another</i> app's logs.", "do": "Look for <script>odd</script> names.",
 		"affected": []map[string]string{{"from": "v0.4.0", "to": "v0.4.4"}}, "fixed": []string{"v0.4.5"}, "fixed_from": "v0.4.5"}}})

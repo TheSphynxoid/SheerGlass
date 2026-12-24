@@ -145,10 +145,27 @@ func (o orgReader) setting(ctx context.Context, key string) (api.SettingView, er
 	return o.u.svc.Setting(ctx, o.a, key)
 }
 
-// verifyAudit is the first bad seq of the organisation's audit chain, 0
-// when it verifies.
-func (o orgReader) verifyAudit(ctx context.Context) (int64, error) {
-	return o.u.svc.VerifyAudit(ctx, o.a)
+// auditHeadLine is the newest entry of the organisation's log as the line that
+// a machine outside the server keeps; "" before the log is signed.
+func (o orgReader) auditHeadLine(ctx context.Context) (string, error) {
+	p, err := o.u.svc.AuditProof(ctx, o.a, 1<<62, false)
+	if err != nil {
+		return "", err
+	}
+	return p.HeadLine, nil
+}
+
+// verifyAudit is the state of the organisation's audit log, now.
+func (o orgReader) verifyAudit(ctx context.Context) (logState, error) {
+	res, err := o.u.svc.VerifyAudit(ctx, o.a)
+	if err != nil {
+		return logState{}, err
+	}
+	s := logState{state: string(res.State), firstBad: res.FirstBad, at: time.Now()}
+	for _, b := range res.Breaks {
+		s.breaks = append(s.breaks, api.AuditBreak{At: b.At, FirstBad: b.FirstBad})
+	}
+	return s, nil
 }
 
 // appReadNeeds are what an appReader needs on its app: the viewer's

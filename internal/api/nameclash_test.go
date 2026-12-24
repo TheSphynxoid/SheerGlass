@@ -92,7 +92,7 @@ func TestGrantRefusedOnALegacyNameClash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = svc.GrantNode(ctx, operatorOf(org), "box", "acme")
+	err = grantOnly(svc.GrantNode(ctx, operatorOf(org), "box", "acme"))
 	wantKind(t, "a grant onto a clashing name", err, KindConflict)
 	for _, want := range []string{"app shop of acme", "container name sg-shop-web", "node box"} {
 		if !strings.Contains(err.Error(), want) {
@@ -114,7 +114,7 @@ func TestGrantRefusedOnALegacyNameClash(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, operatorOf(org), "box", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, operatorOf(org), "box", "acme")); err != nil {
 		t.Fatalf("grant with no clash left: %v", err)
 	}
 	if gs, _ := st.NodeGrants(ctx, box); !slices.Contains(gs, acme.ID) {
@@ -251,6 +251,15 @@ func TestHeldSameOrgDuplicateStillComposes(t *testing.T) {
 	}
 	if _, ok := container(a, "sg-x-web"); !ok || n != 2 {
 		t.Fatalf("box after the start: sg-x-web %v, sg-x-y-z %d times; want both apps as before", ok, n)
+	}
+	// Nor does it keep the assignment from being made again when that can't be
+	// opened.
+	newSim(t, r.srv, r.box).report(nil)
+	damageCell(t, &fixture{st: st}, "assignments", "body_enc", "node_id=?", r.box)
+	r.svc.repairAssignment(ctx, r.box)
+	repaired, _ := r.stored(r.box)
+	if len(repaired.Networks) != len(a.Networks) || len(repaired.Containers) != len(a.Containers) {
+		t.Errorf("repaired: %d networks and %d containers, want %d and %d", len(repaired.Networks), len(repaired.Containers), len(a.Networks), len(a.Containers))
 	}
 	// Two apps' network says nothing of which app sent what: sg-otel
 	// neither joins it nor receives OTLP there.

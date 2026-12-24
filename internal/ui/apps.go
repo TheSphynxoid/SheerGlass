@@ -410,7 +410,7 @@ func envServices(env map[string][]api.EnvVar) []pages.EnvService {
 		svc := pages.EnvService{Name: name}
 		for _, v := range vars {
 			row := pages.EnvRow{Name: v.Name, Value: v.Value, Secret: v.Secret, Source: sourceWord(v.Source),
-				Key: name + "." + v.Name, Overridden: v.Overridden, Unseen: v.Unseen, UnseenSHA256: v.UnseenSHA256}
+				Key: name + "." + v.Name, Overridden: v.Overridden, Unseen: v.Unseen, UnseenSHA256: v.UnseenSHA256, UnseenWhy: v.UnseenWhy}
 			switch {
 			case v.Overridden && v.Conflict:
 				row.Note = "replaces the spec file's value"
@@ -509,6 +509,9 @@ func backupBadge(state string) (components.BadgeKind, string) {
 func backupRow(b api.BackupStatus) pages.BackupRow {
 	row := pages.BackupRow{Resource: b.Resource, App: b.Resource[:max(strings.Index(b.Resource, "/"), 0)],
 		Name: b.Resource[strings.Index(b.Resource, "/")+1:], Cost: b.EstMonthlyCost, Targets: strings.Join(b.Targets, ", "), LastOK: "never", LastCheck: "never", Error: b.LastError}
+	if b.NoKeys != "" {
+		row.Error = strings.TrimSpace(row.Error + " " + b.NoKeys)
+	}
 	if !b.LastOK.IsZero() {
 		row.LastOK = when(b.LastOK)
 	}
@@ -609,7 +612,7 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 				return
 			}
 		case <-tick.C:
-			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
+			if !u.stillAllowed(r.Context(), q) {
 				return
 			}
 			cur, running, err := u.timeline(r.Context(), q.actor, app)
@@ -757,7 +760,7 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, lr a
 				return
 			}
 		case <-tick.C:
-			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
+			if !u.stillAllowed(r.Context(), q) {
 				return
 			}
 		case l, ok := <-lines:

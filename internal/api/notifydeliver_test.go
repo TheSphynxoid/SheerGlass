@@ -152,6 +152,113 @@ func TestAutoDisableOnlyConfig(t *testing.T) {
 	}
 }
 
+// A channel whose stored URL or signing secret can't be opened ends its
+// deliveries at once, however many wait, with the reason where the channel is
+// shown; the organisation's other channels go on and tell of it, and once the
+// value is set again the channel sends.
+func TestUnreadableChannelIsTurnedOff(t *testing.T) {
+	for _, c := range []struct {
+		name, vault, want string
+		repair            func(r *routeFixture, url string) error
+	}{
+		{"URL", "", "stored URL can't be read: set the URL again", func(r *routeFixture, url string) error {
+			return r.svc.UpdateChannel(context.Background(), adminOf(r.o1), "bad", ChannelUpdate{URL: &url})
+		}},
+		{"secret", "_SECRET", "stored signing secret can't be read: make a new secret", func(r *routeFixture, _ string) error {
+			_, err := r.svc.RotateWebhookSecret(context.Background(), adminOf(r.o1), "bad")
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRouteFixture(t, nil)
+			ctx := context.Background()
+			bad := r.hook(t, r.o1, "bad", false, http.StatusOK)
+			good := r.hook(t, r.o1, "good", false, http.StatusOK)
+			r.rule(t, r.o1, "deploys", RuleRequest{Kinds: []string{"deploy.failed"}, Channels: []string{"bad", "good"}})
+			id := r.channelNamed(t, r.o1, "bad", false).ID
+			url, err := r.vault.Resolve(ctx, allApps(r.st, r.o1), notifyVaultApp, channelURLName(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			damageCell(t, r.fixture, "secrets", "value_enc", "org_id=? AND app=? AND name=?", r.o1, notifyVaultApp, channelURLName(id)+c.vault)
+
+			// More of them than a pass sends, all older than the good channel's.
+			for i := range deliverBatch + 5 {
+				if err := allApps(r.st, r.o1).PutNotifyEvent(ctx, store.NotifyEvent{ID: "old-" + strconv.Itoa(i), Kind: string(notify.DeployFailed), Severity: "warning",
+					Title: "t", DedupKey: "k", At: r.t0, State: "routed"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := allApps(r.st, r.o1).PutDelivery(ctx, store.NotifyDelivery{ID: "old-" + strconv.Itoa(i), EventID: "old-" + strconv.Itoa(i),
+					Medium: store.MediumChannel, ChannelID: id, NextAt: r.t0.Add(-time.Hour), CreatedAt: r.t0.Add(-time.Hour)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.svc.raise(ctx, nil, r.event(notify.DeployFailed, "o1/a1", ""))
+			if _, err := r.svc.TestChannel(ctx, adminOf(r.o1), "bad"); err == nil || !strings.Contains(err.Error(), c.want[strings.Index(c.want, ": "):]) {
+				t.Errorf("Send test: %v, want the reason", err)
+			}
+			r.deliver(t, r.t0)
+			r.deliver(t, r.t0.Add(time.Second))
+			r.deliver(t, r.t0.Add(2*time.Second))
+			if ch := r.channelNamed(t, r.o1, "bad", false); ch.Enabled || !strings.Contains(ch.DisabledReason, c.want) {
+				t.Errorf("the channel is shown as %+v", ch)
+			}
+			if got := r.pending(t, r.o1); len(got) != 0 {
+				t.Errorf("still waiting: %v", got)
+			}
+			if n := bad.hits.Load(); n != 0 {
+				t.Errorf("the damaged channel sent %d messages", n)
+			}
+			// The deploy event, and that the other channel was turned off.
+			if n := good.hits.Load(); n != 2 {
+				t.Errorf("the good channel sent %d messages, want 2", n)
+			}
+			if err := c.repair(r, url); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.svc.UpdateChannel(ctx, adminOf(r.o1), "bad", ChannelUpdate{Enabled: ptr(true)}); err != nil {
+				t.Fatal(err)
+			}
+			r.svc.raise(ctx, nil, r.event(notify.DeployFailed, "o1/a2", ""))
+			r.deliver(t, r.t0.Add(time.Minute))
+			if n := bad.hits.Load(); n != 1 {
+				t.Errorf("after the repair the channel sent %d messages, want 1", n)
+			}
+		})
+	}
+}
+
+// A mail password that can't be opened is a failure like any other: it is
+// tried again later and later, for a day.
+func TestUnreadableMailPasswordBacksOff(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	snap, _, err := r.settings.Commit(ctx, "owner", allApps(r.st, org), settingsRequest(t, map[string]any{
+		"smtp.host": "hooks.example.net", "smtp.from": "box@example.net", "smtp.username": "box", "smtp.password": "mail-passw0rd"}).Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.holder.Set(org, snap)
+	damageCell(t, r.fixture, "secrets", "value_enc", "name=?", "SMTP_PASSWORD")
+	owner := r.people["o1-owner"]
+	r.verify(t, owner, "owner@example.net")
+	sc := allApps(r.st, r.o1)
+	if err := sc.PutNotifyEvent(ctx, store.NotifyEvent{ID: "e", Kind: string(notify.DeployFailed), Severity: "warning", Title: "t", DedupKey: "k", At: r.t0, State: "routed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.PutDelivery(ctx, store.NotifyDelivery{ID: "m", EventID: "e", Medium: store.MediumEmail, AccountID: owner.ID, NextAt: r.t0, CreatedAt: r.t0}); err != nil {
+		t.Fatal(err)
+	}
+	r.deliver(t, r.t0)
+	if ds, err := sc.DueDeliveries(ctx, r.t0.Add(retryDelay(1)-time.Second), false, 10); err != nil || len(ds) != 0 {
+		t.Errorf("it is tried again at once: %+v, %v", ds, err)
+	}
+	ds, err := sc.DueDeliveries(ctx, r.t0.Add(retryDelay(1)), false, 10)
+	if err != nil || len(ds) != 1 || ds[0].Attempts != 1 || !strings.Contains(ds[0].LastError, "can't be read") {
+		t.Errorf("after the first try: %+v, %v", ds, err)
+	}
+}
+
 // A sender that panics leaves the worker running: the pass returns, the
 // panic is audited as notify.panic (kind and channel only), and the next
 // attempt is sent.

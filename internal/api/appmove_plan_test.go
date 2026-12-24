@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // PlanMove (Task 9): what moving the default organisation's galerie into
@@ -61,7 +62,7 @@ const (
 
 // acmeB2 is acme's own b2 target: the name galerie's spec gives, another
 // repository.
-var acmeB2 = config.TargetConf{Name: "b2", Repo: "s3:https://s3.example.com/acme", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true}
+var acmeB2 = config.TargetConf{Name: "b2", Repo: "rest:https://backup.example.com/acme", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true}
 
 // moveImages are galerie's images as a build pushes them to ghcr.io (by
 // digest): the source pulls them with its own login.
@@ -575,7 +576,7 @@ func putFragment(t *testing.T, st *store.Store, orgID, app, node string, a model
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(st, "test: a fragment as an older deploy left it").ExecContext(context.Background(),
+	if err := storetest.Exec(context.Background(), st,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation) VALUES(?,?,?,?,?,1)`,
 		orgID, app, node, string(b), "dep-"+app); err != nil {
 		t.Fatal(err)
@@ -751,7 +752,7 @@ func TestMoveHostChanges(t *testing.T) {
 		}},
 		"served by another app of the source": {setup: func(t *testing.T, r *moveRig) (Actor, string, string) {
 			raw := []byte(exposedSpec("other", "galerie.example.net"))
-			if _, err := allApps(r.st, org).PutSpec(ctx, "other", raw, "sha256:other"); err != nil {
+			if _, err := allApps(r.st, org).PutSpec(ctx, "other", raw); err != nil {
 				t.Fatal(err)
 			}
 			return r.op, "galerie", "domain galerie.example.net is also served by app other of this organisation; change its domain first"
@@ -1011,7 +1012,7 @@ func TestPreMoveQueriesStayInScope(t *testing.T) {
 	}{{org, "galerie", 1}, {org, "blog", 2}, {r.acme.ID, "galerie", 4}, {r.acme.ID, "blog", 8}} {
 		for range c.n {
 			seq++
-			if _, err := raw.ExecContext(ctx, `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at,repo_org)
+			if err := storetest.Exec(ctx, r.st, `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at,repo_org)
 				VALUES(?,?,?,?,'db','b2',?,1,'',0,?,'o-source')`, c.org, seq, r.nodeID, c.app, backup.KindBackup, time.Now().UnixNano()); err != nil {
 				t.Fatal(err)
 			}

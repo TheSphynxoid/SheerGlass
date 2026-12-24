@@ -94,7 +94,7 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 			}
 		case <-tick.C:
 			// A signed-out or expired session ends the stream.
-			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
+			if !u.stillAllowed(r.Context(), q) {
 				return
 			}
 			cur, err := u.renderOverview(r.Context(), q.actor, q.csrf())
@@ -299,7 +299,7 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Error: true, Word: "Failed", Message: w.Message}
 	case api.WarnJobFailed:
 		return pages.WarnLine{Error: true, Word: "Job", Message: w.Message}
-	case api.WarnSelfBackup:
+	case api.WarnSelfBackup, api.WarnBackupKeys:
 		return pages.WarnLine{Word: "Backup", Message: w.Message}
 	case api.WarnSettingApply:
 		return pages.WarnLine{Word: "Settings", Message: w.Message}
@@ -309,6 +309,14 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Word: "Security", Message: noBackticks(w.Message)}
 	case api.WarnAutoPatchPaused:
 		return pages.WarnLine{Word: "Updates", Message: noBackticks(w.Message)}
+	case api.WarnOldBackups:
+		return pages.WarnLine{Word: "Backups", Message: noBackticks(w.Message)}
+	case api.WarnScrubPending, api.WarnRotationUnfinished:
+		return pages.WarnLine{Word: "Encryption", Message: noBackticks(w.Message)}
+	case api.WarnNodeKeyHeld:
+		return pages.WarnLine{Error: true, Word: "Node key", Message: noBackticks(w.Message)}
+	case api.WarnNodePlainHTTP:
+		return pages.WarnLine{Error: true, Word: "Plain HTTP", Message: noBackticks(w.Message)}
 	case api.WarnOlderBuild:
 		return pages.WarnLine{Word: "Build", Message: w.Key + ": " + w.Message}
 	}
@@ -540,5 +548,5 @@ func (c *sparkCache) get(fetch seriesFunc, a api.Actor, apps []string) map[strin
 // update notice are the owner's, and a kind added later stays off until it
 // is listed here.
 func publicWarning(w api.Warning) bool {
-	return w.Kind == api.WarnBackupFailed || w.Kind == api.WarnJobFailed
+	return w.Kind == api.WarnBackupFailed || w.Kind == api.WarnJobFailed || w.Kind == api.WarnBackupKeys
 }

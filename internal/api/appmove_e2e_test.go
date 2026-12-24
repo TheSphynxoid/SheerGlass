@@ -87,7 +87,7 @@ func TestMoveEndToEndFromV0153(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := svc.SetBackupSecret(ctx, OwnerActor(acme.ID, SourceCLI), acmeB2.PasswordSecret, acmeB2Password); err != nil {
+	if _, err := svc.SetBackupSecret(ctx, OwnerActor(acme.ID, SourceCLI), acmeB2.PasswordSecret, acmeB2Password); err != nil {
 		t.Fatal(err)
 	}
 	// olga: an operator, the owner of both.

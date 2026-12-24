@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -183,7 +184,7 @@ func normalizeUserCode(s string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(s))
 }
 
-// userCodeHash is the stored form of a user code, however it was typed.
+// userCodeHash is what the store keys of a user code, however it was typed.
 func userCodeHash(s string) string { return hashToken(normalizeUserCode(s)) }
 
 // pkceS256 is the S256 challenge of a verifier (RFC 7636 §4.2).
@@ -576,7 +577,11 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 		if err := own.PutGrant(ctx, g); err != nil {
 			return err
 		}
-		if err := tx.SetCodeState(ctx, c.Hash, "approved", g.ID); err != nil {
+		// Only a code still approved becomes a grant: a password change or
+		// an authenticator replaced or reset denies it meanwhile.
+		if err := tx.GrantCode(ctx, c.Hash, g.ID); errors.Is(err, store.ErrNotFound) {
+			return invalidGrant("the code was not approved")
+		} else if err != nil {
 			return err
 		}
 		if res, err = s.issueTokens(ctx, tx, g, "", now); err != nil {
@@ -1121,8 +1126,11 @@ func (h *oauthHandler) resourceMetadata(w http.ResponseWriter, _ *http.Request) 
 }
 
 func (h *oauthHandler) register(w http.ResponseWriter, r *http.Request) {
+	// Fields this server doesn't know are a client's to send (RFC 7591), but
+	// a key given twice, in any case, is refused as in every other body.
 	var req ClientRegistration
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxOAuthBody)).Decode(&req); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxOAuthBody))
+	if err != nil || jsonin.Check(raw, nil) != nil || json.Unmarshal(raw, &req) != nil {
 		oauthError(w, oauthErr(http.StatusBadRequest, "invalid_client_metadata", "the body must be a JSON object"))
 		return
 	}

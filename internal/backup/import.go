@@ -202,7 +202,7 @@ func (s *Scheduler) runImport(ctx context.Context, jobs []model.BackupJob, r Req
 	}
 	res.OK, res.At = err == nil, s.now().UTC()
 	if err != nil {
-		res.Error = err.Error()
+		res.Error = s.scrubbed(err.Error())
 		s.logf("sheerglass-agent: import into %s/%s failed: %s", r.App, r.Resource, res.Error)
 	}
 	s.pendingImports = append(s.pendingImports, res)

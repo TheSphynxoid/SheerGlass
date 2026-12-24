@@ -2,6 +2,7 @@ package pages
 
 import (
 	"net/url"
+	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
@@ -15,9 +16,10 @@ type PlatformAccountRow struct {
 	// it was verified: an operator sees it, no other member does.
 	Email         string
 	EmailVerified bool
-	// Locked is when the sign-in lock ends ("" when none is in force).
-	Locked string
-	Orgs   []string
+	// WrongCodes is how many wrong authenticator codes followed the
+	// account's right password in the last 15 minutes.
+	WrongCodes int
+	Orgs       []string
 }
 
 // PlatformConfirm is what an account action will do, shown before it is
@@ -33,6 +35,9 @@ type PlatformConfirm struct {
 	On      string
 	Effects []string
 	Button  string
+	// Proof: the action recovers an account or makes an operator, and the
+	// session's proof of its person lapsed: it asks for a code (ProofField).
+	Proof bool
 }
 
 // PlatformAccountsProps is /platform/accounts and the answers of its
@@ -46,6 +51,10 @@ type PlatformAccountsProps struct {
 	Invite  *InviteLink
 	// NotRead is set when only what is shown once could be shown.
 	NotRead bool
+	// Invites are the open operator invites; InvitesNotRead is set when
+	// they could not be read.
+	Invites        []OpenInvite
+	InvitesNotRead bool
 }
 
 func accountPath(name, action string) string {
@@ -80,6 +89,9 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 						<input type="hidden" name="on" value={ p.Confirm.On }/>
 					}
 					<input type="hidden" name="confirm" value="yes"/>
+					if p.Confirm.Proof {
+						@ProofField(false, true)
+					}
 					<button type="submit" class="btn btn-primary">{ p.Confirm.Button }</button>
 					<a class="btn" href="/platform/accounts">Cancel</a>
 				</form>
@@ -97,7 +109,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 							<th scope="col">Operator</th>
 							<th scope="col">Authenticator</th>
 							<th scope="col">Email</th>
-							<th scope="col">Locked until</th>
+							<th scope="col">Wrong codes</th>
 							<th scope="col">Organisations</th>
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						</tr>
@@ -130,7 +142,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 										}
 									}
 								</td>
-								<td class="cell-muted whitespace-nowrap">{ a.Locked }</td>
+								<td class="cell-muted whitespace-nowrap">{ strconv.Itoa(a.WrongCodes) }</td>
 								<td class="cell-muted">
 									for i, o := range a.Orgs {
 										if i > 0 {
@@ -184,6 +196,14 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 					<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
 					@components.CopyBox(p.Invite.Code)
 				</div>
+			}
+		</section>
+		<section id="open-invites" class="panel" aria-labelledby="platform-open-invites-h">
+			<h2 id="platform-open-invites-h" class="section-title">Open operator invites</h2>
+			if p.InvitesNotRead {
+				@notReadNote("The open invites", "/platform/accounts")
+			} else {
+				@openInvites(p.CSRF, "/platform/invites", p.Invites)
 			}
 		</section>
 	}

@@ -71,6 +71,9 @@ func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deplo
 	if errors.Is(err, store.ErrNotFound) {
 		return in, s.noSpec(ctx, sc, app)
 	}
+	if unreadable(err) {
+		return in, serviceErr(KindConflict, "the stored spec of app %q can't be read: deploy it again from its file", app)
+	}
 	if err != nil {
 		return in, err
 	}
@@ -118,6 +121,13 @@ func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deplo
 		if _, ok := sp.Services[svc]; !ok {
 			in.plan.Ignored = append(in.plan.Ignored, svc)
 		}
+	}
+	// An image stored before the rule may hold a password: refused as a new
+	// one is, before anything is held or written.
+	if msg, err := newImagesRefusal(ctx, sc, app, nil, sp, in.images); err != nil {
+		return in, err
+	} else if msg != "" {
+		return in, errRefused{serviceErr(KindInvalid, "%s", msg).(*ServiceError)}
 	}
 	return in, nil
 }

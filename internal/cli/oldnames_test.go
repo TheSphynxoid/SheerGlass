@@ -220,7 +220,7 @@ func TestWhatAnAgentReads(t *testing.T) {
 	ctx, owner := context.Background(), api.OwnerActor(api.DefaultOrg, audit.SourceCLI)
 	all := allApps(s.st, api.DefaultOrg)
 	const spec = "name: storefront\nservices:\n  web:\n    image: nginx:1.27\n"
-	if _, err := all.PutSpec(ctx, "storefront", []byte(spec), "d"); err != nil {
+	if _, err := all.PutSpec(ctx, "storefront", []byte(spec)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.svc.RenameApp(ctx, owner, "storefront", api.RenameRequest{Name: "shop"}); err != nil {

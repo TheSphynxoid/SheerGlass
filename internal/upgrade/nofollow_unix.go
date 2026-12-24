@@ -23,3 +23,9 @@ func openNoFollow(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// openNoBlock opens path for reading, following links, without blocking should
+// it be a FIFO.
+func openNoBlock(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}

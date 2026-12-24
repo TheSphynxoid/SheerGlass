@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // NotifyChannel is an organisation's channel. Its URL and webhook secret
@@ -196,18 +198,26 @@ func (sc *Scoped) PutNotifyEvent(ctx context.Context, e NotifyEvent) error {
 	if e.State == "" {
 		e.State = EventPending
 	}
-	insert := func() error {
-		_, err := sc.Q().ExecContext(ctx, `INSERT INTO notify_events(org_id,id,kind,severity,clears,box,app_id,app,node_id,subject,
-			title,body,link,dedup_key,state,at)
+	insert := func(sc *Scoped) error {
+		title, err := sc.st.sealText(ctx, "notify_events", "title_enc", sc.Org(), e.Title, e.ID)
+		if err != nil {
+			return err
+		}
+		body, err := sc.st.sealText(ctx, "notify_events", "body_enc", sc.Org(), e.Body, e.ID)
+		if err != nil {
+			return err
+		}
+		_, err = sc.Q().ExecContext(ctx, `INSERT INTO notify_events(org_id,id,kind,severity,clears,box,app_id,app,node_id,subject,
+			title_enc,body_enc,link,dedup_key,state,at)
 			VALUES(@sg_org,@id,@kind,@severity,@clears,@box,@app_id,@app,@node_id,@subject,@title,@body,@link,@dedup_key,@state,@at)`,
 			sql.Named("id", e.ID), sql.Named("kind", e.Kind), sql.Named("severity", e.Severity), sql.Named("clears", e.Clears),
 			sql.Named("box", boolInt(e.Box)), sql.Named("app_id", e.AppID), sql.Named("app", e.App), sql.Named("node_id", e.NodeID),
-			sql.Named("subject", e.Subject), sql.Named("title", e.Title), sql.Named("body", e.Body), sql.Named("link", e.Link),
+			sql.Named("subject", e.Subject), sql.Named("title", title), sql.Named("body", body), sql.Named("link", e.Link),
 			sql.Named("dedup_key", e.DedupKey), sql.Named("state", e.State), sql.Named("at", ts(e.At)))
 		return err
 	}
 	if !sc.st.tx {
-		return insert()
+		return sc.Tx(ctx, insert)
 	}
 	raw := sc.st.q
 	// Not cancelled with ctx: a cancelled ctx must not leave the savepoint
@@ -216,7 +226,7 @@ func (sc *Scoped) PutNotifyEvent(ctx context.Context, e NotifyEvent) error {
 	if _, err := raw.ExecContext(bg, `SAVEPOINT notify_event`); err != nil {
 		return fmt.Errorf("store: notify event: %w", err)
 	}
-	if err := insert(); err != nil {
+	if err := insert(sc); err != nil {
 		if _, rerr := raw.ExecContext(bg, `ROLLBACK TO notify_event`); rerr != nil {
 			return errors.Join(err, fmt.Errorf("store: notify event: roll back: %w", rerr))
 		}
@@ -231,15 +241,23 @@ func (sc *Scoped) PutNotifyEvent(ctx context.Context, e NotifyEvent) error {
 	return nil
 }
 
-const eventCols = `id,kind,severity,clears,box,app_id,app,node_id,subject,title,body,link,dedup_key,state,at`
+const eventCols = `id,kind,severity,clears,box,app_id,app,node_id,subject,title_enc,body_enc,link,dedup_key,state,at`
 
-func scanEvent(r rowScanner, extra ...any) (NotifyEvent, error) {
+func (sc *Scoped) scanEvent(ctx context.Context, r rowScanner, extra ...any) (NotifyEvent, error) {
 	var e NotifyEvent
+	var title, body atrest.Sealed
 	var box int
 	var at int64
 	dest := append([]any{&e.ID, &e.Kind, &e.Severity, &e.Clears, &box, &e.AppID, &e.App, &e.NodeID, &e.Subject,
-		&e.Title, &e.Body, &e.Link, &e.DedupKey, &e.State, &at}, extra...)
+		&title, &body, &e.Link, &e.DedupKey, &e.State, &at}, extra...)
 	if err := r.Scan(dest...); err != nil {
+		return NotifyEvent{}, err
+	}
+	var err error
+	if e.Title, _, err = sc.st.openRecord(ctx, "notify_events", "title_enc", sc.Org(), title, e.ID); err != nil {
+		return NotifyEvent{}, err
+	}
+	if e.Body, _, err = sc.st.openRecord(ctx, "notify_events", "body_enc", sc.Org(), body, e.ID); err != nil {
 		return NotifyEvent{}, err
 	}
 	e.Box, e.At = box != 0, fromTS(at)
@@ -260,7 +278,7 @@ func (sc *Scoped) PendingNotifyEvents(ctx context.Context, box bool, limit int) 
 	defer rows.Close()
 	var out []NotifyEvent
 	for rows.Next() {
-		e, err := scanEvent(rows)
+		e, err := sc.scanEvent(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +290,7 @@ func (sc *Scoped) PendingNotifyEvents(ctx context.Context, box bool, limit int) 
 // NotifyEvent returns the handle's event id; ErrNotFound if the handle
 // has no such event (another app's, or another organisation's).
 func (sc *Scoped) NotifyEvent(ctx context.Context, id string) (NotifyEvent, error) {
-	e, err := scanEvent(sc.Q().QueryRowContext(ctx, `SELECT `+eventCols+` FROM notify_events
+	e, err := sc.scanEvent(ctx, sc.Q().QueryRowContext(ctx, `SELECT `+eventCols+` FROM notify_events
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND id=@id`,
 		sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -289,14 +307,19 @@ func (sc *Scoped) SetNotifyEventState(ctx context.Context, id, state string) err
 		sql.Named("state", state), sql.Named("id", id)))
 }
 
-const channelCols = `id,name,box,kind,service,display,enabled,config_failures,disabled_reason,created_by,created_at`
+const channelCols = `id,name,box,kind,service,display,enabled,config_failures,disabled_reason_enc,created_by,created_at`
 
-func scanChannel(r rowScanner) (NotifyChannel, error) {
+func (sc *Scoped) scanChannel(ctx context.Context, r rowScanner) (NotifyChannel, error) {
 	var c NotifyChannel
+	var reason atrest.Sealed
 	var box, enabled int
 	var at int64
-	err := r.Scan(&c.ID, &c.Name, &box, &c.Kind, &c.Service, &c.Display, &enabled, &c.ConfigFailures, &c.DisabledReason,
+	err := r.Scan(&c.ID, &c.Name, &box, &c.Kind, &c.Service, &c.Display, &enabled, &c.ConfigFailures, &reason,
 		&c.CreatedBy, &at)
+	if err != nil {
+		return NotifyChannel{}, err
+	}
+	c.DisabledReason, _, err = sc.st.openRecord(ctx, "notify_channels", "disabled_reason_enc", sc.Org(), reason, c.ID)
 	c.Box, c.Enabled, c.CreatedAt = box != 0, enabled != 0, fromTS(at)
 	return c, err
 }
@@ -312,7 +335,7 @@ func (sc *Scoped) NotifyChannels(ctx context.Context, box bool) ([]NotifyChannel
 	defer rows.Close()
 	var out []NotifyChannel
 	for rows.Next() {
-		c, err := scanChannel(rows)
+		c, err := sc.scanChannel(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -324,7 +347,7 @@ func (sc *Scoped) NotifyChannels(ctx context.Context, box bool) ([]NotifyChannel
 // NotifyChannelByName returns the organisation's channel (box: box
 // channel) named name; ErrNotFound if there is none.
 func (sc *Scoped) NotifyChannelByName(ctx context.Context, box bool, name string) (NotifyChannel, error) {
-	c, err := scanChannel(sc.Q().QueryRowContext(ctx, `SELECT `+channelCols+` FROM notify_channels
+	c, err := sc.scanChannel(ctx, sc.Q().QueryRowContext(ctx, `SELECT `+channelCols+` FROM notify_channels
 		WHERE org_id=@sg_org AND box=@box AND name=@name`, sql.Named("box", boolInt(box)), sql.Named("name", name)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return NotifyChannel{}, ErrNotFound
@@ -337,18 +360,23 @@ func (sc *Scoped) NotifyChannelByName(ctx context.Context, box bool, name string
 // is ErrExists.
 func (sc *Scoped) PutNotifyChannel(ctx context.Context, c NotifyChannel) error {
 	err := sc.Tx(ctx, func(tx *Scoped) error {
+		reason, err := tx.st.sealText(ctx, "notify_channels", "disabled_reason_enc", tx.Org(), c.DisabledReason, c.ID)
+		if err != nil {
+			return err
+		}
 		args := []any{sql.Named("id", c.ID), sql.Named("name", c.Name), sql.Named("box", boolInt(c.Box)),
 			sql.Named("kind", c.Kind), sql.Named("service", c.Service), sql.Named("display", c.Display),
 			sql.Named("enabled", boolInt(c.Enabled)), sql.Named("config_failures", c.ConfigFailures),
-			sql.Named("disabled_reason", c.DisabledReason)}
+			sql.Named("disabled_reason", reason)}
 		n, err := rowsAffected(tx.Q().ExecContext(ctx, `UPDATE notify_channels SET name=@name,box=@box,kind=@kind,service=@service,
-			display=@display,enabled=@enabled,config_failures=@config_failures,disabled_reason=@disabled_reason
-			WHERE org_id=@sg_org AND id=@id`, args...))
+			display=@display,enabled=@enabled,config_failures=@config_failures,
+			disabled_reason_enc=CASE WHEN @keep_reason THEN disabled_reason_enc ELSE @disabled_reason END
+			WHERE org_id=@sg_org AND id=@id`, append(args, sql.Named("keep_reason", c.DisabledReason == Unreadable))...))
 		if err != nil || n > 0 {
 			return err
 		}
 		_, err = tx.Q().ExecContext(ctx, `INSERT INTO notify_channels(org_id,id,name,box,kind,service,display,enabled,
-			config_failures,disabled_reason,created_by,created_at)
+			config_failures,disabled_reason_enc,created_by,created_at)
 			VALUES(@sg_org,@id,@name,@box,@kind,@service,@display,@enabled,@config_failures,@disabled_reason,@created_by,@created_at)`,
 			append(args, sql.Named("created_by", c.CreatedBy), sql.Named("created_at", ts(c.CreatedAt)))...)
 		return err
@@ -452,7 +480,7 @@ func (sc *Scoped) Inbox(ctx context.Context, accountID string, f InboxFilter) ([
 		limit = 100
 	}
 	rows, err := sc.Q().QueryContext(ctx, `SELECT e.id,e.kind,e.severity,e.clears,e.box,e.app_id,e.app,e.node_id,e.subject,
-		e.title,e.body,e.link,e.dedup_key,e.state,e.at,i.read_at
+		e.title_enc,e.body_enc,e.link,e.dedup_key,e.state,e.at,i.read_at
 		FROM notify_inbox i
 		JOIN notify_events e ON e.org_id=@sg_org AND (@sg_all OR e.app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND e.id=i.event_id
 		WHERE i.org_id=@sg_org AND (@sg_all OR i.app_id IN (SELECT value FROM json_each(@sg_app_ids)))
@@ -471,7 +499,7 @@ func (sc *Scoped) Inbox(ctx context.Context, accountID string, f InboxFilter) ([
 	var out []InboxEntry
 	for rows.Next() {
 		var read int64
-		e, err := scanEvent(rows, &read)
+		e, err := sc.scanEvent(ctx, rows, &read)
 		if err != nil {
 			return nil, err
 		}
@@ -494,22 +522,23 @@ func (sc *Scoped) UnreadCount(ctx context.Context, accountID string, box bool) (
 
 // MarkRead marks an account's unread rows of eventIDs (nil: every row) of
 // the handle's apps read at at: the box's rows alone (box), or without
-// them, as Inbox's BoxOnly reads them. A row whose event has severity
-// keep ("" for none) stays unread. It returns how many it marked.
-func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box bool, keep string, at time.Time) (int, error) {
+// them, as Inbox's BoxOnly reads them. For an agent (byAgent) a critical
+// alert and every alert about the audit log stay unread: they are for the
+// person. It returns how many it marked.
+func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box, byAgent bool, at time.Time) (int, error) {
 	every := eventIDs == nil
 	return rowsAffected(sc.Q().ExecContext(ctx, `UPDATE notify_inbox SET read_at=@at
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
 			AND account_id=@account AND box=@box AND read_at=0
 			AND (@every=1 OR event_id IN (SELECT value FROM json_each(@ids)))
-			AND (@keep='' OR NOT EXISTS (SELECT 1 FROM notify_events e WHERE e.org_id=@sg_org
+			AND (@agent=0 OR NOT EXISTS (SELECT 1 FROM notify_events e WHERE e.org_id=@sg_org
 				AND (@sg_all OR e.app_id IN (SELECT value FROM json_each(@sg_app_ids)))
-				AND e.id=notify_inbox.event_id AND e.severity=@keep))`,
+				AND e.id=notify_inbox.event_id AND (e.severity='critical' OR e.kind LIKE 'audit.%')))`,
 		sql.Named("at", ts(at)), sql.Named("account", accountID), sql.Named("box", boolInt(box)),
-		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs)), sql.Named("keep", keep)))
+		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs)), sql.Named("agent", boolInt(byAgent))))
 }
 
-const deliveryCols = `id,event_id,medium,channel_id,account_id,state,attempts,next_at,last_error,created_at,sent_at`
+const deliveryCols = `id,event_id,medium,channel_id,account_id,state,attempts,next_at,last_error_enc,created_at,sent_at`
 
 // PutDelivery stores a delivery, by id: a new one is inserted; an
 // existing one gets d's state, attempts, next and last error and sent
@@ -519,15 +548,19 @@ func (sc *Scoped) PutDelivery(ctx context.Context, d NotifyDelivery) error {
 		d.State = DeliveryPending
 	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
+		lastErr, err := tx.st.sealText(ctx, "notify_deliveries", "last_error_enc", tx.Org(), d.LastError, d.ID)
+		if err != nil {
+			return err
+		}
 		args := []any{sql.Named("id", d.ID), sql.Named("state", d.State), sql.Named("attempts", d.Attempts),
-			sql.Named("next_at", ts(d.NextAt)), sql.Named("last_error", d.LastError), sql.Named("sent_at", ts(d.SentAt))}
+			sql.Named("next_at", ts(d.NextAt)), sql.Named("last_error", lastErr), sql.Named("sent_at", ts(d.SentAt))}
 		n, err := rowsAffected(tx.Q().ExecContext(ctx, `UPDATE notify_deliveries SET state=@state,attempts=@attempts,
-			next_at=@next_at,last_error=@last_error,sent_at=@sent_at WHERE org_id=@sg_org AND id=@id`, args...))
+			next_at=@next_at,last_error_enc=@last_error,sent_at=@sent_at WHERE org_id=@sg_org AND id=@id`, args...))
 		if err != nil || n > 0 {
 			return err
 		}
 		_, err = tx.Q().ExecContext(ctx, `INSERT INTO notify_deliveries(org_id,id,event_id,medium,channel_id,account_id,state,
-			attempts,next_at,last_error,created_at,sent_at)
+			attempts,next_at,last_error_enc,created_at,sent_at)
 			VALUES(@sg_org,@id,@event_id,@medium,@channel_id,@account_id,@state,@attempts,@next_at,@last_error,@created_at,@sent_at)`,
 			append(args, sql.Named("event_id", d.EventID), sql.Named("medium", d.Medium), sql.Named("channel_id", d.ChannelID),
 				sql.Named("account_id", d.AccountID), sql.Named("created_at", ts(d.CreatedAt)))...)
@@ -538,10 +571,28 @@ func (sc *Scoped) PutDelivery(ctx context.Context, d NotifyDelivery) error {
 // DropDeliveries ends the organisation's pending deliveries to channel
 // channelID: they are dead, with why.
 func (sc *Scoped) DropDeliveries(ctx context.Context, channelID, why string) error {
-	_, err := sc.Q().ExecContext(ctx, `UPDATE notify_deliveries SET state='dead',last_error=@why
-		WHERE org_id=@sg_org AND channel_id=@channel AND medium='channel' AND state='pending'`,
-		sql.Named("why", why), sql.Named("channel", channelID))
-	return err
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		rows, err := tx.Q().QueryContext(ctx, `SELECT id FROM notify_deliveries
+			WHERE org_id=@sg_org AND channel_id=@channel AND medium='channel' AND state='pending'`, sql.Named("channel", channelID))
+		if err != nil {
+			return err
+		}
+		ids, err := scanColumn[string](rows)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			sealed, err := tx.st.sealText(ctx, "notify_deliveries", "last_error_enc", tx.Org(), why, id)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Q().ExecContext(ctx, `UPDATE notify_deliveries SET state='dead',last_error_enc=@why
+				WHERE org_id=@sg_org AND id=@id`, sql.Named("why", sealed), sql.Named("id", id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // DueDeliveries lists up to limit pending deliveries due at now (next_at
@@ -562,9 +613,13 @@ func (sc *Scoped) DueDeliveries(ctx context.Context, now time.Time, box bool, li
 	var out []NotifyDelivery
 	for rows.Next() {
 		var d NotifyDelivery
+		var lastErr atrest.Sealed
 		var next, created, sent int64
 		if err := rows.Scan(&d.ID, &d.EventID, &d.Medium, &d.ChannelID, &d.AccountID, &d.State, &d.Attempts, &next,
-			&d.LastError, &created, &sent); err != nil {
+			&lastErr, &created, &sent); err != nil {
+			return nil, err
+		}
+		if d.LastError, _, err = sc.st.openRecord(ctx, "notify_deliveries", "last_error_enc", sc.Org(), lastErr, d.ID); err != nil {
 			return nil, err
 		}
 		d.NextAt, d.CreatedAt, d.SentAt = fromTS(next), fromTS(created), fromTS(sent)
@@ -624,18 +679,22 @@ func (sc *Scoped) DeleteNotifyMute(ctx context.Context, accountID, id string) er
 		sql.Named("id", id), sql.Named("account", accountID)))
 }
 
-const stateCols = `key,open,severity,pending_since,last_sent_at,data`
+const stateCols = `key,open,severity,pending_since,last_sent_at,data_enc`
 
-func scanState(r rowScanner) (NotifyState, error) {
+func (sc *Scoped) scanState(ctx context.Context, r rowScanner) (NotifyState, error) {
 	var st NotifyState
 	var open int
 	var since, sent int64
-	var data string
-	if err := r.Scan(&st.Key, &open, &st.Severity, &since, &sent, &data); err != nil {
+	var sealed atrest.Sealed
+	if err := r.Scan(&st.Key, &open, &st.Severity, &since, &sent, &sealed); err != nil {
+		return NotifyState{}, err
+	}
+	data, ok, err := sc.st.openRecord(ctx, "notify_state", "data_enc", sc.Org(), sealed, st.Key)
+	if err != nil {
 		return NotifyState{}, err
 	}
 	st.Open, st.PendingSince, st.LastSentAt = open != 0, fromTS(since), fromTS(sent)
-	if data != "" {
+	if ok && data != "" {
 		st.Data = []byte(data)
 	}
 	return st, nil
@@ -643,7 +702,7 @@ func scanState(r rowScanner) (NotifyState, error) {
 
 // NotifyStateOf returns a key's state, and whether there is one.
 func (sc *Scoped) NotifyStateOf(ctx context.Context, key string) (NotifyState, bool, error) {
-	st, err := scanState(sc.Q().QueryRowContext(ctx, `SELECT `+stateCols+` FROM notify_state WHERE org_id=@sg_org AND key=@key`,
+	st, err := sc.scanState(ctx, sc.Q().QueryRowContext(ctx, `SELECT `+stateCols+` FROM notify_state WHERE org_id=@sg_org AND key=@key`,
 		sql.Named("key", key)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return NotifyState{}, false, nil
@@ -657,15 +716,19 @@ func (sc *Scoped) NotifyStateOf(ctx context.Context, key string) (NotifyState, b
 // PutNotifyState stores a key's state, replacing what was there.
 func (sc *Scoped) PutNotifyState(ctx context.Context, st NotifyState) error {
 	return sc.Tx(ctx, func(tx *Scoped) error {
+		data, err := tx.st.sealText(ctx, "notify_state", "data_enc", tx.Org(), string(st.Data), st.Key)
+		if err != nil {
+			return err
+		}
 		args := []any{sql.Named("key", st.Key), sql.Named("open", boolInt(st.Open)), sql.Named("severity", st.Severity),
 			sql.Named("pending_since", ts(st.PendingSince)), sql.Named("last_sent_at", ts(st.LastSentAt)),
-			sql.Named("data", string(st.Data))}
+			sql.Named("data", data)}
 		n, err := rowsAffected(tx.Q().ExecContext(ctx, `UPDATE notify_state SET open=@open,severity=@severity,
-			pending_since=@pending_since,last_sent_at=@last_sent_at,data=@data WHERE org_id=@sg_org AND key=@key`, args...))
+			pending_since=@pending_since,last_sent_at=@last_sent_at,data_enc=@data WHERE org_id=@sg_org AND key=@key`, args...))
 		if err != nil || n > 0 {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO notify_state(org_id,key,open,severity,pending_since,last_sent_at,data)
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO notify_state(org_id,key,open,severity,pending_since,last_sent_at,data_enc)
 			VALUES(@sg_org,@key,@open,@severity,@pending_since,@last_sent_at,@data)`, args...)
 		return err
 	})
@@ -689,7 +752,7 @@ func (sc *Scoped) NotifyStates(ctx context.Context, prefix string) ([]NotifyStat
 	defer rows.Close()
 	var out []NotifyState
 	for rows.Next() {
-		st, err := scanState(rows)
+		st, err := sc.scanState(ctx, rows)
 		if err != nil {
 			return nil, err
 		}

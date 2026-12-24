@@ -49,16 +49,22 @@ func (d *Driver) Watch(ctx context.Context, changed func()) error {
 			}
 			return fmt.Errorf("docker events: %w", err)
 		case m := <-res.Messages:
-			if watched(m, d.Selector) {
+			if d.watched(ctx, m) {
 				changed()
 			}
 		}
 	}
 }
 
-// watched says whether m is an event Watch passes on.
-func watched(m events.Message, selector map[string]string) bool {
-	if m.Type != events.ContainerEventType || !isManaged(m.Actor.Attributes, selector) || isRun(m.Actor.Attributes) {
+// watched says whether m is an event Watch passes on: of a container
+// SheerGlass manages (its labels as ownLabels reads them), no run.
+func (d *Driver) watched(ctx context.Context, m events.Message) bool {
+	if m.Type != events.ContainerEventType {
+		return false
+	}
+	name := m.Actor.Attributes["name"]
+	labels := d.ownLabels(ctx, m.Actor.ID, name, m.Actor.Attributes["image"], m.Actor.Attributes)
+	if !isManaged(labels, d.Selector) || isRun(name, labels) {
 		return false
 	}
 	switch m.Action {

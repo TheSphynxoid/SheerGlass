@@ -55,6 +55,28 @@ const (
 	UpgradeAvailable  Kind = "upgrade.available"
 	SecurityAffected  Kind = "security.affected"
 	SecurityFixed     Kind = "security.fixed"
+	AuditBroken       Kind = "audit.broken"
+	AuditAccepted     Kind = "audit.accepted"
+	AuditBoxBroken    Kind = "audit.box_broken"
+	AuditBoxAccepted  Kind = "audit.box_accepted"
+	NodeKeyChanged    Kind = "node.key_changed"
+	PlainBackups      Kind = "upgrade.plain_backups"
+	ScrubPending      Kind = "encryption.scrub_pending"
+	// CodesGuessed: someone with an account's password got its
+	// authenticator code wrong too often (Subject: the account's name).
+	CodesGuessed Kind = "account.codes_guessed"
+	// NodeInsecure: a node polls the control plane over plain HTTP from
+	// another machine, without a pinned key (NodeName).
+	NodeInsecure Kind = "node.insecure"
+	// NodeNetworkConflict: a network a node keeps pins a range the node
+	// uses now (Subject: which app's network, and the range).
+	NodeNetworkConflict Kind = "node.network_conflict"
+	// NodeApplyStuck: a node has been applying its assignment for longer
+	// than an apply should take; node.recovered closes it.
+	NodeApplyStuck Kind = "node.apply_stuck"
+	// NodePullGivenUp: a node gave up the pull of an app's image, which held
+	// its apply, and every organisation's work there, meanwhile.
+	NodePullGivenUp Kind = "node.pull_given_up"
 )
 
 type kindInfo struct {
@@ -95,6 +117,10 @@ var kinds = []Kind{
 	DiskLow, CleanupFailed, CertExpiring,
 	TokenExpiring, ChannelDisabled, UpgradeAvailable,
 	SecurityAffected, SecurityFixed,
+	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
+	NodeKeyChanged, PlainBackups, ScrubPending,
+	CodesGuessed, NodeInsecure, NodeNetworkConflict,
+	NodeApplyStuck, NodePullGivenUp,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -109,7 +135,7 @@ var kindTable = map[Kind]kindInfo{
 	BackupRecovered:   {severity: Info, scope: ScopeApp, recovers: []Kind{BackupFailed, BackupMissed}},
 	JobFailed:         {severity: Warning, scope: ScopeApp, window: window15},
 	NodeDown:          {severity: Critical, scope: ScopeOrg, incident: true},
-	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown}},
+	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown, NodeApplyStuck}},
 	DiskLow:           {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 	CleanupFailed:     {severity: Warning, scope: ScopeBox, window: daily},
 	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true, window: daily},
@@ -118,6 +144,32 @@ var kindTable = map[Kind]kindInfo{
 	UpgradeAvailable:  {severity: Info, scope: ScopeBox, incident: true},
 	SecurityAffected:  {severity: Critical, scope: ScopeBox, incident: true, window: weekly},
 	SecurityFixed:     {severity: Info, scope: ScopeBox, recovers: []Kind{SecurityAffected}},
+	AuditBroken:       {severity: Critical, scope: ScopeOrg, incident: true},
+	AuditAccepted:     {severity: Info, scope: ScopeOrg, recovers: []Kind{AuditBroken}},
+	AuditBoxBroken:    {severity: Critical, scope: ScopeBox, incident: true},
+	AuditBoxAccepted:  {severity: Info, scope: ScopeBox, recovers: []Kind{AuditBoxBroken}},
+	// One message per node and key: its raiser sets Critical when the
+	// organisation's approval of the key is awaited.
+	NodeKeyChanged: {severity: Warning, scope: ScopeOrg, window: window15},
+	// Sent once while older upgrade backups hold plain text: it never closes.
+	PlainBackups: {severity: Warning, scope: ScopeBox, incident: true},
+	// Once a day while the old plain text is still in the database.
+	ScrubPending: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
+	// Once per account and window: the operators, and the account itself
+	// by email (boxPlan).
+	CodesGuessed: {severity: Critical, scope: ScopeBox, window: window15},
+	// Once per node, while it holds: it never closes (a poll over TLS
+	// clears the node's mark, not the message).
+	NodeInsecure: {severity: Warning, scope: ScopeBox, incident: true},
+	// As disk.low: sent again once a day per node, network and range while
+	// the node reports it.
+	NodeNetworkConflict: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
+	// Once per node while it holds, to every organisation the node serves:
+	// their deploys, runs and backups there wait.
+	NodeApplyStuck: {severity: Warning, scope: ScopeOrg, incident: true},
+	// To the operators, naming the app and its organisation: once a day per
+	// node and app while its pulls are given up.
+	NodePullGivenUp: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 }
 
 // Kinds lists every kind, in the spec's order.
@@ -130,7 +182,8 @@ func (k Kind) Valid() bool {
 }
 
 // Severity is the kind's severity in the spec's table. DiskLow is Warning;
-// its raiser sets Critical on the event at 95%.
+// its raiser sets Critical on the event at 95%. AuditBroken and AuditBoxBroken
+// are Critical; their raiser sets Warning while a log only can't be checked.
 func (k Kind) Severity() Severity { return kindTable[k].severity }
 
 // Scope is the kind's scope in the spec's table.
@@ -152,7 +205,7 @@ func (k Kind) Incident() bool { return kindTable[k].incident }
 // two messages of one key (15 minutes; a day for cleanup.failed). For an
 // incident it is how often an
 // open key is sent again: a day for backup.failed, backup.missed,
-// disk.low and cert.expiring, 7 days for security.affected, 0 (never,
+// disk.low, cert.expiring and encryption.scrub_pending, 7 days for security.affected, 0 (never,
 // until it closes and re-opens) for the others. A recovery has none.
 func (k Kind) Window() time.Duration { return kindTable[k].window }
 
@@ -222,15 +275,18 @@ func (e Event) severity() Severity {
 }
 
 // Key is the event's dedup key. It names the app by its id, never its
-// name, so a new app on a freed name starts with no state. DiskLow's key
-// carries the severity, so a warning that turns critical is sent again.
+// name, so a new app on a freed name starts with no state. The key of a
+// kind whose severity varies (graded) carries it, so a warning that turns
+// critical is sent again.
 func (e Event) Key() string {
 	k := string(e.Kind) + "/" + e.AppID + "/" + e.Node + "/" + e.Subject
-	if e.Kind == DiskLow {
+	if e.Kind.graded() {
 		k += "/" + string(e.severity())
 	}
 	return k
 }
+
+func (k Kind) graded() bool { return k == DiskLow || k == AuditBroken || k == AuditBoxBroken }
 
 // ClearsKeys lists, for a recovery, the key of each kind it closes with the
 // event's app, node and subject; nil for any other kind.
@@ -241,7 +297,13 @@ func (e Event) ClearsKeys() []string {
 	}
 	keys := make([]string, 0, len(rec))
 	for _, k := range rec {
-		keys = append(keys, Event{Kind: k, AppID: e.AppID, Node: e.Node, Subject: e.Subject}.Key())
+		c := Event{Kind: k, AppID: e.AppID, Node: e.Node, Subject: e.Subject}
+		if k.graded() {
+			c.Severity = Warning
+			keys = append(keys, c.Key())
+			c.Severity = Critical
+		}
+		keys = append(keys, c.Key())
 	}
 	return keys
 }

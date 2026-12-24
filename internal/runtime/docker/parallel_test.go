@@ -200,11 +200,15 @@ func TestEnsureImagesPullsInParallel(t *testing.T) {
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = t.TempDir() + "/no-such-config.json"
 
+	// Each its own app: an app alone takes at most PullParallel-1 slots.
 	cs := []model.Container{
 		{Name: "a", Image: "present:1"}, {Name: "b", Image: "one:1"}, {Name: "c", Image: "two:1"},
 		{Name: "d", Image: "three:1"}, {Name: "e", Image: "one:1"}, {Name: "f", Image: "four:1"},
 	}
-	images, err := d.ensureImages(context.Background(), cs)
+	for i := range cs {
+		cs[i].Labels = map[string]string{resolve.LabelApp: cs[i].Name}
+	}
+	images, err := ensureImages(t, d, cs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +232,7 @@ func TestEnsureImagesPullsInParallel(t *testing.T) {
 	// Two organisations running one image take their turns: the second
 	// finds the image the first pulled, so it is pulled once.
 	org := func(o string) map[string]string { return map[string]string{resolve.LabelOrg: o} }
-	if _, err := d.ensureImages(context.Background(), []model.Container{
+	if _, err := ensureImages(t, d, []model.Container{
 		{Name: "g", Image: "shared:1", Labels: org("o1")}, {Name: "h", Image: "shared:1", Labels: org("o2")},
 		{Name: "i", Image: "five:1", Labels: org("o2")},
 	}); err != nil {
@@ -238,7 +242,7 @@ func TestEnsureImagesPullsInParallel(t *testing.T) {
 		t.Errorf("pulled shared:1 %d times for two organisations, want once", pulled["shared:1"])
 	}
 
-	_, err = d.ensureImages(context.Background(), []model.Container{
+	_, err = ensureImages(t, d, []model.Container{
 		{Name: "x", Image: "present:1"}, {Name: "y", Image: "broken:2"}, {Name: "z", Image: "broken:1"},
 	})
 	var ce *containerErr

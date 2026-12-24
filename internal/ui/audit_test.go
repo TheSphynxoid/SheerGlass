@@ -1,18 +1,23 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"html"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
 
 // addAudit appends an entry with the given source.
@@ -33,7 +38,7 @@ func TestAuditPageNewestFirstAndFilters(t *testing.T) {
 	if i1 < 0 || i2 < 0 || i2 > i1 {
 		t.Errorf("not newest first: first at %d, second at %d", i1, i2)
 	}
-	for _, want := range []string{"Chain verified", `name="source"`, `name="actor"`, `name="action"`, `name="app"`, `<option value="oauth"`} {
+	for _, want := range []string{">Intact<", `name="source"`, `name="actor"`, `name="action"`, `name="app"`, `<option value="oauth"`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the audit page lacks %q", want)
 		}
@@ -86,15 +91,39 @@ func TestAuditBrokenBadge(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := getPage(t, f, "/audit")
-	if !strings.Contains(b, "Chain broken at #1") || strings.Contains(b, "Chain verified") {
+	if !strings.Contains(b, "Something is wrong from entry #1 on") || strings.Contains(b, ">Intact<") {
 		t.Errorf("no broken badge")
+	}
+}
+
+// A damaged entry is listed as far as it can be read, and the page still
+// says that the chain is broken there.
+func TestAuditListsADamagedEntry(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", map[string]any{"k": "kept-data"})
+	addAudit(t, f, "ui", "owner", "zz.two", "galerie", nil)
+	var seq int64
+	q := store.Unscoped(f.st, "test")
+	if err := q.QueryRowContext(context.Background(), `SELECT seq FROM audit WHERE action='zz.one'`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int64{seq, seq + 1} { // an older entry, then the newest too
+		if _, err := q.ExecContext(context.Background(), `UPDATE audit SET old_hashes_enc=data_enc WHERE seq=?`, at); err != nil {
+			t.Fatal(err)
+		}
+		b := getPage(t, f, "/audit")
+		for _, want := range []string{">Can\u2019t be checked<", "zz.one", "zz.two", "Can\u2019t be opened"} {
+			if !strings.Contains(b, want) {
+				t.Errorf("entry %d damaged: the page has no %q", at, want)
+			}
+		}
 	}
 }
 
 func TestAuditVerifyCache(t *testing.T) {
 	f := newSecretsFixture(t)
 	b := getPage(t, f, "/audit")
-	if !strings.Contains(b, "Chain verified") {
+	if !strings.Contains(b, ">Intact<") {
 		t.Fatal("not verified")
 	}
 	// Same head: the result is reused (a quiet tamper stays unseen by the page
@@ -102,12 +131,12 @@ func TestAuditVerifyCache(t *testing.T) {
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
-	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain verified") {
+	if b = getPage(t, f, "/audit"); !strings.Contains(b, ">Intact<") {
 		t.Error("the cached result was not reused for the same head")
 	}
 	// A new entry moves the head and re-verifies.
 	addAudit(t, f, "ui", "owner", "zz.more", "galerie", nil)
-	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain broken at #1") {
+	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Something is wrong from entry #1 on") {
 		t.Error("a new head did not invalidate the cache")
 	}
 }
@@ -127,8 +156,8 @@ func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 	if !ok {
 		t.Fatal("the owner has no orgReader")
 	}
-	if bad, err := o.chainState(r); err != nil || bad != 0 {
-		t.Fatalf("owner's chain state = %d, %v", bad, err)
+	if s, err := o.chainState(r); err != nil || s.state != "intact" {
+		t.Fatalf("owner's chain state = %+v, %v", s, err)
 	}
 	every := f.st.For(store.NewScope(fixtureOrg, store.AppSet{All: true}))
 	apps, err := every.Apps(ctx)
@@ -160,7 +189,7 @@ func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 	if _, err := f.svc.VerifyAudit(ctx, vera); err == nil {
 		t.Error("VerifyAudit admitted an app-scoped member")
 	}
-	if b := getPageAs(t, f, vera, "/audit"); strings.Contains(b, "Chain verified") || strings.Contains(b, "Hash chain") {
+	if b := getPageAs(t, f, vera, "/audit"); strings.Contains(b, ">Intact<") || strings.Contains(b, "complete and unchanged") {
 		t.Error("an app-scoped member's audit page shows the chain state")
 	}
 }
@@ -184,5 +213,134 @@ func TestAuditDataEscaped(t *testing.T) {
 	b := getPage(t, f, "/audit")
 	if strings.Contains(b, "<script>alert(1)") || !strings.Contains(b, "&lt;script&gt;alert(1)") {
 		t.Error("audit data is not escaped")
+	}
+}
+
+// The operators' page says what is wrong with the logs and takes the reason;
+// accepted, the break stays named.
+func TestPlatformAuditAccept(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	b := getPage(t, f, "/platform/audit")
+	if !strings.Contains(b, ">Intact<") || strings.Contains(b, `action="/platform/audit/accept"`) {
+		t.Fatal("an intact log: no badge, or a form")
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1 AND org_id=?`, fixtureOrg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `CREATE TRIGGER helper AFTER INSERT ON runs BEGIN SELECT 1; END`); err != nil {
+		t.Fatal(err)
+	}
+	if b = getPage(t, f, "/platform/audit"); !strings.Contains(b, ">Intact<") {
+		t.Error("the page checks everything at each view")
+	}
+	b = getPage(t, f, "/platform/audit?check=now")
+	for _, want := range []string{">Broken<", "the entry does not fit its hash", "#1", "All logs", "trigger helper on runs: added", `action="/platform/audit/accept"`, "own takeover", `name="problems_id" value="`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+	if strings.Contains(b, "mallory") {
+		t.Error("the page shows something from an organisation's entry")
+	}
+}
+
+// The head to download is the organisation's newest entry, as the CLI reads it;
+// a member limited to an app gets none.
+func TestAuditHeadDownload(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	if b := getPage(t, f, "/audit/head"); !strings.HasPrefix(b, "# The audit log isn't signed yet") {
+		t.Errorf("before the first signature: %q", b)
+	}
+	if b := getPage(t, f, "/audit"); !strings.Contains(b, `href="/audit/head"`) {
+		t.Error("the page has no download")
+	}
+}
+
+// A log intact since a break that an operator accepted is never shown Intact
+// alone: the Audit page names the break, when it was accepted and its first
+// bad entry, and so does the operators' page. (The fixture's log isn't
+// signed, so the check's result is the one the page keeps for the head.)
+func TestAcceptedBreakNeverHidden(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	head, err := f.svc.Audit(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), api.AuditQuery{Newest: true, Limit: 1})
+	if err != nil || len(head) != 1 {
+		t.Fatal(head, err)
+	}
+	accepted := time.Date(2026, 12, 16, 9, 30, 0, 0, time.UTC)
+	f.ui.verify.put(fixtureOrg, verified{head[0].Seq, head[0].Hash, logState{state: "intact", at: time.Now(),
+		breaks: []api.AuditBreak{{At: accepted, FirstBad: 3}}}})
+	b := getPage(t, f, "/audit")
+	for _, want := range []string{">Intact since a break<", "Intact since the break accepted on 2026-12-16 09:30 UTC", "Breaks that an operator accepted",
+		"This log was broken from entry #3 on."} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the Audit page has no %q", want)
+		}
+	}
+	if strings.Contains(b, ">Intact<") {
+		t.Error("the Audit page shows Intact alone for a log with an accepted break")
+	}
+	c := auditCheckProps(&api.PlatformAuditVerify{State: "intact", CheckedAt: accepted, Breaks: []api.PlatformAuditBreak{{At: accepted, By: "dana", Reason: "restored a backup"}}})
+	if c.Word == components.StatusIntact.Word || len(c.Breaks) != 1 {
+		t.Errorf("the operators' page: %q with %d breaks", c.Word, len(c.Breaks))
+	}
+}
+
+// Downloading the head logs nothing: only a failure is logged, once.
+func TestAuditHeadDownloadLogsNothing(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	getPage(t, f, "/audit/head")
+	if s := logged.String(); s != "" {
+		t.Errorf("a download logged %q", s)
+	}
+}
+
+// A page cut by size, before it holds a page's worth of entries, still
+// links to the older ones, in the organisation's log and the platform's.
+func TestAuditPageCutBySizeLinksOlder(t *testing.T) {
+	f := newSecretsFixture(t)
+	big := strings.Repeat("b", 3<<20)
+	for _, o := range []string{fixtureOrg, api.PlatformSessionOrg} {
+		for _, e := range []audit.Entry{
+			{OrgID: o, Actor: "owner", Action: "pg.small", Target: "galerie"},
+			{OrgID: o, Actor: "owner", Action: "pg.big", Target: "galerie", Data: map[string]any{"names": big}},
+			{OrgID: o, Actor: "owner", Action: "pg.big", Target: "galerie", Data: map[string]any{"names": big}},
+		} {
+			if _, err := f.log.Append(audit.WithSource(context.Background(), "ui"), e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, page := range []string{"/audit?source=ui", "/platform/audit?actor=owner"} {
+		b, seen := getPage(t, f, page), 0
+		for !strings.Contains(b, "pg.small") {
+			if seen++; seen > 3 {
+				t.Fatalf("%s: pg.small not reached", page)
+			}
+			i := strings.Index(b, "Older than #")
+			if i < 0 {
+				t.Fatalf("%s: a page cut by size has no older link", page)
+			}
+			rest := b[strings.LastIndex(b[:i], `href="`)+len(`href="`):]
+			b = getPage(t, f, html.UnescapeString(rest[:strings.Index(rest, `"`)]))
+		}
+	}
+}
+
+// A page that holds exactly the last entries links to no older page.
+func TestAuditFullLastPageLinksNoOlder(t *testing.T) {
+	f := newSecretsFixture(t)
+	for i := 0; i < auditPageSize; i++ {
+		addAudit(t, f, "ui", "owner", "pg.exact", "galerie", nil)
+	}
+	if b := getPage(t, f, "/audit?action=pg.exact"); strings.Contains(b, "Older than #") {
+		t.Error("a page of exactly the last entries links to an older one")
 	}
 }

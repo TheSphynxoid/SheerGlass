@@ -70,6 +70,9 @@ type Session struct {
 	// ReauthAt is when the person last proved their authenticator in this
 	// session (zero: never).
 	ReauthAt time.Time
+	// ProvedAt is when the session last proved its person: its sign-in or a
+	// code since (zero: never, as one a switch of organisation made).
+	ProvedAt time.Time
 }
 
 // Store keeps sessions in the state database and audits sign-in and
@@ -91,6 +94,48 @@ func hashID(cookie string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ErrSessionsEnded is the refusal of a check made by Unended: every session
+// of the account was ended since its stamp was read.
+var ErrSessionsEnded = errors.New("session: every session of the account was ended meanwhile")
+
+// Stamp is a stamp of the session cookie names, read in one transaction with
+// it: how many times every session of its account was ended at once
+// (store.AccountSessionsEnded). It is ErrSessionsEnded when the session is
+// gone. A session made from it later checks it with Unended, so that
+// nothing that ends every session of the account (a password change, an
+// authenticator replaced or reset, "sign out everywhere") meanwhile leaves
+// a new one behind.
+func (s *Store) Stamp(ctx context.Context, cookie string) (int64, error) {
+	var stamp int64
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		row, err := tx.SessionByHash(ctx, hashID(cookie))
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSessionsEnded
+		}
+		if err != nil {
+			return err
+		}
+		stamp, err = tx.AccountSessionsEnded(ctx, row.AccountID)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSessionsEnded
+		}
+		return err
+	})
+	return stamp, err
+}
+
+// Unended is a check for Create: it refuses (ErrSessionsEnded) when every
+// session of account was ended since stamp (from Stamp) was read.
+func Unended(account string, stamp int64) func(context.Context, *store.Store) error {
+	return func(ctx context.Context, tx *store.Store) error {
+		n, err := tx.AccountSessionsEnded(ctx, account)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && n != stamp) {
+			return ErrSessionsEnded
+		}
+		return err
+	}
+}
+
 // uiCtx is ctx with the audit source ui: every session change comes from
 // the UI.
 func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, audit.SourceUI) }
@@ -99,7 +144,24 @@ func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, a
 // audits ui.sign_in and returns the cookie value: 32 random bytes,
 // base64url. It first deletes every session (of any org) past IdleTimeout
 // or MaxAge, so abandoned rows do not pile up.
-func (s *Store) Create(ctx context.Context, org, accountID, name string) (string, error) {
+//
+// Each of checks runs first in the session's transaction; an error of one
+// creates nothing and is returned as it is.
+//
+// The session has proved nothing (a switch of organisation): one made by a
+// sign-in is made with SignedIn.
+func (s *Store) Create(ctx context.Context, org, accountID, name string, checks ...func(context.Context, *store.Store) error) (string, error) {
+	return s.create(ctx, org, accountID, name, false, checks)
+}
+
+// SignedIn is Create for a sign-in, whose password and authenticator code
+// prove its person now: a session proved so recently may read a secret's
+// value (api.SecretsProofFor).
+func (s *Store) SignedIn(ctx context.Context, org, accountID, name string, checks ...func(context.Context, *store.Store) error) (string, error) {
+	return s.create(ctx, org, accountID, name, true, checks)
+}
+
+func (s *Store) create(ctx context.Context, org, accountID, name string, proved bool, checks []func(context.Context, *store.Store) error) (string, error) {
 	if org == "" || accountID == "" || name == "" {
 		return "", errors.New("session: org, account and name required")
 	}
@@ -110,13 +172,22 @@ func (s *Store) Create(ctx context.Context, org, accountID, name string) (string
 	cookie := base64.RawURLEncoding.EncodeToString(b)
 	now := s.Now()
 	ctx = uiCtx(ctx)
+	var refused error
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge)); err != nil {
+		for _, check := range checks {
+			if refused = check(ctx, tx); refused != nil {
+				return refused
+			}
+		}
+		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge), proved); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_in", Target: org})
 		return err
 	})
+	if refused != nil {
+		return "", refused
+	}
 	if err != nil {
 		return "", fmt.Errorf("session: create: %w", err)
 	}
@@ -156,7 +227,7 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 		return Session{}, fmt.Errorf("session: lookup: %w", err)
 	}
 	now := s.Now()
-	sess := Session{Org: row.Org, AccountID: row.AccountID, IDHash: h, CreatedAt: row.CreatedAt, LastSeen: row.LastSeen, ReauthAt: row.ReauthAt}
+	sess := Session{Org: row.Org, AccountID: row.AccountID, IDHash: h, CreatedAt: row.CreatedAt, LastSeen: row.LastSeen, ReauthAt: row.ReauthAt, ProvedAt: row.ProvedAt}
 	if expired(now, sess.CreatedAt, sess.LastSeen) {
 		if err := s.st.DeleteSession(ctx, h); err != nil {
 			return Session{}, fmt.Errorf("session: delete expired: %w", err)
@@ -211,10 +282,13 @@ func (s *Store) end(ctx context.Context, cookie, action string) error {
 	return nil
 }
 
-// DeleteAll ends every session of account, in every organisation, and
-// audits ui.sign_out_all in the log of each organisation that had one (and
-// in org, the one the caller acts in, whose own session counts) with the
-// number ended there. name is the account's name for the audit.
+// DeleteAll ends every session of account, in every organisation, denies
+// the codes it approved that no agent redeemed yet (store.DenyApprovedCodes),
+// deletes the open invites it made (store.RevokeAccountInvites),
+// and audits ui.sign_out_all in the log of each organisation that had a
+// session (and in org, the one the caller acts in, whose own session counts)
+// with the number ended there, and in org's the approvals denied. name is
+// the account's name for the audit.
 func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error {
 	if org == "" || account == "" || name == "" {
 		return errors.New("session: org, account and name required")
@@ -229,12 +303,28 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 		if err := tx.DeleteAccountSessions(ctx, account); err != nil {
 			return err
 		}
+		// A code a session approved and no agent redeemed yet would become
+		// a grant after the sign-out: it ends with the sessions.
+		denied, err := tx.DenyApprovedCodes(ctx, account)
+		if err != nil {
+			return err
+		}
+		// And the invites the account made: whoever held a session may
+		// have handed them out.
+		invs, err := tx.RevokeAccountInvites(ctx, account)
+		if err != nil {
+			return err
+		}
 		if !slices.Contains(orgs, org) {
 			orgs = append(orgs, org)
 		}
 		for _, o := range orgs {
+			data := map[string]any{"sessions": counts[o]}
+			if o == org {
+				data["approvals_denied"], data["invites_revoked"] = denied, invs
+			}
 			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: o, Actor: name, Action: "ui.sign_out_all", Target: o,
-				Data: map[string]any{"sessions": counts[o]}}); err != nil {
+				Data: data}); err != nil {
 				return err
 			}
 		}
@@ -247,7 +337,8 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 }
 
 // SetOrg moves the session cookie names to org and audits ui.switch_org in
-// it. The caller has checked that the session's account is a member of org
+// it. The session has proved its person no more (its proof and its
+// re-authentication end): a code or a new sign-in proves it again. The caller has checked that the session's account is a member of org
 // (the request after it is refused otherwise: a session's actor is its
 // account's membership of its org). An unknown cookie is ErrNoSession.
 func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {

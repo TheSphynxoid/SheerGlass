@@ -12,6 +12,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // svcFixture is a route fixture with galerie deployed on the box node of
@@ -87,7 +88,7 @@ func (f *svcFixture) report(t *testing.T, rep Report, now time.Time) {
 func (f *svcFixture) fragment(t *testing.T) string {
 	t.Helper()
 	var raw string
-	if err := store.Unscoped(f.st, "test: read a fragment").QueryRowContext(context.Background(),
+	if err := storetest.Read(t, f.st).QueryRowContext(context.Background(),
 		`SELECT fragment FROM app_fragments WHERE org_id=? AND app='galerie' AND node_id=?`, org, f.nodeID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func (f *svcFixture) fragment(t *testing.T) string {
 // setFragment stores raw as galerie's fragment on the node.
 func (f *svcFixture) setFragment(t *testing.T, raw string) {
 	t.Helper()
-	if _, err := store.Unscoped(f.st, "test: edit a fragment").ExecContext(context.Background(),
+	if err := storetest.Exec(context.Background(), f.st,
 		`UPDATE app_fragments SET fragment=? WHERE org_id=? AND app='galerie' AND node_id=?`, raw, org, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,11 @@ func TestDeployReplacementRaisesNothing(t *testing.T) {
 	f := newSvcFixture(t, false)
 	rep := f.healthy()
 	rep.Containers = rep.Containers[1:] // api is gone
-	f.report(t, rep, f.t0)
+	// While the node applies the deployment, it reports the generation it
+	// had: one of the deployment's own without api would end it failed.
+	applying := rep
+	applying.Generation = f.gen - 1
+	f.report(t, applying, f.t0)
 	for _, d := range []time.Duration{0, time.Minute, 2 * time.Minute, 3 * time.Minute, 10 * time.Minute} {
 		if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
 			t.Fatalf("service.down during a deployment at %v: %+v", d, es)
@@ -1052,7 +1057,7 @@ func TestGoneServiceClosedSilently(t *testing.T) {
 		}},
 		{"app moved off the node", func(t *testing.T, f *svcFixture) func() {
 			move := func(from, to string) {
-				if _, err := store.Unscoped(f.st, "test: the app changes node").ExecContext(context.Background(),
+				if err := storetest.Exec(context.Background(), f.st,
 					`UPDATE app_fragments SET node_id=? WHERE org_id=? AND app='galerie' AND node_id=?`, to, org, from); err != nil {
 					t.Fatal(err)
 				}

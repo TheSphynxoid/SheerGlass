@@ -39,6 +39,8 @@ func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsag
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// nothing assigned: no volume is ours to record
+	case unreadable(err):
+		return nil // not known now: what was recorded stays, and the report counts
 	case err != nil:
 		return err
 	default:
@@ -119,7 +121,10 @@ func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App
 // appVolumes returns the latest reported use of the volumes in app's
 // fragments, sorted by name; none for an app outside sc's apps.
 func (s *Service) appVolumes(ctx context.Context, sc *store.Scoped, app string) ([]VolumeStatus, error) {
-	frags, err := appFragments(ctx, sc, app)
+	frags, err := appFragmentRows(ctx, sc, app)
+	if err == nil {
+		frags, err = readableRows(carryRows(ctx, s.st, sc, frags))
+	}
 	if err != nil {
 		return nil, err
 	}

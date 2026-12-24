@@ -68,6 +68,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/platform/secrets/{name}", APIHandler: "handleDeletePlatformSecret", CLI: "platform secret delete"},
 	{UIRoute: "POST /nodes/join-token", UIHandler: "mintJoinToken", ServiceMethod: "MintJoinToken",
 		APIRoute: "POST /v1/join-tokens", APIHandler: "handleJoinToken", CLI: "join-token"},
+	{UIRoute: "POST /nodes/{node}/approve-key", UIHandler: "approveNodeKey", ServiceMethod: "ApproveNodeKey",
+		APIRoute: "POST /v1/org/nodes/{node}/approve-key", APIHandler: "handleApproveNodeKey", CLI: "nodes approve-key"},
 	{UIRoute: "POST /apps/{app}/backups/run", UIHandler: "backupRun", ServiceMethod: "RunBackup",
 		APIRoute: "POST /v1/backups/run", APIHandler: "handleBackupRun", CLI: "backup run"},
 	{UIRoute: "POST /apps/{app}/backups/check", UIHandler: "backupCheck", ServiceMethod: "CheckBackup",
@@ -88,6 +90,12 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/deploy", APIHandler: "handleDeploy", CLI: "deploy"},
 	{UIRoute: "POST /apps/{app}/runs", UIHandler: "startRun", ServiceMethod: "StartRun",
 		APIRoute: "POST /v1/apps/{app}/runs", APIHandler: "handleStartRun", CLI: "run"},
+	{UIRoute: "POST /apps/{app}/secrets/{name}/show", UIHandler: "showSecret", ServiceMethod: "RevealSecret",
+		APIRoute: "POST /v1/apps/{app}/secrets/{name}/reveal", APIHandler: "handleReveal", CLI: "secret reveal"},
+	{UIRoute: "POST /apps/{app}/secrets/export", UIHandler: "exportSecrets", ServiceMethod: "ExportSecrets",
+		APIRoute: "POST /v1/apps/{app}/secrets/export", APIHandler: "handleExportSecrets", CLI: "secret export"},
+	{UIRoute: "POST /apps/{app}/resources/{resource}/query", UIHandler: "queryDatabase", ServiceMethod: "DBQuery",
+		APIRoute: "POST /v1/apps/{app}/db/query", APIHandler: "handleDBQuery", CLI: "db query"},
 	{UIRoute: "POST /apps/{app}/resources/{resource}/import", UIHandler: "importResource", ServiceMethod: "Import",
 		APIRoute: "POST /v1/apps/{app}/resources/{resource}/import", APIHandler: "handleImport", CLI: "resource import"},
 	{UIRoute: "POST /apps/{app}/volumes/{volume}/copy", UIHandler: "copyOut", ServiceMethod: "CopyOut",
@@ -112,6 +120,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/org/members/{account}", APIHandler: "handleRemoveMember", CLI: "members remove"},
 	{UIRoute: "POST /members/invite", UIHandler: "makeInvite", ServiceMethod: "CreateInvite",
 		APIRoute: "POST /v1/org/invites", APIHandler: "handleInvite", CLI: "invite"},
+	{UIRoute: "POST /members/invites/{id}/revoke", UIHandler: "revokeMemberInvite", ServiceMethod: "RevokeInvite",
+		APIRoute: "DELETE /v1/org/invites/{id}", APIHandler: "handleRevokeInvite", CLI: "invites revoke"},
 	{UIRoute: "POST /org/leave", UIHandler: "leaveOrg", ServiceMethod: "LeaveOrg",
 		APIRoute: "POST /v1/org/leave", APIHandler: "handleLeave", CLI: "members leave"},
 	{UIRoute: "POST /tokens", UIHandler: "createToken", ServiceMethod: "CreateToken",
@@ -122,12 +132,16 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/grants/{id}", APIHandler: "handleRevokeGrant", CLI: "grants revoke"},
 	{UIRoute: "POST /platform/invites", UIHandler: "platformInvite", ServiceMethod: "CreatePlatformInvite",
 		APIRoute: "POST /v1/platform/invites", APIHandler: "handlePlatformInvite", CLI: "invite"},
+	{UIRoute: "POST /platform/invites/{id}/revoke", UIHandler: "platformRevokeInvite", ServiceMethod: "RevokePlatformInvite",
+		APIRoute: "DELETE /v1/platform/invites/{id}", APIHandler: "handleRevokePlatformInvite", CLI: "invites revoke"},
 	{UIRoute: "POST /platform/accounts/{account}/operator", UIHandler: "platformOperator", ServiceMethod: "SetOperator",
 		APIRoute: "PUT /v1/platform/accounts/{account}/operator", APIHandler: "handleSetOperator", CLI: "platform accounts operator"},
 	{UIRoute: "POST /platform/accounts/{account}/unlock", UIHandler: "platformUnlock", ServiceMethod: "UnlockAccount",
 		APIRoute: "POST /v1/platform/accounts/{account}/unlock", APIHandler: "handleUnlockAccount", CLI: "platform accounts unlock"},
 	{UIRoute: "POST /platform/accounts/{account}/reset-totp", UIHandler: "platformResetTOTP", ServiceMethod: "ResetTOTP",
 		APIRoute: "POST /v1/platform/accounts/{account}/reset-totp", APIHandler: "handleResetTOTP", CLI: "platform accounts reset-totp"},
+	{UIRoute: "POST /platform/audit/accept", UIHandler: "platformAcceptAudit", ServiceMethod: "AcceptAuditBreak",
+		APIRoute: "POST /v1/platform/audit/accept", APIHandler: "handleAcceptAuditBreak", CLI: "platform audit accept"},
 	{UIRoute: "POST /platform/nodes/{node}/grant", UIHandler: "platformGrantNode", ServiceMethod: "GrantNode",
 		APIRoute: "PUT /v1/platform/nodes/{node}/grants/{org}", APIHandler: "handleGrantNode", CLI: "platform nodes grant"},
 	{UIRoute: "POST /platform/nodes/{node}/revoke", UIHandler: "platformRevokeNode", ServiceMethod: "RevokeNodeGrant",
@@ -157,6 +171,8 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/account/totp/rotate", APIHandler: "handleRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /account/totp/rotate/confirm", UIHandler: "confirmRotateTOTP", ServiceMethod: "ConfirmRotateTOTP",
 		APIRoute: "POST /v1/account/totp/rotate/confirm", APIHandler: "handleConfirmRotateTOTP", CLI: "account rotate-totp"},
+	{UIRoute: "POST /account/password", UIHandler: "changePassword", ServiceMethod: "ChangePassword",
+		APIRoute: "POST /v1/account/password", APIHandler: "handleChangePassword", CLI: "account password"},
 	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
 		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
 	{UIRoute: "POST /invite/join", UIHandler: "joinOrg", ServiceMethod: "JoinOrg",
@@ -215,6 +231,7 @@ var parityExempt = map[string]string{
 	"POST /enrol":                        "the first sign-in of an account whose authenticator is not confirmed (or was reset); the API and CLI do it with `sheerglass login --confirm` (POST /v1/account/totp)",
 	"POST /org/switch":                   "moves this browser's session to another of the account's organisations; the API's and CLI's token is bound to one (`sheerglass org use`)",
 	"POST /device":                       "a person's consent to an agent's device code: given in the browser only, on purpose (a token, an agent's above all, never grants consent); `sheerglass login --agent` sends the person here",
+	"POST /apps/{app}/secrets/prove":     "a person re-proves their authenticator in this browser session (showing a secret's value needs a sign-in or a code from the last 15 minutes); a token is not asked, and an agent's reveal is held for the person",
 	"POST /approvals/reauth":             "a person re-proves their authenticator in this browser session (approving needs a code from the last 5 minutes); the API and CLI have no session, and an agent never approves (neverForAgents)",
 	"POST /approvals/{id}/approve":       "a person's approval of their agent's held request: given in the browser only, on purpose (a token, an agent's above all, never approves); the CLI waits for it (`sheerglass approvals wait`)",
 	"POST /approvals/{id}/fill":          "a person types the value an agent asked for (a fill-in request): in the browser only, on purpose, so the value never passes through the agent; the agent's own call is POST /v1/apps/{app}/secrets/{name}/fill and the CLI's `sheerglass secret fill`",
@@ -230,6 +247,7 @@ var parityForm = map[string]url.Values{
 	"POST /settings/{group}/preview": {"v.domain": {"example.org"}},
 	"POST /settings/{group}":         {"v.domain": {"example.org"}, "v.cloudflare.api_token": {"x"}},
 	"POST /nodes/join-token":         {"replace": {""}},
+	"POST /nodes/{node}/approve-key": {"key_id": {"k"}},
 	"POST /settings/updates":         {"version": {"v9.9.9"}},
 	"POST /apps/{app}/env":           {"service": {"web"}, "name": {"NOTE"}, "value": {"hello"}},
 	"POST /apps/{app}/env/reset":     {"name": {"web.NOTE"}},
@@ -264,6 +282,7 @@ var parityForm = map[string]url.Values{
 	// before any node is asked.
 	"POST /apps/{app}/resources/{resource}/import": {"source": {"backup"}, "from_backup": {"local"}, "confirm": {"yes"}},
 	"POST /apps/{app}/volumes/{volume}/copy":       {"path": {"x"}},
+	"POST /apps/{app}/resources/{resource}/query":  {"sql": {"select 1"}},
 	"POST /apps/{app}/rename":                      {"name": {"perline"}},
 	// The fixture has no second organisation: the move is refused, and its
 	// answer still must not carry a secret.
@@ -274,6 +293,7 @@ var parityForm = map[string]url.Values{
 	"POST /members/{account}/access/remove": {"confirm": {"yes"}, "app": {"galerie"}},
 	"POST /members/{account}/remove":        {"confirm": {"yes"}},
 	"POST /members/invite":                  {"role": {"viewer"}},
+	"POST /members/invites/{id}/revoke":     {},
 	"POST /org/leave":                       {},
 	"POST /tokens":                          {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
 	"POST /tokens/{id}/revoke":              {"confirm": {"yes"}},
@@ -282,7 +302,10 @@ var parityForm = map[string]url.Values{
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.
 	"POST /account/totp/rotate/confirm": {"code": {"000000"}},
-	"POST /invite":                      {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
+	// A change gets a wrong code: a real one would end the sweep's other
+	// sign-ins.
+	"POST /account/password": {"password": {uiPassword}, "code": {"000000"}, "new_password": {"a long enough new password"}, "new_password_again": {"a long enough new password"}},
+	"POST /invite":           {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
 	// Like POST /invite, an unknown code: a join, like a new organisation,
 	// answers with a redirect alone and moves the session, which the
 	// sweep after the parity posts still reads; a taken slug answers with
@@ -295,9 +318,12 @@ var parityForm = map[string]url.Values{
 	"POST /org/delete": {"confirm": {"default"}},
 	// An unknown account: the answer is the page with its refusal.
 	"POST /platform/invites":                       {"reason": {"a second operator for the rota"}, "confirm": {"yes"}},
+	"POST /platform/invites/{id}/revoke":           {},
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/unlock":     {"reason": {"locked out"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/reset-totp": {"reason": {"lost phone"}, "confirm": {"yes"}},
+	// Nothing is wrong with the logs: refused.
+	"POST /platform/audit/accept": {"log_id": {"x"}, "problems_id": {"x"}, "reason": {"restored a backup"}},
 	// The fixture's node and host: the grant exists already; the revoke is
 	// refused while the organisation uses the node; the host lies in no
 	// managed zone. Each answer is the page with its note or refusal.

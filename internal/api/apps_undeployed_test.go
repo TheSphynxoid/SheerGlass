@@ -18,7 +18,7 @@ import (
 // been deployed.
 func undeployed(t *testing.T, f *fixture, name string) {
 	t.Helper()
-	if err := f.srv.Service().SetSecret(context.Background(), OwnerActor(org, SourceCLI), name, "API_KEY", "v4lue-of-"+name); err != nil {
+	if _, err := f.srv.Service().SetSecret(context.Background(), OwnerActor(org, SourceCLI), name, "API_KEY", "v4lue-of-"+name); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -111,7 +111,7 @@ func TestUndeployedAppRenamed(t *testing.T) {
 	}
 
 	r := newMoveRig(t, nil)
-	if err := r.svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "shop", "API_KEY", "v4lue-to-move"); err != nil {
+	if _, err := r.svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "shop", "API_KEY", "v4lue-to-move"); err != nil {
 		t.Fatal(err)
 	}
 	// A move carries a deployed app's hosts and backups: this one has none,
@@ -231,7 +231,7 @@ func TestSetSecretAfterTheAppIsGone(t *testing.T) {
 	ctx := context.Background()
 	svc, owner := f.srv.Service(), OwnerActor(org, SourceCLI)
 	for name, set := range map[string]func() error{
-		"secret": func() error { return svc.SetSecret(ctx, owner, "shop", "LATE", "v4lue") },
+		"secret": func() error { _, err := svc.SetSecret(ctx, owner, "shop", "LATE", "v4lue"); return err },
 		"env":    func() error { return svc.SetEnv(ctx, owner, "shop", "web.MODE", "x") },
 	} {
 		// The second time shop is the first one's former name: made on purpose.

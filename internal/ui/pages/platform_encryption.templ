@@ -1,0 +1,78 @@
+package pages
+
+import (
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// EncryptionFact is one line of the encryption page: its topic, its state in
+// words, the badge's kind and word, and what finishes it (Command when it is
+// a command to copy, else Step).
+type EncryptionFact struct {
+	ID, Topic, State string
+	Badge            components.BadgeKind
+	Word             string
+	Command, Step    string
+	// Doc is the shipped doc the step names ("" none), linked.
+	Doc string
+}
+
+// PlatformEncryptionProps is /platform/encryption: what is left to do, then
+// the rest. Nothing in it is a key or a path.
+type PlatformEncryptionProps struct {
+	Layout     components.LayoutProps
+	Todo, Rest []EncryptionFact
+}
+
+// EncryptionLede is the page's first words.
+const EncryptionLede = "What is encrypted at rest on this box, and what is left to do. The commands run on the box, as root or as the server's user; this page changes nothing."
+
+// IsCommand says whether a fact's step is a command to copy.
+func IsCommand(s string) bool { return strings.HasPrefix(s, "sudo ") }
+
+// PlatformEncryption is the operator's encryption page.
+templ PlatformEncryption(p PlatformEncryptionProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Encryption", "")
+		<p class="page-lede">{ EncryptionLede }</p>
+		if len(p.Todo) > 0 {
+			<section class="panel need need-warn" aria-labelledby="encryption-todo-h">
+				<h2 id="encryption-todo-h" class="section-title">Left to do <span class="need-count">{ itoa(len(p.Todo)) }</span></h2>
+				<ul class="need-list">
+					for _, f := range p.Todo {
+						@encryptionFact(f)
+					}
+				</ul>
+			</section>
+		}
+		<section class="panel" aria-labelledby="encryption-state-h">
+			<h2 id="encryption-state-h" class="section-title">What is encrypted</h2>
+			<ul class="need-list">
+				for _, f := range p.Rest {
+					@encryptionFact(f)
+				}
+			</ul>
+		</section>
+	}
+}
+
+templ encryptionFact(f EncryptionFact) {
+	<li id={ f.ID } class="need-item">
+		<div class="need-badge">
+			@components.Badge(f.Badge, f.Word)
+		</div>
+		<div class="need-text">
+			<b>{ f.Topic }</b>
+			<p>{ f.State }</p>
+			if f.Command != "" {
+				@components.CopyBox(f.Command)
+			}
+			if f.Step != "" && f.Doc != "" {
+				<p><a class="link" href={ templ.SafeURL(f.Doc) }>{ f.Step }</a></p>
+			} else if f.Step != "" {
+				<p>{ f.Step }</p>
+			}
+		</div>
+	</li>
+}

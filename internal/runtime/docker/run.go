@@ -48,11 +48,24 @@ var (
 	appName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`) // spec's name rule
 )
 
-// isRun reports whether labels mark a run container.
-func isRun(labels map[string]string) bool {
-	_, ok := labels[resolve.LabelRun]
-	return ok
+// isRun reports whether the container name, labelled labels, is a run
+// container: it carries LabelRun with a run id, and has the name StartRun
+// gives that run of its app (runName). Docker merges an image's labels into
+// its containers', so a service's container may carry LabelRun from its
+// image; never a run's name, which no service, resource or roll container
+// can have ("_run_"). So only what SheerGlass made as a run is ever treated
+// as one: listed by Runs, stopped at its deadline, removed by RemoveRun, and
+// left alone by Apply.
+func isRun(name string, labels map[string]string) bool {
+	id := labels[resolve.LabelRun]
+	if checkRunID(id) != nil {
+		return false
+	}
+	return runName(name, labels[resolve.LabelApp], id) == name
 }
+
+// isRunContainer is isRun of a listed container.
+func isRunContainer(s container.Summary) bool { return isRun(containerName(s), s.Labels) }
 
 func checkRunID(id string) error {
 	if !runID.MatchString(id) {
@@ -131,6 +144,7 @@ func runCreateOptions(spec runtime.RunSpec, dataRoot string, selector map[string
 	delete(labels, resolve.LabelConfigHash)
 	labels[resolve.LabelRun] = spec.ID
 	labels[resolve.LabelRunDeadline] = strconv.FormatInt(spec.Deadline.Unix(), 10)
+	withOwnLabels(labels)
 	cfg := &container.Config{
 		Image: c.Image, Cmd: slices.Clone(c.Cmd), Env: envList(c.Env), Labels: labels,
 		// Disables a HEALTHCHECK the image may declare.
@@ -227,9 +241,10 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 	if err != nil {
 		return fmt.Errorf("run %s: create: %w", spec.ID, err)
 	}
+	d.noteCreated(r.ID)
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
 		// Not left behind as a run that never ran.
-		_, _ = d.cli.ContainerRemove(context.WithoutCancel(ctx), r.ID, client.ContainerRemoveOptions{Force: true})
+		_, _ = d.removeContainer(context.WithoutCancel(ctx), r.ID)
 		return fmt.Errorf("run %s: start: %w", spec.ID, err)
 	}
 	return nil
@@ -258,12 +273,12 @@ func (d *Driver) findRun(ctx context.Context, id string) (container.Summary, err
 	if err := checkRunID(id); err != nil {
 		return container.Summary{}, err
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: d.runFilters(id)})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true, Filters: d.runFilters(id)})
 	if err != nil {
 		return container.Summary{}, fmt.Errorf("run %s: list containers: %w", id, err)
 	}
 	for _, c := range list.Items {
-		if isManaged(c.Labels, d.Selector) && c.Labels[resolve.LabelRun] == id {
+		if isManaged(c.Labels, d.Selector) && isRunContainer(c) && c.Labels[resolve.LabelRun] == id {
 			return c, nil
 		}
 	}
@@ -351,7 +366,7 @@ func (d *Driver) RemoveRun(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if _, err := d.removeContainer(ctx, c.ID); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("run %s: remove: %w", id, err)
 	}
 	return nil
@@ -359,13 +374,13 @@ func (d *Driver) RemoveRun(ctx context.Context, id string) error {
 
 // Runs lists the managed run containers.
 func (d *Driver) Runs(ctx context.Context) ([]runtime.RunContainer, error) {
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: d.runFilters("")})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true, Filters: d.runFilters("")})
 	if err != nil {
 		return nil, fmt.Errorf("list run containers: %w", err)
 	}
 	var out []runtime.RunContainer
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) || !isRun(c.Labels) {
+		if !isManaged(c.Labels, d.Selector) || !isRunContainer(c) {
 			continue
 		}
 		r := runtime.RunContainer{ID: c.Labels[resolve.LabelRun]}

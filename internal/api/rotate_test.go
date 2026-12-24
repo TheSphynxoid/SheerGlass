@@ -124,17 +124,17 @@ func TestRotateTOTPRefusalsAreUniformAndCounted(t *testing.T) {
 	if e1 == nil || e2 == nil || e1.Error() != e2.Error() || e1 != errRotateRefused {
 		t.Fatalf("refusals: %v / %v", e1, e2)
 	}
-	// Three more failures lock the account (five in all), the right
-	// credentials included, and sign-in is refused too.
+	// Three more failures limit this sign-in's checks (five in all), the
+	// right credentials included; sign-in itself is not refused.
 	for range 3 {
 		_, _ = w.svc.RotateTOTP(ctx, w.actorA, "wrong password here", good)
 	}
 	w.next()
 	if _, err := w.svc.RotateTOTP(ctx, w.actorA, danaPassword, totpAt(w.secret, w.clock.Now())); err != errRotateRefused {
-		t.Errorf("a locked account rotated: %v", err)
+		t.Errorf("a limited sign-in rotated: %v", err)
 	}
-	if _, err := w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(w.secret, w.clock.Now()), Addr: addrB}); err == nil {
-		t.Error("a locked account signed in")
+	if _, err := w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(w.secret, w.clock.Now()), Addr: addrB}); err != nil {
+		t.Errorf("sign-in after a sign-in's failed checks: %v", err)
 	}
 	if n := len(auditEntries(t, w.f, platformOrg, "account.totp.rotate.refuse")); n != 6 {
 		t.Errorf("%d refusals audited, want 6", n)
@@ -345,6 +345,10 @@ func TestPendingSeedDiesWithAReset(t *testing.T) {
 	if err := w.svc.ResetTOTP(ctx, op, "dana", "lost phone"); err != nil {
 		t.Fatal(err)
 	}
+	// The pending seed itself is gone, whoever would confirm it.
+	if _, _, _, ok := w.svc.readPending(ctx, w.svc.seeds(w.f.st), w.f.mustAccountID(t, "dana")); ok {
+		t.Error("the pending seed outlived the reset")
+	}
 	res, err := w.svc.ConfirmSignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, Addr: addrA})
 	if err != nil || res.TOTPURI == "" {
 		t.Fatalf("re-enrol: %+v, %v", res, err)
@@ -355,8 +359,23 @@ func TestPendingSeedDiesWithAReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.next()
-	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now())); err != errRotateRefused {
+	// From a sign-in that passes the check (the reset ended token a): the
+	// confirm reaches the pending seed, and finds none.
+	status, raw := signInHTTP(t, w.f, "/v1/signin", SignInBody{Account: "dana", Password: danaPassword, TOTP: totpAt(fresh, w.clock.Now())})
+	var resp SignInResponse
+	if status != http.StatusOK || json.Unmarshal(raw, &resp) != nil {
+		t.Fatalf("sign-in: %d %s", status, raw)
+	}
+	fresher, err := w.svc.Authenticate(ctx, resp.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.next()
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, fresher, totpAt(pending, w.clock.Now())); err != errRotateRefused {
 		t.Errorf("the old pending seed confirmed: %v", err)
+	}
+	if es := auditEntries(t, w.f, platformOrg, "account.totp.rotate.refuse"); len(es) != 1 || es[0].Data["reason"] != "pending" && es[0].Data["reason"] != "code" {
+		t.Errorf("refusals %+v, want the confirm refused at the seed", es)
 	}
 	w.next()
 	if _, err := w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(fresh, w.clock.Now()), Addr: addrA}); err != nil {

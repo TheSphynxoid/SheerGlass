@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"log"
 	"net/http"
 	"net/netip"
@@ -137,6 +138,12 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	}
 	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleOwner)}
 
+	// The person's session, which the consent and the reveal need, proved
+	// now (a consent to the secrets scope needs it).
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id, proved_at) VALUES(?,?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID, clk.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
 	// Register, then the device flow with the person's consent.
 	client := e.register(t, "Claude Code", redirect)
 	dc, uc := e.startDevice(t, client, "deploy secrets write")
@@ -170,10 +177,6 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	agent := r.str("access_token")
 
 	// Holds, approval and tickets: a reveal, a pipe and a typed value.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
-		org, "sh", 1, 1, h.person.ID); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.st.SetReauth(ctx, "sh", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -198,9 +201,17 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		}
 	}
 
+	// An agent that sends a person's password to change it is refused, and
+	// neither password reaches a log.
+	const agentOld, agentNew = "agent-typed-old-pw-Rt6y", "agent-typed-new-pw-Bn3m"
+	keep(agentOld, agentNew)
+	if code, _, out := f.call(t, agent, "POST", "/v1/account/password",
+		`{"password":"`+agentOld+`","totp":"123456","new_password":"`+agentNew+`"}`, nil); code != http.StatusForbidden {
+		t.Fatalf("an agent's password change = %d %s, want 403", code, out)
+	}
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
 	var trail strings.Builder
-	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // cleanupState is node's pending requests and the number of cleanup runs
@@ -432,7 +433,7 @@ func TestCleanupHistoryIncomplete(t *testing.T) {
 	markDoneAt(t, f, org, "shop", time.Now().Add(-time.Hour))
 	deployAs(t, f, org, "blog", blogSpec, nil)
 	markDoneAt(t, f, org, "blog", time.Now())
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE app='shop'`, []byte("typed-c4nary: [")); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE specs SET raw=? WHERE app='shop'`, []byte("typed-c4nary: [")); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer

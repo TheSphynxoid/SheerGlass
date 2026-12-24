@@ -270,6 +270,38 @@ func TestDeleteAll(t *testing.T) {
 	}
 }
 
+// "Sign out everywhere" also denies the codes the account approved and no
+// agent redeemed yet, as a password change does: they would become grants
+// after it. Another account's stay approved.
+func TestDeleteAllDeniesApprovedCodes(t *testing.T) {
+	s, st, log, _ := newStore(t)
+	ctx := context.Background()
+	if _, err := s.Create(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutOAuthClient(ctx, store.OAuthClient{ID: "client-1", Name: "Claude Code"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ hash, account string }{{"code-dana", "acc-dana"}, {"code-eli", "acc-eli"}} {
+		if err := st.PutCode(ctx, store.OAuthCode{Hash: c.hash, Kind: "code", ClientID: "client-1", OrgID: org, AccountID: c.account,
+			Scopes: []string{"read"}, State: "approved", LifetimeS: 3600, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteAll(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	for h, want := range map[string]string{"code-dana": "denied", "code-eli": "approved"} {
+		if c, err := st.CodeByHash(ctx, h); err != nil || c.State != want {
+			t.Errorf("%s: state %q (%v), want %q", h, c.State, err, want)
+		}
+	}
+	es, err := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out_all"})
+	if err != nil || len(es) != 1 || es[0].Data["approvals_denied"] != float64(1) {
+		t.Errorf("ui.sign_out_all entries = %+v, %v", es, err)
+	}
+}
+
 // A session carries its account; Create refuses one without.
 func TestSessionCarriesAccount(t *testing.T) {
 	s, st, log, _ := newStore(t)
@@ -367,5 +399,85 @@ func TestDeleteAllCountsPerOrganisation(t *testing.T) {
 		if err != nil || len(es) != 1 || es[0].Data["sessions"] != want {
 			t.Errorf("%s ui.sign_out_all = %+v, %v; want sessions %v", o, es, err, want)
 		}
+	}
+}
+
+// A session a sign-in made has proved its person now; one Create made (a
+// switch of organisation) has not.
+func TestSignedInIsProved(t *testing.T) {
+	s, _, _, c := newStore(t)
+	ctx := context.Background()
+	signed, err := s.SignedIn(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	switched, err := s.Create(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, err := s.Lookup(ctx, signed); err != nil || !sess.ProvedAt.Equal(c.now()) {
+		t.Errorf("signed-in session = %+v, %v; want proved at %s", sess, err, c.now())
+	}
+	if sess, err := s.Lookup(ctx, switched); err != nil || !sess.ProvedAt.IsZero() {
+		t.Errorf("switched session = %+v, %v; want never proved", sess, err)
+	}
+}
+
+// Moving a session to another organisation ends its proof: the session has
+// proved nothing there yet.
+func TestSwitchEndsTheProof(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	ctx := context.Background()
+	cookie, err := s.SignedIn(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, err := s.Lookup(ctx, cookie); err != nil || sess.ProvedAt.IsZero() {
+		t.Fatalf("signed-in session = %+v, %v; want proved", sess, err)
+	}
+	if err := s.SetOrg(ctx, cookie, "other", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Lookup(ctx, cookie)
+	if err != nil || sess.Org != "other" || !sess.ProvedAt.IsZero() || !sess.ReauthAt.IsZero() {
+		t.Errorf("switched session = %+v, %v; want in other and never proved", sess, err)
+	}
+}
+
+// Signing out everywhere ends the invites the account made, in every
+// organisation and of none, and nobody else's.
+func TestDeleteAllEndsTheAccountsInvites(t *testing.T) {
+	s, st, _, _ := newStore(t)
+	ctx := context.Background()
+	if _, err := s.Create(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(time.Hour)
+	for _, inv := range []store.Invite{
+		{Hash: "h1", OrgID: org, Role: "owner", CreatedBy: "acc-dana", ExpiresAt: exp},
+		{Hash: "h2", OrgID: org, Role: "viewer", CreatedBy: "acc-eli", ExpiresAt: exp},
+	} {
+		if err := st.For(store.NewScope(org, store.AppSet{All: true})).PutInvite(ctx, inv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutPlatformInvite(ctx, store.Invite{Hash: "h3", Operator: true, CreatedBy: "acc-dana", ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAll(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	count := func(by string) int {
+		var n int
+		if err := store.Unscoped(st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE created_by=?`, by).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count("acc-dana"); n != 0 {
+		t.Errorf("%d invites of the account outlived signing out everywhere", n)
+	}
+	if n := count("acc-eli"); n != 1 {
+		t.Errorf("somebody else's invites: %d, want 1", n)
 	}
 }

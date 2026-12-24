@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -25,6 +26,7 @@ type fakeBox struct {
 	refusal  string
 	failGets int // GETs after the POST that answer 502
 	holdGets int // GETs after the POST that block until the client gives up
+	starting int // GETs after the POST that answer as a server that starts
 }
 
 func (b *fakeBox) install(h *harness) {
@@ -49,6 +51,13 @@ func (b *fakeBox) install(h *harness) {
 			b.mu.Unlock()
 			<-r.Context().Done()
 			b.mu.Lock()
+			return
+		}
+		if len(b.posted) > 0 && b.starting > 0 {
+			b.starting--
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			writeJSON(w, map[string]string{"error": fmt.Sprintf("SheerGlass is starting (%d to go)", b.starting), "code": "starting"})
 			return
 		}
 		if len(b.posted) > 0 && b.failGets > 0 {
@@ -401,6 +410,21 @@ func TestUpgradeGivesUpWhenTheBoxStaysDown(t *testing.T) {
 	}
 }
 
+// A server that brings its database up to date says so, and isn't taken for one
+// that is down, however long it takes.
+func TestUpgradeFollowsALongStart(t *testing.T) {
+	h := newHarness(t)
+	h.cli.UpgradeRetry = time.Nanosecond
+	box := &fakeBox{starting: 5, infos: []api.UpdateInfo{info(nil), info(st("completed", "", 5))}}
+	box.install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s %s", code, h.stdout, h.stderr)
+	}
+	if n := strings.Count(h.stdout.String(), "SheerGlass is starting"); n != 1 {
+		t.Errorf("said %d times within some seconds:\n%s", n, h.stdout)
+	}
+}
+
 func TestUpgradeAlreadyRunningTheTarget(t *testing.T) {
 	h := newHarness(t)
 	done := info(st("completed", "done", 5))
@@ -414,7 +438,7 @@ func TestUpgradeAlreadyRunningTheTarget(t *testing.T) {
 
 func TestUpgradeSSHFlagsDoNotMixWithTheBoxFlags(t *testing.T) {
 	h := newHarness(t)
-	for _, a := range [][]string{{"--ssh", "u@h", "--to", "v1.0.0"}, {"--ssh", "u@h", "--yes"}, {"--ssh", "u@h", "--no-wait"}} {
+	for _, a := range [][]string{{"--ssh", "u@h", "--to", "v1.0.0"}, {"--ssh", "u@h", "--yes"}, {"--ssh", "u@h", "--no-wait"}, {"--max-pause", "5m"}} {
 		if code := h.run(append([]string{"upgrade"}, a...)...); code == 0 || !strings.Contains(h.stderr.String(), "usage: sheerglass upgrade") {
 			t.Errorf("%v: exit %d: %s", a, code, h.stderr)
 		}

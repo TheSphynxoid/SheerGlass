@@ -13,7 +13,7 @@ import (
 func TestEnvChangeRiskFollowsSecrets(t *testing.T) {
 	f := deployedGalerie(t) // galerie names SESSION_SECRET
 	if _, err := allApps(f.st, org).PutSpec(context.Background(), "plain",
-		[]byte("name: plain\nservices:\n  web:\n    image: nginx:1\n    env:\n      FOO: bar\n"), "sha256:p"); err != nil {
+		[]byte("name: plain\nservices:\n  web:\n    image: nginx:1\n    env:\n      FOO: bar\n")); err != nil {
 		t.Fatal(err)
 	}
 	a := agentOf("acct")

@@ -481,6 +481,7 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	b := baseTime()
 	f.tick(t, b.Add(-30*time.Minute))
 	// Saving the job's state fails: the run must not be kept either.
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
 		BEGIN SELECT RAISE(ABORT, 'job_state blocked'); END`); err != nil {
 		t.Fatal(err)
@@ -683,7 +684,7 @@ func TestJobTickSkipsABrokenApp(t *testing.T) {
 	ctx := context.Background()
 	f := jobsGalerie(t, hourlyJob)
 	// Another app whose stored spec no longer parses.
-	if _, err := allApps(f.st, org).PutSpec(ctx, "broken", []byte("name: broken\nnot-a-field: 1\n"), "sha256:x"); err != nil {
+	if _, err := allApps(f.st, org).PutSpec(ctx, "broken", []byte("name: broken\nnot-a-field: 1\n")); err != nil {
 		t.Fatal(err)
 	}
 	b := baseTime()

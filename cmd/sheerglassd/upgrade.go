@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -15,8 +17,10 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
@@ -26,6 +30,9 @@ const (
 	defaultBin         = "/usr/local/bin"
 	defaultBackups     = "/root/sheerglass-backups"
 	defaultReleases    = "/usr/local/lib/sheerglass/releases"
+	// upgradeWorkDir is where an upgrade works on a copy of the database, in
+	// memory.
+	upgradeWorkDir = "/run/sheerglass-upgrade"
 )
 
 // runUpgrade upgrades this box to the release staged next to this binary
@@ -60,11 +67,15 @@ func runUpgrade(args []string, out io.Writer) error {
 	keep := fs.Int("keep", 5, "backup directories to keep")
 	healthTimeout := fs.Duration("health-timeout", 60*time.Second, "how long the new server has to pass its health check")
 	allowDowngrade := fs.Bool("allow-downgrade", false, "install a release older than the running one")
+	maxPause := fs.Duration("max-pause", upgrade.DefaultMaxPause, "refuse an upgrade that makes the control plane pause longer than this for its database (apps keep running)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *serverOnly && *agentOnly {
 		return errors.New("--server-only and --agent-only exclude each other")
+	}
+	if *maxPause <= 0 {
+		return errors.New("--max-pause must be more than 0, like 5m")
 	}
 	// With --status-file (an upgrade --request handed over), the outcome
 	// goes to status.json whatever happens, and the stage directory the
@@ -115,7 +126,7 @@ func runUpgrade(args []string, out io.Writer) error {
 		}
 		u = newUpgrader(cfg, strings.TrimSpace(string(tok)), *backups, out)
 		u.Opts = upgrade.Options{Stage: *stage, Server: !*agentOnly, Agent: !*serverOnly, Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out), Keep: *keep,
-			Version: version, HealthTimeout: *healthTimeout, AllowDowngrade: *allowDowngrade}
+			Version: version, HealthTimeout: *healthTimeout, AllowDowngrade: *allowDowngrade, MaxPause: *maxPause}
 		// The node name is the agent check's subject and the audit records'
 		// target; only an agent upgrade needs it.
 		if a, err := config.LoadAgent(*agentCfg); err == nil {
@@ -128,6 +139,7 @@ func runUpgrade(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "sheerglassd upgrade: to %s from %s\n", version, *stage)
 		if rep != nil {
 			rep.start()
+			u.Progress = rep.progress
 		}
 		return u.Run(ctx)
 	}()
@@ -150,6 +162,7 @@ func runUpgrade(args []string, out io.Writer) error {
 // recording through the API with token (the box token, or an older box's
 // owner token).
 func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgrade.Upgrader {
+	before := &auditBefore{out: out}
 	u := &upgrade.Upgrader{
 		Paths: upgrade.Paths{
 			Bin: defaultBin, Releases: defaultReleases, UnitDir: units.Dir,
@@ -157,18 +170,22 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			MasterKey: filepath.Join(cfg.StateDir, masterKeyFile),
 			Backups:   backups,
 			// Every upgrade writes release.yaml when the box has none.
-			ReleaseConfig: config.DefaultReleaseFile,
+			ReleaseConfig:  config.DefaultReleaseFile,
+			WorkMount:      upgradeWorkDir,
+			OldBackupsNote: filepath.Join(updateStateDir, upgrade.OldBackupsNoteName),
+			WentBackCopy:   filepath.Join(updateStateDir, audit.WentBackFile),
 		},
-		Systemd: upgrade.Systemctl{},
-		Check:   apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token)},
-		Opts:    upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
-		Log:     out,
+		Systemd:   upgrade.Systemctl{},
+		Check:     apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token), before: before},
+		Opts:      upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
+		Log:       out,
+		DBOptions: dbOptions, SetTempDir: store.SetTempDir,
 	}
 	// The running server listens where its socket says, which differs from
 	// listen until a changed listen has been upgraded onto the socket.
 	if b, err := os.ReadFile(filepath.Join(units.Dir, units.Socket)); err == nil {
 		if cur := units.ListenStream(string(b)); cur != "" && cur != cfg.Listen {
-			u.Current = apiCheck{c: localAPIClient(cfg.StateDir, cur, token)}
+			u.Current = apiCheck{c: localAPIClient(cfg.StateDir, cur, token), before: before}
 		}
 	}
 	return u
@@ -235,11 +252,39 @@ func runRollback(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "Nothing was changed; run again with --yes to roll back.")
 		return nil
 	}
-	if err := u.Rollback(context.Background(), rp); err != nil {
-		return err
+	err = u.Rollback(context.Background(), rp)
+	if o := u.Outcome(); rollbackRecorded(rp, o, err) {
+		recordRollback(out, updateStateDir, rp.To, rp.From, rollbackMessage(rp, o, err, upgrade.ServerNotStarted(err)))
 	}
-	recordRollback(out, updateStateDir, rp.To, rp.From)
-	return nil
+	return err
+}
+
+// rollbackMessage is the update status's message after a rollback of rp
+// that returned err with outcome o, one rollbackRecorded records, where
+// notStarted says the server's release is back but it hasn't started yet:
+// what it left undone, both parts when both, so that a partial rollback
+// does not read as a clean one.
+func rollbackMessage(rp *upgrade.RollbackPlan, o upgrade.Outcome, err error, notStarted bool) string {
+	const done = "rolled back by sheerglassd rollback"
+	agentFailed := rp.Agent && o.Agent != upgrade.PartRolledBack
+	switch {
+	case err == nil:
+		return done
+	case agentFailed && notStarted:
+		return "the server was rolled back by sheerglassd rollback but hasn't started yet, and the agent's rollback failed: see that command's output"
+	case agentFailed:
+		return "the server was rolled back by sheerglassd rollback, but the agent's rollback failed: see that command's output"
+	}
+	return done + "; the server hasn't started yet"
+}
+
+// rollbackRecorded reports whether a rollback of rp that returned err with
+// outcome o is written to the skip list and the update status: when it
+// succeeded, and when it put the server's release back but that server
+// hasn't started yet (systemd goes on starting it; the automatic update
+// must not install the release rolled back from meanwhile).
+func rollbackRecorded(rp *upgrade.RollbackPlan, o upgrade.Outcome, err error) bool {
+	return err == nil || rp.Server && o.Server == upgrade.PartRolledBack
 }
 
 func orUnknown(v string) string {
@@ -336,7 +381,65 @@ func runReleaseConfig(args []string, out io.Writer) error {
 
 // apiCheck checks the release through its own API, with the box token
 // (or an older box's owner token).
-type apiCheck struct{ c *api.Client }
+//
+// The audit log is compared with what the first call found, before anything
+// changed: a log that did not check out then stops no upgrade and no rollback.
+type apiCheck struct {
+	c      *api.Client
+	before *auditBefore // shared by the checks of one run
+	// rollback: this is the rollback's own check, after the database of before
+	// the upgrade was put back.
+	rollback bool
+}
+
+// AfterRollback is the check of the server that a rollback started
+// (upgrade.RollbackChecker).
+func (a apiCheck) AfterRollback() upgrade.Checker {
+	a.rollback = true
+	return a
+}
+
+// auditBefore is what the first check of the audit log found.
+type auditBefore struct {
+	looked, intact bool
+	told           bool // that it doesn't check out now was said
+	out            io.Writer
+}
+
+// judge fails only the upgrade's check, when the log was intact at the first
+// call and is broken now. Nothing about the signing key, its heads file or its
+// periods makes a log broken by itself (that is the per-log state's "unknown"),
+// and a check that can't be made decides nothing either: both are for the
+// server's own alert, and said here.
+//
+// The rollback's own check never fails on what it finds: the database of
+// before the upgrade is back, so entries that a newer heads file names are gone
+// by design, and the key may be a period ahead of it. A rollback that is
+// called failed would only be run again, onto the same database. What is found
+// is said, and the server's alert raises it.
+func (b *auditBefore) judge(v *api.AuditVerifyResponse, err error, rollback bool) error {
+	if !b.looked {
+		b.looked, b.intact = true, err == nil && v.Verified
+		if !b.intact {
+			fmt.Fprintln(b.out, "note: the audit log does not check out; that doesn't stop this. `sheerglass audit verify` shows more")
+		}
+		return nil
+	}
+	if !b.intact {
+		return nil
+	}
+	switch {
+	case err != nil:
+		return err
+	case !rollback && (v.State == "broken" || v.State == "" && !v.Verified): // "": a release before the signatures
+		return fmt.Errorf("the audit log was intact before and no longer is (first bad entry #%d: %s)", v.FirstBad, cmp.Or(v.Reason, "it does not fit its hash"))
+	case !v.Verified && !b.told:
+		b.told = true
+		fmt.Fprintf(b.out, "note: the audit log was intact before and doesn't check out now (%s, from entry #%d); that doesn't stop this. "+
+			"The server's alert and `sheerglass platform audit verify` say more\n", cmp.Or(v.Reason, cmp.Or(v.State, "broken")), v.FirstBad)
+	}
+	return nil
+}
 
 func (a apiCheck) Server(ctx context.Context) (string, error) {
 	ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -349,18 +452,47 @@ func (a apiCheck) Server(ctx context.Context) (string, error) {
 	vctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	v, err := a.c.VerifyAudit(vctx)
-	if err != nil {
+	if err := a.before.judge(v, err, a.rollback); err != nil {
 		return "", err
-	}
-	if !v.Verified {
-		return "", fmt.Errorf("the audit chain does not verify (first bad entry #%d)", v.FirstBad)
 	}
 	return info.Version, nil
 }
 
 func (a apiCheck) Record(ctx context.Context, ev upgrade.Event) error {
-	return a.c.RecordUpgrade(ctx, api.UpgradeRecord{Event: ev.Event, Node: ev.Node, From: ev.From, To: ev.To,
-		Server: ev.Server, Agent: ev.Agent, Backup: ev.Backup, Error: ev.Error})
+	return a.c.RecordUpgrade(ctx, upgradeRecord(ev))
+}
+
+func upgradeRecord(ev upgrade.Event) api.UpgradeRecord {
+	return api.UpgradeRecord{Event: ev.Event, Node: ev.Node, From: ev.From, To: ev.To,
+		Server: ev.Server, Agent: ev.Agent, Backup: ev.Backup, Error: ev.Error}
+}
+
+// RecordLate records ev, which no server took when it happened, marked
+// late with when it happened. A server before v0.20.0 refuses those keys
+// (400): it is then sent the note at the start of the error text.
+func (a apiCheck) RecordLate(ctx context.Context, ev upgrade.Event) error {
+	rec := upgradeRecord(ev)
+	rec.RecordedLate, rec.HappenedAt = true, ev.At.UTC()
+	err := a.c.RecordUpgrade(ctx, rec)
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
+		return err
+	}
+	rec = upgradeRecord(ev)
+	note := audit.UpgradeLateNote
+	if !ev.At.IsZero() {
+		note += "; it happened at " + ev.At.UTC().Format(time.RFC3339)
+	}
+	if rec.Error != "" {
+		note += ": " + rec.Error
+	}
+	rec.Error = note
+	err = a.c.RecordUpgrade(ctx, rec)
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+		// Refused in both forms: no server will ever take it.
+		return fmt.Errorf("%w: %w", upgrade.ErrRecordRefused, err)
+	}
+	return err
 }
 
 func (a apiCheck) NodeSeenSince(ctx context.Context, node string, t time.Time) error {
@@ -391,7 +523,7 @@ func runVersion(out io.Writer) error {
 // rollback, so the automatic updater does not install the release again.
 // It does nothing without the update state directory (never created here);
 // a failure to write, or an unknown version, is a warning.
-func recordRollback(out io.Writer, dir, from, to string) {
+func recordRollback(out io.Writer, dir, from, to, message string) {
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return
 	}
@@ -409,7 +541,7 @@ func recordRollback(out io.Writer, dir, from, to string) {
 		fmt.Fprintf(out, "warning: could not record the rollback in the skip list: %v\n", err)
 	}
 	err = upgrade.WriteStatus(filepath.Join(dir, statusName), upgrade.Status{State: upgrade.StateRolledBack,
-		From: from, To: to, Message: "rolled back by sheerglassd rollback", At: now})
+		From: from, To: to, Message: message, At: now})
 	if err != nil {
 		fmt.Fprintf(out, "warning: could not record the rollback in the update status: %v\n", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -47,6 +48,32 @@ type platform struct {
 	// direct is the public entry in direct mode: sg-caddypublic and its
 	// volume join the ingress node's assignment; nil in every other mode.
 	direct *ingress.DirectEntry
+	// box is the nodes granted to the default organisation, where the
+	// control plane may share the machine; reaches is what the control
+	// plane reaches beyond it that no pin there may take
+	// (model.Assignment.Reaches).
+	box     map[string]bool
+	reaches []model.Reach
+}
+
+// selfReaches is what the control plane reaches beyond the box under
+// snap, the default organisation's settings: the host of its own backup
+// target (backup.self_target), as a Reach with no Host when it can't be
+// told. A local repository reaches nothing.
+func (s *Service) selfReaches(snap *settings.Snapshot) []model.Reach {
+	t, ok := backup.SelfTargetConf(snap.Backup)
+	if !ok {
+		return nil
+	}
+	const what = "the control plane's backup target"
+	h, known := backup.RepoHost(t.Repo, s.getenv)
+	switch {
+	case !known:
+		return []model.Reach{{What: what}}
+	case h == "":
+		return nil
+	}
+	return []model.Reach{{Host: h, What: what}}
 }
 
 // publicEntry is the tunnel-mode public entry of snap: its hostname and the
@@ -117,8 +144,14 @@ type hostedRoute struct {
 // it once for each organisation the ingress node is granted to. Each
 // upstream dials the service's container by its fragment's name: the new
 // one while a rename is pending.
-func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
-	return nodeRoutesAs(ctx, all, nodeID, skip, true)
+//
+// st is the store that all is bound to. What can't be read of an app comes
+// from the node's stored assignment (damaged.go), and skip's is not read. An
+// app whose containers can't be told still holds its spec's domains: their
+// routes have no upstream, and compose, which refuses such an app, never gets
+// them.
+func nodeRoutes(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	return nodeRoutesAs(ctx, st, all, nodeID, skip, true)
 }
 
 // nodeRoutesAs is nodeRoutes for a node whose agent can rename a running
@@ -127,17 +160,27 @@ func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]
 // (keepOldNames), never the new one nothing runs under, and no fallback;
 // for one that can, a container with a pending rename is dialled by its
 // new name with its old one as the route's Fallback.
-func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
+func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
 	}
-	rows, err := nodeFragments(ctx, all, nodeID)
+	rows, err := nodeFragmentRows(ctx, all, nodeID)
 	if err != nil {
 		return nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(r fragmentRow) bool { return r.app == skip })
+	if rows, err = carryRows(ctx, st, all, rows); err != nil {
+		return nil, err
+	}
 	frags := map[string]model.Assignment{}
+	damaged := map[string]error{}
 	var apps []string
 	for _, r := range rows {
+		if r.damaged != nil {
+			damaged[r.app] = r.damaged
+			apps = append(apps, r.app)
+			continue
+		}
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
@@ -147,21 +190,36 @@ func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, r
 	}
 	var out []hostedRoute
 	for _, app := range apps {
-		if app == skip {
-			continue
-		}
 		raw, _, err := all.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
-		if err != nil {
-			return nil, err
+		f := frags[app]
+		var a *spec.App
+		if err == nil {
+			// A domain override that can't be read hides a host as the spec does.
+			a, err = effectiveSpec(ctx, all, app, raw)
 		}
-		a, err := effectiveSpec(ctx, all, app, raw)
+		if unreadable(err) {
+			if damaged[app] != nil {
+				return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, damaged[app])
+			}
+			hs, cerr := carriedRoutes(ctx, st, all, app, nodeID, &f)
+			if cerr != nil {
+				return nil, fmt.Errorf("spec of %s: %w; %w", app, err, cerr)
+			}
+			out = append(out, hs...)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
-		f := frags[app]
+		if damaged[app] != nil {
+			for _, e := range ingress.Exposures(a, nil) {
+				out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route})
+			}
+			continue
+		}
 		var pending map[string]string // a pending rename's target by the name the container has
 		if renames {
 			if pending, err = pendingRenames(ctx, all, app); err != nil {
@@ -285,7 +343,7 @@ func (s *Service) checkExposed(ctx context.Context, tx *store.Store, by Actor, a
 			}
 		}
 	}
-	others, err := nodeRoutes(ctx, all, ingID, a.Name)
+	others, err := nodeRoutes(ctx, tx, all, ingID, a.Name)
 	if err != nil {
 		return "", err
 	}
@@ -388,7 +446,7 @@ func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]
 	var hosts []string
 	for _, o := range grants {
 		all := s.systemScope(o)
-		routes, err := nodeRoutes(ctx, all, ingID, "")
+		routes, err := nodeRoutes(ctx, s.st, all, ingID, "")
 		if err != nil {
 			// One organisation's unreadable state holds every tunnel
 			// update (fail closed): the log says whose.
@@ -667,6 +725,17 @@ func storedApp(ctx context.Context, sc *store.Scoped, app string) (*spec.App, er
 		return nil, err
 	}
 	return spec.Parse(raw)
+}
+
+// replacedSpec is storedApp for a deploy, which replaces that spec: unread
+// says that there is one and it can't be opened. A comparison with it must then
+// refuse or hold, never pass.
+func replacedSpec(ctx context.Context, sc *store.Scoped, app string) (prev *spec.App, unread bool, err error) {
+	prev, err = storedApp(ctx, sc, app)
+	if unreadable(err) {
+		return nil, true, nil
+	}
+	return prev, false, err
 }
 
 // hadDomains reports whether the stored spec prev (nil if none), with the

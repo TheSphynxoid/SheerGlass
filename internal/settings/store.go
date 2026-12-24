@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -46,6 +50,15 @@ type Row struct {
 	Value     json.RawMessage
 	UpdatedAt time.Time
 	UpdatedBy string
+	// Err is why the value can't be opened (store.IsUnreadable): Value is
+	// then nil. Saving the setting again replaces it.
+	Err error
+	// stored is the value as the row holds it: for backup.targets, without
+	// the repositories' passwords, which Value has back in place.
+	stored json.RawMessage
+	// Loose: the row holds the value in a form a save now refuses, and
+	// Value and stored are it as it is read (Snapshot.Loose).
+	Loose bool
 }
 
 // Change is one key a save changes. Old and New are nil when the key is
@@ -54,6 +67,8 @@ type Change struct {
 	Key      string
 	Old, New json.RawMessage
 	Secret   bool
+	// Unread: there was a value, which can't be opened. Old is nil.
+	Unread bool
 }
 
 // Store keeps each org's settings in the settings table and its secret
@@ -100,9 +115,26 @@ func (s *Store) lock(org string) func() {
 }
 
 // Load returns org's snapshot and its stored rows, by key. Secret settings
-// have no row; the snapshot says whether they are set.
+// have no row; the snapshot says whether they are set. A value that can't be
+// opened is an error: never the default in its place (Repairing).
 func (s *Store) Load(ctx context.Context, sc *store.Scoped) (*Snapshot, map[string]Row, error) {
-	rows, err := readRows(ctx, sc)
+	snap, rows, err := s.Repairing(ctx, sc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(snap.Unread) > 0 {
+		k := snap.Unread[slices.IndexFunc(snap.Unread, func(k string) bool { return rows[k].Err != nil })]
+		return nil, nil, fmt.Errorf("settings: read %s of org %q: %w", k, sc.Org(), rows[k].Err)
+	}
+	return snap, rows, nil
+}
+
+// Repairing is Load for what repairs a damaged setting: the settings that
+// can't be opened are at their default in the snapshot and named in its Unread
+// (every stored one, when the rest doesn't fit together without them).
+// Only a comparison that takes them for unknown may use it.
+func (s *Store) Repairing(ctx context.Context, sc *store.Scoped) (*Snapshot, map[string]Row, error) {
+	rows, err := readRows(ctx, sc, s.vault)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,15 +142,49 @@ func (s *Store) Load(ctx context.Context, sc *store.Scoped) (*Snapshot, map[stri
 	if err != nil {
 		return nil, nil, err
 	}
-	values := make(map[string]json.RawMessage, len(rows))
-	for k, r := range rows {
-		values[k] = r.Value
+	values, unread := readable(rows)
+	snap, err := build(values, set, looseKeys(rows, nil))
+	if snap != nil {
+		snap.Loose = looseKeys(rows, nil)
 	}
-	snap, err := Build(values, set)
+	if err != nil && len(unread) > 0 {
+		// What is left does not fit together without them.
+		unread = sortedKeys(rows)
+		snap, err = Build(nil, set)
+	}
+	if snap != nil {
+		snap.Unread = unread
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("settings: stored settings of org %q: %w", sc.Org(), err)
 	}
 	return snap, rows, nil
+}
+
+// looseKeys are the keys of rows read loosely (Row.Loose), but those of
+// saved, which a save replaces.
+func looseKeys(rows map[string]Row, saved map[string]json.RawMessage) []string {
+	var out []string
+	for _, k := range sortedKeys(rows) {
+		if _, ok := saved[k]; rows[k].Loose && !ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// readable splits rows into the values that can be read and the keys of those
+// that can't.
+func readable(rows map[string]Row) (values map[string]json.RawMessage, unread []string) {
+	values = make(map[string]json.RawMessage, len(rows))
+	for _, k := range sortedKeys(rows) {
+		if rows[k].Err != nil {
+			unread = append(unread, k)
+		} else {
+			values[k] = rows[k].Value
+		}
+	}
+	return values, unread
 }
 
 // Snapshot returns the handle's organisation's snapshot as stored. A
@@ -171,7 +237,8 @@ func (s *Store) Commit(ctx context.Context, actor string, sc *store.Scoped, valu
 // org publish their snapshots in commit order and the holder always ends on
 // what the database holds. A dry run uses Propose and takes no lock. then
 // must not save settings of the same org (it would deadlock). Neither the
-// swap nor then runs when the commit fails or changes nothing.
+// swap nor then runs when the commit fails or changes nothing, or while other
+// settings can't be read (snap.Unread): what was saved takes effect with them.
 func (s *Store) Save(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage,
 	h *Holder, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
 	return s.SaveChecked(ctx, actor, sc, values, h, nil, then)
@@ -193,6 +260,10 @@ func (s *Store) SaveChecked(ctx context.Context, actor string, sc *store.Scoped,
 	} else {
 		old, err = s.Snapshot(ctx, sc)
 	}
+	if store.IsUnreadable(err) {
+		// This save may be the one that repairs it.
+		old, _, err = s.Repairing(ctx, sc)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,8 +276,8 @@ func (s *Store) SaveChecked(ctx context.Context, actor string, sc *store.Scoped,
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(changes) == 0 {
-		return snap, changes, nil
+	if len(changes) == 0 || len(snap.Unread) > 0 {
+		return snap, changes, nil // with others still unreadable, nothing can take effect
 	}
 	if h != nil {
 		h.Set(org, snap)
@@ -242,7 +313,7 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 	defer s.lock(org)()
 	err = sc.Tx(ctx, func(in *store.Scoped) error {
 		changed = false
-		rows, err := readRows(ctx, in)
+		rows, err := readRows(ctx, in, s.vault)
 		if err != nil {
 			return err
 		}
@@ -250,19 +321,20 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 		if err != nil {
 			return err
 		}
-		values := make(map[string]json.RawMessage, len(rows)+1)
-		for k, r := range rows {
-			values[k] = r.Value
+		values, unread := readable(rows)
+		if len(unread) > 0 && !slices.Equal(unread, []string{key}) {
+			return fmt.Errorf("settings: read %s of org %q: %w", unread[0], org, rows[unread[0]].Err)
 		}
 		var old json.RawMessage
 		if r, ok := rows[key]; ok {
 			old = r.Value
 		}
 		values[key] = compact.Bytes()
-		if snap, err = Build(values, set); err != nil {
+		if snap, err = build(values, set, looseKeys(rows, map[string]json.RawMessage{key: nil})); err != nil {
 			return invalid(err)
 		}
-		if sameJSON(old, compact.Bytes()) {
+		snap.Loose = looseKeys(rows, map[string]json.RawMessage{key: nil})
+		if sameJSON(old, compact.Bytes()) && !rows[key].Loose {
 			return nil
 		}
 		changed = true
@@ -341,17 +413,34 @@ func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string
 			logged = append(logged, map[string]any{"key": c.Key, "secret": true})
 			continue
 		case c.New == nil:
+			if c.Key == "backup.targets" {
+				if _, err := splitTargets(ctx, sc, v, actor, nil, p.stored[c.Key]); err != nil {
+					return nil, err
+				}
+			}
 			if _, err := sc.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=@sg_org AND key=@key`,
 				sql.Named("key", c.Key)); err != nil {
 				return nil, fmt.Errorf("settings: reset %s: %w", c.Key, err)
 			}
 		default:
-			if err := putRow(ctx, sc, c.Key, string(c.New), now, actor); err != nil {
+			value := []byte(c.New)
+			if c.Key == "backup.targets" {
+				// The repositories' passwords go into the vault.
+				var err error
+				if value, err = splitTargets(ctx, sc, v, actor, c.New, p.stored[c.Key]); err != nil {
+					return nil, err
+				}
+			}
+			if err := putRow(ctx, sc, c.Key, string(value), now, actor); err != nil {
 				return nil, fmt.Errorf("settings: save %s: %w", c.Key, err)
 			}
 		}
 		// Repository passwords in backup targets are logged masked.
-		logged = append(logged, map[string]any{"key": c.Key, "old": jsonOrNull(Mask(c.Key, c.Old)), "new": jsonOrNull(Mask(c.Key, c.New))})
+		l := map[string]any{"key": c.Key, "old": jsonOrNull(Mask(c.Key, c.Old)), "new": jsonOrNull(Mask(c.Key, c.New))}
+		if c.Unread {
+			l["old_unreadable"] = true
+		}
+		logged = append(logged, l)
 	}
 	return logged, nil
 }
@@ -361,18 +450,26 @@ func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string
 // A handle refuses an upsert, so it updates the row and inserts it when
 // there was none.
 func putRow(ctx context.Context, sc *store.Scoped, key, value string, at int64, by string) error {
-	res, err := sc.Q().ExecContext(ctx, `UPDATE settings SET value=@value, updated_at=@at, updated_by=@by
+	row, err := store.RowKey(key)
+	if err != nil {
+		return err
+	}
+	sealed, err := sc.Seal(ctx, "settings", "value_enc", row, []byte(value))
+	if err != nil {
+		return err
+	}
+	res, err := sc.Q().ExecContext(ctx, `UPDATE settings SET value_enc=@value, updated_at=@at, updated_by=@by
 		WHERE org_id=@sg_org AND key=@key`,
-		sql.Named("value", value), sql.Named("at", at), sql.Named("by", by), sql.Named("key", key))
+		sql.Named("value", sealed), sql.Named("at", at), sql.Named("by", by), sql.Named("key", key))
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return err
 	}
-	_, err = sc.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
+	_, err = sc.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value_enc, updated_at, updated_by)
 		VALUES(@sg_org, @key, @value, @at, @by)`,
-		sql.Named("key", key), sql.Named("value", value), sql.Named("at", at), sql.Named("by", by))
+		sql.Named("key", key), sql.Named("value", sealed), sql.Named("at", at), sql.Named("by", by))
 	return err
 }
 
@@ -390,13 +487,13 @@ func (s *Store) Empty(ctx context.Context, sc *store.Scoped) (bool, error) {
 
 // Imported reports whether the handle's organisation's audit log holds a
 // settings.imported entry: the durable marker that the YAML import has run
-// for it.
+// for it. A damaged entry counts.
 func (s *Store) Imported(ctx context.Context, sc *store.Scoped) (bool, error) {
-	es, err := s.log.List(ctx, sc, audit.Filter{Action: ActionImported, Limit: 1})
+	done, err := s.log.Has(ctx, sc, ActionImported)
 	if err != nil {
 		return false, fmt.Errorf("settings: read the import marker of org %q: %w", sc.Org(), err)
 	}
-	return len(es) > 0, nil
+	return done, nil
 }
 
 // saveplan is a validated save.
@@ -404,7 +501,8 @@ type saveplan struct {
 	group   Group
 	snap    *Snapshot
 	changes []Change
-	secrets map[string]string // setting key to value, for secret keys
+	secrets map[string]string          // setting key to value, for secret keys
+	stored  map[string]json.RawMessage // the rows as they hold the values now
 }
 
 // invalidError marks a save refused for its values: it matches ErrInvalid
@@ -467,7 +565,7 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		return nil, invalid(err)
 	}
 
-	rows, err := readRows(ctx, sc)
+	rows, err := readRows(ctx, sc, v)
 	if err != nil {
 		return nil, err
 	}
@@ -475,17 +573,25 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 	if err != nil {
 		return nil, err
 	}
-	merged := make(map[string]json.RawMessage, len(rows)+len(values))
+	merged, unread := readable(rows)
+	unread = slices.DeleteFunc(unread, func(k string) bool { _, saved := values[k]; return saved })
+	p := &saveplan{secrets: map[string]string{}, stored: map[string]json.RawMessage{}}
 	for k, r := range rows {
-		merged[k] = r.Value
+		p.stored[k] = r.stored
 	}
-	p := &saveplan{secrets: map[string]string{}}
 	newVals := map[string]json.RawMessage{}
 	for _, k := range keys {
 		e, _ := Lookup(k)
 		p.group = e.Group
 		r := values[k]
 		if k == "backup.targets" && !isNull(r) {
+			// Read as the checks read it before anything reads it as a
+			// map: "repo" and "REPO" would be two keys there and one to a
+			// check (jsonin).
+			if err := jsonin.Check(r, reflect.TypeFor[[]config.TargetConf]()); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", k, err))
+				continue
+			}
 			// The views show repository passwords masked; a value sent
 			// back that way keeps the stored passwords.
 			u, err := unmaskTargets(r, rows[k].Value)
@@ -513,9 +619,14 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 	if err := errors.Join(errs...); err != nil {
 		return nil, invalid(err)
 	}
-	if p.snap, err = Build(merged, set); err != nil {
+	if p.snap, err = build(merged, set, looseKeys(rows, values)); err != nil {
+		if len(unread) > 0 {
+			err = fmt.Errorf("%w (%s can't be read: save it again too, in the same save if it is of this group)", err, joinAnd(unread))
+		}
 		return nil, invalid(err)
 	}
+	p.snap.Unread = unread
+	p.snap.Loose = looseKeys(rows, values)
 	for _, k := range keys {
 		e, _ := Lookup(k)
 		if e.Secret {
@@ -527,39 +638,65 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 			p.changes = append(p.changes, Change{Key: k, Secret: true})
 			continue
 		}
-		var old json.RawMessage
-		if r, ok := rows[k]; ok {
-			old = r.Value
-		}
-		if sameJSON(old, newVals[k]) {
+		old, damaged := rows[k].Value, rows[k].Err != nil
+		// A value stored loosely is written anew, also when it reads the same.
+		if !damaged && !rows[k].Loose && sameJSON(old, newVals[k]) {
 			continue
 		}
-		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k]})
+		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k], Unread: damaged})
 	}
 	return p, nil
 }
 
 // readRows returns the stored rows of the handle's organisation. Rows of
-// keys no longer in the registry, and any secret key, are skipped.
-func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
+// keys no longer in the registry, and any secret key, are skipped. One that
+// can't be opened is there with its Err.
+func readRows(ctx context.Context, sc *store.Scoped, vault *secrets.Vault) (map[string]Row, error) {
 	org := sc.Org()
-	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
+	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value_enc, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
 	if err != nil {
 		return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 	}
 	defer rs.Close()
 	out := map[string]Row{}
 	for rs.Next() {
-		var k, v string
+		var k string
+		var sealed atrest.Sealed
 		var at int64
 		var r Row
-		if err := rs.Scan(&k, &v, &at, &r.UpdatedBy); err != nil {
+		if err := rs.Scan(&k, &sealed, &at, &r.UpdatedBy); err != nil {
 			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 		}
-		if e, ok := Lookup(k); !ok || e.Secret {
+		e, ok := Lookup(k)
+		if !ok || e.Secret {
 			continue
 		}
-		r.Value = json.RawMessage(v)
+		row, err := store.RowKey(k)
+		if err != nil {
+			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
+		}
+		v, err := sc.Unseal(ctx, "settings", "value_enc", row, sealed)
+		if store.IsUnreadable(err) {
+			v, r.Err = nil, err
+		} else if err != nil {
+			return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
+		}
+		if r.Err == nil && e.stored != nil {
+			// One reading of it, for every reader below and after.
+			v, r.Loose = e.stored(v)
+		}
+		r.Value, r.stored = json.RawMessage(v), json.RawMessage(v)
+		if k == "backup.targets" && r.Err == nil {
+			// The repositories' passwords, back from the vault.
+			joined, err := joinTargets(ctx, sc, vault, v)
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, secrets.ErrDecrypt) {
+				r.Value, r.Err = nil, err
+			} else if err != nil {
+				return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
+			} else {
+				r.Value = joined
+			}
+		}
 		r.UpdatedAt = time.Unix(0, at).UTC()
 		out[k] = r
 	}

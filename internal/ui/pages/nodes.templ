@@ -14,6 +14,11 @@ type NodeRow struct {
 	Used, Size string
 	HasSize    bool
 	Pct        float64
+	// KeyApproval is the id of the node's key, when it awaits this
+	// organisation's approval (it re-registered with it, or was granted to
+	// the organisation with it): nothing of the organisation's is placed on,
+	// sealed to or sent to the node until then.
+	KeyApproval string
 }
 
 // MintedToken is a join token just minted, shown once.
@@ -27,13 +32,17 @@ type MintedToken struct {
 }
 
 // NodesProps is the Nodes page. Token is set only on the answer to a mint:
-// no other page ever carries one.
+// no other page ever carries one. Notice is the answer to a mint or to a
+// key's approval.
 type NodesProps struct {
 	Layout components.LayoutProps
 	CSRF   string
 	Rows   []NodeRow
 	Token  *MintedToken
 	Notice *Notice
+	// Proved is set while the session's proof of its person lasts: a join
+	// token and a key approval need it (ProofField).
+	Proved bool
 }
 
 // loginStatus is whether a node is logged in to the image registry.
@@ -76,6 +85,15 @@ templ Nodes(p NodesProps) {
 								<td>
 									<b>{ n.Name }</b>
 									<div class="cell-muted">{ n.ID }</div>
+									if n.KeyApproval != "" {
+										<div class="panel-note">Key <code>{ n.KeyApproval }</code> awaits this organisation's approval; nothing of this organisation's is placed on the node, sealed to it or sent to it until then. Approve it only if the node or the change was yours.</div>
+										<form class="action-form" method="post" action={ templ.SafeURL("/nodes/" + n.Name + "/approve-key") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<input type="hidden" name="key_id" value={ n.KeyApproval }/>
+											@ProofField(p.Proved, true)
+											<button type="submit" class="btn">Approve key</button>
+										</form>
+									}
 								</td>
 								<td>
 									if n.Online {
@@ -125,6 +143,7 @@ templ JoinTokenPanel(p NodesProps) {
 					}
 				</select>
 			</label>
+			@ProofField(p.Proved, true)
 			<button type="submit" class="btn btn-primary">
 				@components.Icon("server")
 				<span>Mint join token</span>

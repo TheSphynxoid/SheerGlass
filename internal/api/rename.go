@@ -118,8 +118,11 @@ func (s *Service) wakeRenames() {
 
 // renameGate reports whether the box's upgrade to this version is
 // complete: the default organisation's audit log holds upgrade.completed
-// whose to is the running version. A server with no version never opens
-// it.
+// whose to is the running version, recorded when it happened. One
+// recorded late (recorded_late: a later upgrade or rollback sent it) is
+// not taken: after a rollback it stands for an upgrade the box no longer
+// runs, and would open the gate before the next upgrade to this version
+// completes. A server with no version never opens it.
 func (s *Service) renameGate(ctx context.Context) (bool, error) {
 	if s.version == "" {
 		return false, nil
@@ -129,6 +132,13 @@ func (s *Service) renameGate(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	for _, e := range es {
+		if late, _ := e.Data["recorded_late"].(bool); late {
+			continue
+		}
+		// A record sent late by an upgrader of before recorded_late says so in its error.
+		if why, _ := e.Data["error"].(string); strings.HasPrefix(why, audit.UpgradeLateNote) {
+			continue
+		}
 		if to, _ := e.Data["to"].(string); to == s.version {
 			return true, nil
 		}
@@ -231,7 +241,8 @@ func namedIn(texts []string, name string) bool {
 }
 
 // otherFrags is the fragments of all's organisation's apps but app on
-// nodeIDs, read through all.
+// nodeIDs, read through all. A damaged one is an error: what its env names
+// can't be told (a part carried over is sealed), so the rename waits.
 func otherFrags(ctx context.Context, all *store.Scoped, app string, nodeIDs []string) ([]*model.Assignment, error) {
 	var others []*model.Assignment
 	for _, n := range nodeIDs {
@@ -857,9 +868,13 @@ func rewriteFragments(ctx context.Context, all *store.Scoped, app string, change
 		if err != nil {
 			return err
 		}
-		if _, err := all.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=@fragment
+		sealed, err := sealFragment(ctx, all, app, r.node, b)
+		if err != nil {
+			return err
+		}
+		if _, err := all.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment_enc=@fragment
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
-			sql.Named("fragment", string(b)), sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+			sql.Named("fragment", sealed), sql.Named("app", app), sql.Named("node", r.node)); err != nil {
 			return err
 		}
 	}
@@ -1171,7 +1186,7 @@ func (s *Service) noteRenameReport(ctx context.Context, nodeID string, rep Repor
 			}
 			continue
 		}
-		rows, err := nodeFragments(ctx, all, nodeID)
+		rows, err := nodeFragmentRows(ctx, all, nodeID) // their apps only
 		if err != nil {
 			return err
 		}
@@ -1185,8 +1200,16 @@ func (s *Service) noteRenameReport(ctx context.Context, nodeID string, rep Repor
 		}
 		for _, app := range apps {
 			if here[app] {
-				if err := s.confirmReported(ctx, all, o.Prefix, ingID, app, present); err != nil {
+				err := s.confirmReported(ctx, all, o.Prefix, ingID, app, present)
+				if err != nil && !unreadable(err) {
 					return err
+				}
+				// What can't be read of one app waits for its deploy; the
+				// renames of the others are recorded.
+				if err != nil {
+					if _, seen := s.damagedSeen.LoadOrStore("rename/"+org+"/"+app, true); !seen {
+						log.Printf("sheerglassd: the renames of app %s (organisation %s) wait until it is deployed again: what is stored of it can't be read", app, org)
+					}
 				}
 			}
 			if nodeID != ingID {

@@ -50,7 +50,7 @@ func TestDeployThatTakesAwayIsHeld(t *testing.T) {
 			f := newFixture(t, 0)
 			deployAs(t, f, org, "shop", web+worker+"  site:\n    image: nginx:1.27\n", nil) // the images that run
 			markDone(t, f, "shop")
-			if _, err := allApps(f.st, org).PutSpec(context.Background(), "shop", []byte(c.was), "x"); err != nil {
+			if _, err := allApps(f.st, org).PutSpec(context.Background(), "shop", []byte(c.was)); err != nil {
 				t.Fatal(err)
 			}
 			r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "shop"}, nil,

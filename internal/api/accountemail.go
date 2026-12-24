@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -46,8 +45,8 @@ const (
 
 var (
 	// errEmailRefused is every refusal of the authenticator code that
-	// proves a change: wrong, used, or the account locked.
-	errEmailRefused = serviceErr(KindForbidden, "refused: wrong authenticator code, or too many attempts (an account locks for 15 minutes after 5 failures)")
+	// proves a change: wrong, used, or too many tried.
+	errEmailRefused = serviceErr(KindForbidden, "refused: wrong authenticator code, or too many attempts (after 5 failures this sign-in is refused for 15 minutes; sign in again or wait)")
 	errEmailNoSMTP  = serviceErr(KindConflict, "the box has no SMTP server yet; an operator sets smtp.host in the default organisation's settings")
 	errEmailNoCheck = serviceErr(KindConflict, "no address is waiting for a code; set the email first")
 	errEmailExpired = serviceErr(KindConflict, "the code has expired; set the email again")
@@ -80,7 +79,8 @@ type EmailVerifyRequest struct {
 }
 
 // emailAccount is the account an email call acts on: the actor's own,
-// reached by its own sign-in (a personal token or a UI session).
+// reached by a credential of its own (a personal token or a UI session;
+// a change needs its own sign-in, SetAccountEmail).
 func (s *Service) emailAccount(ctx context.Context, a Actor) (store.Account, error) {
 	if a.IsAgent() {
 		return store.Account{}, serviceErr(KindForbidden, "forbidden: agents never read or change a person's email; ask the person")
@@ -121,9 +121,12 @@ func (s *Service) AccountEmail(ctx context.Context, a Actor) (EmailView, error) 
 }
 
 // SetAccountEmail sets the caller's own address, unverified, after a
-// current authenticator code (checked as RotateTOTP checks one: the
-// attempt counts toward the account's sign-in lock, and a code is good
-// once). It stores a check (a 6-digit code, and with the public entry on a
+// current authenticator code. Only the person's own sign-in may
+// (ownCredential: a sign-in token or a UI session, not a token made with
+// tokens create). The code is checked as RotateTOTP checks one: the
+// attempt counts per sign-in (credentialLimitAfter), the code toward the
+// account's wrong codes and their alert (checkCode), and a code is good
+// once. It stores a check (a 6-digit code, and with the public entry on a
 // link's token, both hashed, for 24 hours, replacing any earlier check),
 // mails them through the box's SMTP server, and only once the server took
 // the mail stores the address, unverified: a refused send leaves the old
@@ -138,6 +141,10 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	ctx = a.with(ctx)
 	acc, err := s.emailAccount(ctx, a)
 	if err != nil {
+		return err
+	}
+	if err := s.ownCredential(ctx, a, serviceErr(KindForbidden,
+		"only your own sign-in (sheerglass login, or the web UI) can change your email, not a token made with tokens create")); err != nil {
 		return err
 	}
 	addr := strings.TrimSpace(req.Email)
@@ -165,24 +172,29 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 		smtp = cfg
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return s.emailRefused(ctx, acc, "locked")
+		return s.emailRefused(ctx, acc, "limited")
 	}
-	good := false
+	good, codesLimited := false, false
 	if acc.TOTP == totpConfirmed {
-		if good, err = s.useCode(ctx, acc, req.Code, now); err != nil {
+		// The code counts as a sign-in's does toward the account's limit
+		// of wrong codes, and its alert.
+		if good, codesLimited, err = s.checkCode(ctx, acc, req.Code, a.credential(), "", now, true); err != nil {
 			return err
 		}
+	}
+	if codesLimited {
+		return s.emailRefused(ctx, acc, "codes limited")
 	}
 	if !good {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return err
-		}
 		return s.emailRefused(ctx, acc, "code")
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return fmt.Errorf("api: account email: %w", err)
 	}
 
 	var code, token string
@@ -223,7 +235,7 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	// arrival; the address changes only once the mail server took the
 	// mail. A refused send leaves the old address, verified or not, as it
 	// was, and drops only this check.
-	if err := s.st.PutEmailVerification(ctx, chk); err != nil {
+	if chk, err = s.st.PutEmailVerification(ctx, chk); err != nil {
 		return fmt.Errorf("api: account email: %w", err)
 	}
 	o := s.sendEmailCheck(ctx, snap, smtp, addr, emailCheckMessage(code, link))
@@ -289,9 +301,12 @@ func (s *Service) VerifyAccountEmail(ctx context.Context, a Actor, req EmailVeri
 	}
 	var good bool
 	if code != "" {
-		good = hashEqual(emailHash(acc.ID, "code", code), chk.CodeHash)
+		good, err = s.st.EmailHashMatches(ctx, chk.CodeHash, emailHash(acc.ID, "code", code))
 	} else {
-		good = hashEqual(emailHash(acc.ID, "token", token), chk.TokenHash)
+		good, err = s.st.EmailHashMatches(ctx, chk.TokenHash, emailHash(acc.ID, "token", token))
+	}
+	if err != nil {
+		return fmt.Errorf("api: verify email: %w", err)
 	}
 	if !good {
 		n, err := s.st.BumpEmailAttempts(ctx, acc.ID)
@@ -387,15 +402,12 @@ func newEmailSecrets() (code, token string, err error) {
 	return fmt.Sprintf("%06d", n.Int64()), base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// emailHash is what a check stores of a code or token: SHA-256 over the
-// account, what it is and the value, hex.
+// emailHash is what the store keys of a check's code or token: SHA-256 over
+// the account, what it is and the value, hex.
 func emailHash(accountID, what, value string) string {
 	sum := sha256.Sum256([]byte("sheerglass-email\x00" + accountID + "\x00" + what + "\x00" + value))
 	return hex.EncodeToString(sum[:])
 }
-
-// hashEqual compares two hashes in constant time.
-func hashEqual(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 // emailCheckMessage is the verification mail: the code, and the link when
 // there is one.

@@ -56,6 +56,10 @@ type Client struct {
 	// ServerVersion, if set, is told the server's version with each answer
 	// that worked, if the server says it (ServerVersionHeader).
 	ServerVersion func(string)
+	// Stats, set by an agent that measures its containers and sends the
+	// figures to VictoriaMetrics itself, says so on each assignment poll
+	// (stats=1).
+	Stats bool
 	// ApprovalWait, if set, makes a request an agent's grant holds for a
 	// person's approval wait for it: the client prints "approval needed:
 	// <url>" there, polls the approval, and sends the request again with
@@ -624,6 +628,9 @@ func (c *Client) poll(ctx context.Context, nodeID string, after int64, version s
 	if rotate {
 		path += "&" + rotateQuery + "=1"
 	}
+	if c.Stats {
+		path += "&" + statsCapability + "=1"
+	}
 	if version != "" {
 		path += "&version=" + url.QueryEscape(version)
 	}
@@ -682,11 +689,42 @@ type AuditQuery struct {
 	Limit                              int
 	Newest                             bool
 	Before                             int64
-	Verify                             bool // also check the hash chain
+	After                              int64 // only entries after this seq (the next page, oldest first)
+	Verify                             bool  // also check the hash chain
+
+	more *bool // set, the server's Audit and PlatformAudit say there whether entries follow
 }
 
-// AuditList lists the audit log, filtered by q.
+// TellingMore is q with more set: Service.Audit and Service.PlatformAudit
+// then say there whether entries follow the page they answer, which may end
+// before its limit when its entries are large.
+func (q AuditQuery) TellingMore(more *bool) AuditQuery {
+	q.more = more
+	return q
+}
+
+// AuditList lists the audit log, filtered by q. With no limit it reads every
+// page the server answers (each at most MaxAuditPage entries).
 func (c *Client) AuditList(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
+	res, err := c.auditPage(ctx, q)
+	for err == nil && q.Limit == 0 && res.More && len(res.Entries) > 0 {
+		next := q
+		next.Verify = false
+		if last := res.Entries[len(res.Entries)-1].Seq; q.Newest {
+			next.Before = last
+		} else {
+			next.After = last
+		}
+		var more *AuditResponse
+		if more, err = c.auditPage(ctx, next); err == nil {
+			res.Entries, res.More = append(res.Entries, more.Entries...), more.More
+			q = next
+		}
+	}
+	return res, err
+}
+
+func (c *Client) auditPage(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
 	v := url.Values{}
 	for k, s := range map[string]string{"action": q.Action, "actor": q.Actor, "target": q.Target, "source": q.Source, "app": q.App} {
 		if s != "" {
@@ -701,6 +739,9 @@ func (c *Client) AuditList(ctx context.Context, q AuditQuery) (*AuditResponse, e
 	}
 	if q.Before > 0 {
 		v.Set("before", strconv.FormatInt(q.Before, 10))
+	}
+	if q.After > 0 {
+		v.Set("after", strconv.FormatInt(q.After, 10))
 	}
 	if q.Verify {
 		v.Set("verify", "1")
@@ -720,6 +761,47 @@ func (c *Client) AuditList(ctx context.Context, q AuditQuery) (*AuditResponse, e
 func (c *Client) VerifyAudit(ctx context.Context) (*AuditVerifyResponse, error) {
 	var out AuditVerifyResponse
 	if _, err := c.do(ctx, http.MethodGet, "/v1/audit/verify", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AuditProof is what each entry of the organisation's log after after adds to
+// its hash, one page of it; entries adds the entries themselves.
+func (c *Client) AuditProof(ctx context.Context, after int64, entries bool) (*AuditProof, error) {
+	return c.auditProof(ctx, "/v1/audit/proof", after, entries)
+}
+
+// PlatformAuditProof is AuditProof for the platform's log (operators only).
+func (c *Client) PlatformAuditProof(ctx context.Context, after int64, entries bool) (*AuditProof, error) {
+	return c.auditProof(ctx, "/v1/platform/audit/proof", after, entries)
+}
+
+func (c *Client) auditProof(ctx context.Context, path string, after int64, entries bool) (*AuditProof, error) {
+	path += "?after=" + strconv.FormatInt(after, 10)
+	if entries {
+		path += "&entries=1"
+	}
+	var out AuditProof
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlatformAuditVerify checks every audit log on the server (operators only).
+func (c *Client) PlatformAuditVerify(ctx context.Context) (*PlatformAuditVerify, error) {
+	var out PlatformAuditVerify
+	if _, err := c.do(ctx, http.MethodGet, "/v1/platform/audit/verify", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AcceptAuditBreak accepts the problems that req names (operators only).
+func (c *Client) AcceptAuditBreak(ctx context.Context, req PlatformAuditAcceptRequest) (*PlatformAuditVerify, error) {
+	var out PlatformAuditVerify
+	if _, err := c.do(ctx, http.MethodPost, "/v1/platform/audit/accept", c.Token, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -809,6 +891,17 @@ func (c *Client) CleanupImages(ctx context.Context, nodeID string) (model.Cleanu
 	var out model.CleanupPlanInput
 	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/cleanup/images", c.Token, nil, &out)
 	return out, err
+}
+
+// AuditWitness tells the server how far the node holds each audit log, and the
+// heads that a later log didn't continue, and returns the links since. A server
+// older than v0.20.0 answers 404.
+func (c *Client) AuditWitness(ctx context.Context, nodeID string, in AuditWitnessRequest) (*AuditWitnessResponse, error) {
+	var out AuditWitnessResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/audit-witness", c.Token, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // ReportCleanup reports one cleanup run of the node.
@@ -931,6 +1024,21 @@ func (c *Client) JoinToken(ctx context.Context, replace string) (string, error) 
 func (c *Client) StartRun(ctx context.Context, app string, req RunRequest) (RunInfo, error) {
 	var out RunInfo
 	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/runs", c.Token, req, &out)
+	return out, err
+}
+
+// ExportSecrets returns every secret of app as a .env file, and their names.
+func (c *Client) ExportSecrets(ctx context.Context, app string) (ExportResponse, error) {
+	var out ExportResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/secrets/export", c.Token, nil, &out)
+	return out, err
+}
+
+// DBQuery starts a run of SQL in one of app's postgres resources; follow it
+// as a run.
+func (c *Client) DBQuery(ctx context.Context, app string, req DBQueryRequest) (RunInfo, error) {
+	var out RunInfo
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/db/query", c.Token, req, &out)
 	return out, err
 }
 
@@ -1247,6 +1355,13 @@ func (c *Client) RemoveMember(ctx context.Context, account string) (MemberChange
 	return out, err
 }
 
+// ApproveNodeKey approves, for the organisation, the key node re-registered
+// with, as keyID names it.
+func (c *Client) ApproveNodeKey(ctx context.Context, node, keyID string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/nodes/"+seg(node)+"/approve-key", c.Token, NodeKeyApproval{KeyID: keyID}, nil)
+	return err
+}
+
 // LeaveOrg removes the calling account from the organisation.
 func (c *Client) LeaveOrg(ctx context.Context) (MemberChange, error) {
 	var out MemberChange
@@ -1267,6 +1382,32 @@ func (c *Client) CreatePlatformInvite(ctx context.Context, reason string) (Invit
 	var out InviteResponse
 	_, err := c.do(ctx, http.MethodPost, "/v1/platform/invites", c.Token, AccountReasonRequest{Reason: reason}, &out)
 	return out, err
+}
+
+// Invites lists the organisation's open invites (never their codes).
+func (c *Client) Invites(ctx context.Context) ([]InviteView, error) {
+	var out []InviteView
+	_, err := c.do(ctx, http.MethodGet, "/v1/org/invites", c.Token, nil, &out)
+	return out, err
+}
+
+// RevokeInvite revokes the organisation's open invite id.
+func (c *Client) RevokeInvite(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org/invites/"+seg(id), c.Token, nil, nil)
+	return err
+}
+
+// PlatformInvites lists the open operator invites (operators only).
+func (c *Client) PlatformInvites(ctx context.Context) ([]InviteView, error) {
+	var out []InviteView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/invites", c.Token, nil, &out)
+	return out, err
+}
+
+// RevokePlatformInvite revokes the open operator invite id.
+func (c *Client) RevokePlatformInvite(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/platform/invites/"+seg(id), c.Token, nil, nil)
+	return err
 }
 
 // Tokens lists the caller's tokens (and, for owners and admins, the
@@ -1366,6 +1507,15 @@ func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) (ConfirmRot
 	return out, err
 }
 
+// ChangePassword replaces the signed-in account's password, proved by the
+// current one and an authenticator code; the account's other sessions and
+// sign-in tokens end.
+func (c *Client) ChangePassword(ctx context.Context, body ChangePasswordBody) (PasswordChanged, error) {
+	var out PasswordChanged
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/password", c.Token, body, &out)
+	return out, err
+}
+
 // AccountEmail is the signed-in account's own email address and its state.
 func (c *Client) AccountEmail(ctx context.Context) (EmailView, error) {
 	var out EmailView
@@ -1419,10 +1569,12 @@ func (c *Client) PlatformNode(ctx context.Context, node string) (PlatformNodeDet
 	return out, err
 }
 
-// GrantNode lets organisation org (a slug) use node (operators only).
-func (c *Client) GrantNode(ctx context.Context, node, org string) error {
-	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
-	return err
+// GrantNode lets organisation org (a slug) use node (operators only). An
+// older server answers nothing: the result is then empty.
+func (c *Client) GrantNode(ctx context.Context, node, org string) (NodeGrantResult, error) {
+	var out NodeGrantResult
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, &out)
+	return out, err
 }
 
 // PlatformCleanup lists each node's image cleanup: its pending requests
@@ -1439,6 +1591,14 @@ func (c *Client) RequestCleanup(ctx context.Context, node string) (string, error
 	var out CleanupRequested
 	_, err := c.do(ctx, http.MethodPost, "/v1/platform/cleanup/"+seg(node), c.Token, nil, &out)
 	return out.Request, err
+}
+
+// Encryption is what is encrypted at rest on the box and what is left to
+// do (operators only).
+func (c *Client) Encryption(ctx context.Context) (EncryptionView, error) {
+	var out EncryptionView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/encryption", c.Token, nil, &out)
+	return out, err
 }
 
 // PlatformHosts lists every assigned host with its organisation
@@ -1485,7 +1645,7 @@ func (c *Client) SetOperator(ctx context.Context, account string, on bool, reaso
 	return err
 }
 
-// UnlockAccount lifts an account's sign-in lock, for reason.
+// UnlockAccount clears an account's failed sign-ins, for reason.
 func (c *Client) UnlockAccount(ctx context.Context, account, reason string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/platform/accounts/"+seg(account)+"/unlock", c.Token,
 		AccountReasonRequest{Reason: reason}, nil)
@@ -1502,6 +1662,25 @@ func (c *Client) ResetTOTP(ctx context.Context, account, reason string) error {
 
 // PlatformAudit lists the platform log, newest last (operators only).
 func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry, error) {
+	var all []AuditEntry
+	for {
+		res, err := c.platformAuditPage(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, res.Entries...)
+		if q.Limit != 0 || !res.More || len(res.Entries) == 0 {
+			return all, nil
+		}
+		if last := res.Entries[len(res.Entries)-1].Seq; q.Newest {
+			q.Before = last
+		} else {
+			q.After = last
+		}
+	}
+}
+
+func (c *Client) platformAuditPage(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
 	v := url.Values{}
 	for k, s := range map[string]string{"action": q.Action, "target": q.Target, "actor": q.Actor, "source": q.Source} {
 		if s != "" {
@@ -1514,13 +1693,19 @@ func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry,
 	if q.Limit > 0 {
 		v.Set("limit", strconv.Itoa(q.Limit))
 	}
+	if q.Before > 0 {
+		v.Set("before", strconv.FormatInt(q.Before, 10))
+	}
+	if q.After > 0 {
+		v.Set("after", strconv.FormatInt(q.After, 10))
+	}
 	path := "/v1/platform/audit"
 	if len(v) > 0 {
 		path += "?" + v.Encode()
 	}
 	var out AuditResponse
 	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
-	return out.Entries, err
+	return &out, err
 }
 
 // PS lists the organisation's containers across its nodes (the apps the

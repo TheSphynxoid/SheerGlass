@@ -18,7 +18,7 @@ const platformLog = "_platform"
 // platformPages are the operator's GET pages (the org page names the
 // fixture's organisation).
 var platformPages = []string{"/platform", "/platform/orgs", "/platform/orgs/" + fixtureOrg, "/platform/accounts", "/platform/audit",
-	"/platform/nodes", "/platform/hosts", "/platform/notify"}
+	"/platform/nodes", "/platform/hosts", "/platform/notify", "/platform/encryption"}
 
 // platformEntries are the platform log's entries with action.
 func (f *uiFixture) platformEntries(t *testing.T, action string) []audit.Entry {
@@ -395,10 +395,13 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 		t.Error("/platform/orgs lacks the organisation or its link")
 	}
 	page = body(t, f.get(t, f.client, "/platform/accounts", nil))
-	for _, want := range []string{"dana", "pam", `action="/platform/accounts/pam/unlock"`, `action="/platform/accounts/pam/reset-totp"`, `name="reason"`} {
+	for _, want := range []string{"dana", "pam", `action="/platform/accounts/pam/unlock"`, `action="/platform/accounts/pam/reset-totp"`, `name="reason"`, "Wrong codes"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("/platform/accounts lacks %q", want)
 		}
+	}
+	if strings.Contains(page, "Locked until") {
+		t.Error("/platform/accounts shows a lock column, though nothing locks an account")
 	}
 	// The log lists platform entries only, filtered by actor and action.
 	if _, err := f.log.Append(context.Background(), audit.Entry{OrgID: fixtureOrg, Actor: "dana", Action: "zz.canary", Target: "x"}); err != nil {

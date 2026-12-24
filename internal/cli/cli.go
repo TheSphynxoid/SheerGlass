@@ -1,6 +1,6 @@
 // Package cli is the sheerglass command line. It talks to sheerglassd with
 // the owner token and builds images with docker buildx. Its output and
-// errors never carry secret values; only `secret reveal` prints one.
+// errors never carry secret values; only `secret reveal` and `secret export` print them.
 package cli
 
 import (
@@ -33,6 +33,8 @@ commands:
                                  (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
   org use <slug>                 (move your sign-in to another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
+  account password [--stdin] [--keep-grants]
+                                 (change your password: asks for it, a current code and the new one; ends your other sign-ins and your agents' access)
   account email [--json]         (your email address, where notifications reach you once it is verified)
   account email set <address>    (asks for a current authenticator code, then mails the address a 6-digit code; "" removes it)
   account email verify <code>    (verify the address with the mailed code)
@@ -73,6 +75,7 @@ commands:
   secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)
   secret list <app> [--json]
   secret reveal <app> <NAME>
+  secret export <app>           (every secret of the app as a .env file, on stdout)
   secret delete <app> <NAME> [--yes] [--force]
                                  (for good; shows what still uses it first, and needs --force or the typed name if something does)
   settings list [--json]
@@ -83,8 +86,14 @@ commands:
   logs <app> [service|resource] [-f] [--since 1h]
   metrics <app> [--json]
   audit [--verify] [--json]
+  audit verify [--head FILE] [--accept-restart] [--json]
+                                 (check that the audit log is complete and unchanged, and only grew since this computer saw it)
+  audit head [--out FILE]        (the newest entry's number and hash, to keep elsewhere and compare with later)
+  audit forget [--yes]           (give up this sign-in's remembered head, when the token may no longer read the log)
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
+  nodes approve-key <node> <key-id>
+                                 (an owner's approval of the key a node re-registered with; until each organisation on it approves, it is sent nothing)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
   orgs rename [--slug S] [--name N]
   orgs delete [--yes]            (the token's organisation; it must have no apps, deployed or not)
@@ -97,6 +106,9 @@ commands:
   members leave                  (leave the token's organisation; not its last owner)
   invite [--role R] [--app A]... | invite --platform --reason "..."
                                  (a single-use invite code, shown once; expires in 72 hours)
+  invites [--platform] [--json]  (the open invites, never their codes; --platform: the operator invites)
+  invites revoke <id> [--platform]
+                                 (nobody can accept it afterwards)
   roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
   tokens create --name N --scope S... [--app A]... [--integration] [--expires D]
@@ -137,7 +149,7 @@ commands:
   platform hosts assign <host> [--subtree] --to <org>
                                  (let an organisation serve a host, or with --subtree every name under it)
   platform hosts unassign <host> (refused while an app of the organisation serves it)
-  platform accounts [--json]     (operators: every account, its TOTP, email, lock and organisations)
+  platform accounts [--json]     (operators: every account, its TOTP, email, old lock and organisations)
   platform accounts operator <account> on|off --reason "..."
   platform accounts unlock <account> --reason "..."
   platform accounts reset-totp <account> --reason "..."
@@ -146,6 +158,9 @@ commands:
   platform secret delete <NAME> [--yes] [--force]
                                  (operators: delete one of the box's own secrets for good)
   platform audit [--action A]    (operators: the platform audit log)
+  platform audit verify [--json] (operators: check every audit log and the signing keys)
+  platform audit accept --reason "..." [--leave-out-locked] [--without-text]
+                                 (operators: accept a break whose cause you know; every later check still names it)
   platform notify channels [--json]
                                  (operators: the box's channels; every box event goes to each)
   platform notify channels add <name> --service S
@@ -156,6 +171,7 @@ commands:
   platform notify channels rotate-secret <name>
   platform cleanup [--json]      (operators: each node's image cleanup: pending requests, latest runs, what they removed)
   platform cleanup run <node>    (clean up the node's images now, whatever its disk; queued until it runs)
+  platform encryption [--json]   (operators: what is encrypted at rest on the box, what is left to do, the command for each)
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
   backup secret delete <NAME> [--yes] [--force]
@@ -168,7 +184,7 @@ commands:
   resource import volume <app>/<volume> --from-path <dir> [--replace]
   upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)
   upgrade --check [--no-wait]    (ask the box to look for new releases now; installs nothing)
-  upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]
+  upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--max-pause 5m] [--from <dir>]
                                  (recovery: copy this build over SSH, as before)
   self-update [--check] [--to vX.Y.Z] [--yes] [--json]
                                  (update sheerglass on this computer to a signed release; default: the newest)
@@ -181,6 +197,8 @@ commands:
   runs show <id> [--json]
   runs logs <id> [-f]
   runs stop <id> [--yes]
+  db query <app> [resource] [--write] [--timeout 1h] [--detach] -- "SQL"
+                                 (psql in a run beside the app's postgres resource; read-only unless --write)
   cp <app>:<volume>/<path> <local path> [--max 2GiB]
                                  (copy a file, or a directory as a tar, out of an app's volume)
   version
@@ -297,11 +315,22 @@ func (c *CLI) exitCode(err error) int {
 	}
 	code := exitFor(err)
 	msg := c.sayWhoIsOlder(explain(err))
+	text := termSafe(msg.Error())
+	if ae := (*api.Error)(nil); errors.As(err, &ae) {
+		// The server's words: not a line of their own. What the CLI adds
+		// around them (an old name's advice) keeps its lines.
+		full, theirs := msg.Error(), ae.Error()
+		if i := strings.Index(full, theirs); i >= 0 {
+			text = termSafe(full[:i]) + termLine(theirs) + termSafe(full[i+len(theirs):])
+		} else {
+			text = termLine(full)
+		}
+	}
 	if !c.jsonErrors {
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		fmt.Fprintf(c.Stderr, "sheerglass: %s\n", text)
 		if re := (*api.Error)(nil); errors.As(err, &re) && re.OldName {
 			if cmd := c.commandNow(re); cmd != "" {
-				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", re.RenamedTo, cmd)
+				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", termLine(re.RenamedTo), termLine(cmd))
 			}
 		}
 		return code
@@ -317,7 +346,7 @@ func (c *CLI) exitCode(err error) int {
 		out.Code = "usage"
 	}
 	if err := json.NewEncoder(c.Stderr).Encode(out); err != nil {
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		fmt.Fprintf(c.Stderr, "sheerglass: %s\n", text)
 	}
 	return code
 }
@@ -363,6 +392,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.backup(ctx, args)
 	case "join-token":
 		return c.joinToken(ctx, args)
+	case "nodes":
+		return c.nodes(ctx, args)
 	case "orgs":
 		return c.orgs(ctx, args)
 	case "members":
@@ -379,6 +410,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.notifications(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
+	case "invites":
+		return c.invites(ctx, args)
 	case "platform":
 		return c.platform(ctx, args)
 	case "login":
@@ -399,6 +432,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.rollback(ctx, args)
 	case "run":
 		return c.run(ctx, args)
+	case "db":
+		return c.db(ctx, args)
 	case "runs":
 		return c.runs(ctx, args)
 	case "cp":
@@ -419,6 +454,7 @@ type flags struct {
 	usage             string
 	out               io.Writer
 	server, tokenFile string
+	insecureHTTP      bool     // --insecure-http
 	pin               string   // --pin, on the commands that take it
 	args              []string // what parse was given
 }
@@ -437,6 +473,7 @@ func (c *CLI) newFlags(name, usage string) *flags {
 	f := &flags{FlagSet: fs, usage: usage, out: c.Stdout}
 	fs.StringVar(&f.server, "server", "", "control plane URL (overrides the config file)")
 	fs.StringVar(&f.tokenFile, "token-file", "", "token file (overrides the config file)")
+	fs.BoolVar(&f.insecureHTTP, "insecure-http", false, "speak plain http:// to a server that is not on this machine (anyone on the path reads passwords, codes and tokens); use https:// with --pin instead")
 	c.ran = f
 	return f
 }
@@ -487,6 +524,7 @@ func (c *CLI) config(f *flags) (Config, error) {
 	if f.tokenFile != "" {
 		cfg.TokenFile = f.tokenFile
 	}
+	cfg.InsecureHTTP = f.insecureHTTP
 	if f.pin != "" {
 		pin, err := api.NormalizePin(f.pin)
 		if err != nil {
@@ -550,9 +588,11 @@ func (c *CLI) configPath() (string, error) {
 // only through its pinned key (cfg.ServerPins, any one of them; the private
 // listener's certificate is self-signed and the system roots are never
 // consulted), with no fallback to plain http whatever goes wrong; with no pin
-// it is ordinary https (the system roots: the public hostname). An http:// server is plain as
-// before, unless a pin is configured: a pin over http protects nothing, so
-// that is an error too rather than a quiet downgrade.
+// it is ordinary https (the system roots: the public hostname). An http://
+// server is spoken to only on this machine (loopback, localhost), unless
+// cfg.InsecureHTTP (--insecure-http), with a warning on every command; a
+// host name never, and never with a pin configured: a pin over http
+// protects nothing, so that is an error too rather than a quiet downgrade.
 func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	u, err := url.Parse(cfg.Server)
 	if err != nil || u.Host == "" {
@@ -573,11 +613,20 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 		}
 		cl.HTTP = hc
 	case "http":
-		if h := u.Hostname(); !plainHTTPHost(h) {
+		h := u.Hostname()
+		if !plainHTTPHost(h) {
 			return nil, fmt.Errorf("server %s is plain http:// to a host name, which anyone on the path could read or change: use https://%s", shownServer(cfg.Server), u.Host)
 		}
 		if len(cfg.ServerPins) > 0 {
 			return nil, fmt.Errorf("a pin is set but the server %s is http://, which no pin protects: use https://%s, or remove server_pins", shownServer(cfg.Server), u.Host)
+		}
+		if !loopbackHost(h) {
+			if !cfg.InsecureHTTP {
+				return nil, fmt.Errorf("server %s is plain http:// to another machine: anyone on the path could read the password, codes and tokens, or change what is sent. "+
+					"Use https://%s with --pin (from `sheerglassd tls fingerprint` on the box), or pass --insecure-http to send them in the clear all the same", shownServer(cfg.Server), u.Host)
+			}
+			fmt.Fprintf(c.Stderr, "warning: --insecure-http: speaking plain http:// to %s, so anyone on the path can read the password, codes and tokens; use https://%s with --pin instead\n",
+				shownServer(cfg.Server), u.Host)
 		}
 	default:
 		return nil, fmt.Errorf("server %q must start with https:// or http://", shownServer(cfg.Server))
@@ -609,6 +658,16 @@ func plainHTTPHost(h string) bool {
 	}
 	_, err := netip.ParseAddr(strings.SplitN(h, "%", 2)[0])
 	return err == nil
+}
+
+// loopbackHost is whether a host is this machine: localhost or a loopback
+// address. Plain http to it crosses no network.
+func loopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(strings.SplitN(h, "%", 2)[0])
+	return err == nil && a.Unmap().IsLoopback()
 }
 
 // savePin adds the --pin of a command that has worked to the config file.

@@ -247,13 +247,14 @@ func TestRefusedFirstDeployTakesNoName(t *testing.T) {
 	}
 	_, err := svc.Deploy(ctx, owner, "storefront", DeployRequest{Spec: needsKey})
 	renamed(t, "a deploy over the row", err, "shop")
-	renamed(t, "a secret over the row", svc.SetSecret(ctx, owner, "storefront", "KEY", "v"), "shop")
+	_, err = svc.SetSecret(ctx, owner, "storefront", "KEY", "v")
+	renamed(t, "a secret over the row", err, "shop")
 	renamed(t, "an override over the row", svc.SetEnv(ctx, owner, "storefront", "web.A", "v"), "shop")
 
 	if _, err := svc.Deploy(ctx, owner, "storefront", DeployRequest{Spec: needsKey, NewApp: true}); CodeOf(err) != CodeInvalid {
 		t.Fatalf("new_app without its secret: %v", err)
 	}
-	if err := svc.SetSecret(ctx, owner, "storefront", "KEY", "v"); err != nil {
+	if _, err := svc.SetSecret(ctx, owner, "storefront", "KEY", "v"); err != nil {
 		t.Fatalf("the secret of the app asked for: %v", err)
 	}
 	if _, err := svc.Deploy(ctx, owner, "storefront", DeployRequest{Spec: needsKey}); err != nil {
@@ -311,7 +312,7 @@ func TestAgentNeverMarksALeftoverRow(t *testing.T) {
 		if want := "deploy `storefront`: this makes a new app; its name was another app's before: `shop` (renamed on "; err != nil || !strings.HasPrefix(hold.Summary, want) {
 			t.Errorf("%s: summary %q, %v", when, hold.Summary, err)
 		}
-		if err := svc.SetSecret(ctx, owner, "storefront", "KEY", "v"); err != nil {
+		if _, err := svc.SetSecret(ctx, owner, "storefront", "KEY", "v"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -547,8 +548,11 @@ func TestRenamedWhileDeploying(t *testing.T) {
 	}
 	// A write that would make the app again does not.
 	for name, write := range map[string]func(*Service, Actor) error{
-		"secret": func(s *Service, a Actor) error { return s.SetSecret(context.Background(), a, "storefront", "KEY", "v") },
-		"env":    func(s *Service, a Actor) error { return s.SetEnv(context.Background(), a, "storefront", "web.A", "v") },
+		"secret": func(s *Service, a Actor) error {
+			_, err := s.SetSecret(context.Background(), a, "storefront", "KEY", "v")
+			return err
+		},
+		"env": func(s *Service, a Actor) error { return s.SetEnv(context.Background(), a, "storefront", "web.A", "v") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, svc, owner := oldNameRig(t)
@@ -771,7 +775,7 @@ func TestNewAppSecretUnderAnOldName(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		renamed(t, "a secret alone", f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "storefront", "KEY", "v"), "shop")
+		renamed(t, "a secret alone", secretErr(f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "storefront", "KEY", "v")), "shop")
 		var hb heldBody
 		_, _, answer := h.call(t, h.agent.Token, "PUT", "/v1/apps/storefront/secrets/KEY", `{"value":"v4lue","new_app":true}`, nil)
 		if err := json.Unmarshal([]byte(answer), &hb); err != nil || hb.ApprovalID == "" {
@@ -818,7 +822,7 @@ func TestMovePlanWarnsOfAFormerName(t *testing.T) {
 	r := newMoveRig(t, nil)
 	ctx := context.Background()
 	deployPlain(t, r.fixture, "storefront")
-	if _, err := allApps(r.st, r.acme.ID).PutSpec(ctx, "shop", []byte(plainSpec("shop")), "olga"); err != nil {
+	if _, err := allApps(r.st, r.acme.ID).PutSpec(ctx, "shop", []byte(plainSpec("shop"))); err != nil {
 		t.Fatal(err)
 	}
 	inAcme := r.actor(t, r.acme.ID, r.olga.ID, "olga", true)
@@ -922,3 +926,6 @@ func TestRenameOntoAFormerName(t *testing.T) {
 		t.Errorf("after 30 days: %q", got)
 	}
 }
+
+// secretErr is SetSecret's error, without its notice.
+func secretErr(_ string, err error) error { return err }

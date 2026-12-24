@@ -137,8 +137,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go vet -tags docker ./internal/runtime/docker/ ./internal/ingress/
+      - run: go vet -tags docker ./internal/runtime/docker/ ./internal/ingress/ ./internal/api/
       - run: go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/
+      # internal/api's one docker-tagged test, a database query against a real
+      # postgres: -run keeps the package's other tests out of this step.
+      - run: go test -tags docker -timeout 10m -run '^TestDBQueryOptionsAgainstPostgres$' ./internal/api/
 
   # The tests tagged browser (internal/ui) run the UI in a real browser: the
   # runner's own Chrome, against a server on the runner. Nothing is

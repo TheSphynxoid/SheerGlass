@@ -210,12 +210,15 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/apps/{app}/secrets/{name}/delete":  {kind: scopeApp},
 		"DELETE /v1/apps/{app}/secrets/{name}":      {kind: scopeApp, query: "plan=sha256:x"},
 		"POST /v1/apps/{app}/secrets/{name}/reveal": {kind: scopeApp},
+		"POST /v1/apps/{app}/secrets/export":        {kind: scopeApp},
+		"POST /v1/apps/{app}/db/query":              {kind: scopeApp, body: appBody(func(string) any { return DBQueryRequest{SQL: "select 1"} })},
 		"POST /v1/apps/{app}/secrets/{name}/fill":   {kind: scopeApp},
 		"GET /v1/apps/{app}/logs":                   {kind: scopeApp, held: true, query: "since=1m"},
 		"GET /v1/apps/{app}/metrics":                {kind: scopeApp, held: true},
 		"GET /v1/status":                            {kind: scopeList},
 		"GET /v1/audit":                             {kind: scopeList},
 		"GET /v1/audit/verify":                      org403,
+		"GET /v1/audit/proof":                       org403,
 		"POST /v1/recovery-key/confirm":             org403,
 		"POST /v1/upgrades":                         skipOperator,
 		"GET /v1/update":                            org403,
@@ -253,6 +256,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/nodes/{id}/cleanup":                skipNode,
 		"GET /v1/nodes/{id}/cleanup/images":         skipNode,
 		"POST /v1/nodes/{id}/cleanup":               skipNode,
+		"POST /v1/nodes/{id}/audit-witness":         skipNode,
 		"GET /v1/settings":                          org403,
 		"GET /v1/settings/{key}":                    org403,
 		"PUT /v1/settings":                          org403,
@@ -267,16 +271,24 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/roles":                                   {kind: scopeList},
 		"PUT /v1/org/members/{account}":                   org403,
 		"DELETE /v1/org/members/{account}":                org403,
+		"POST /v1/org/nodes/{node}/approve-key":           {kind: scopeOrg, vars: map[string]string{"node": "box"}},
 		"DELETE /v1/org/members/{account}/access":         org403,
 		"POST /v1/org/leave":                              {kind: scopeMember}, // run last: dee leaves
 		"POST /v1/org/invites":                            org403,
+		"GET /v1/org/invites":                             org403,
+		"DELETE /v1/org/invites/{id}":                     {kind: scopeOrg, vars: map[string]string{"id": "0123456789ab"}},
 		"POST /v1/platform/invites":                       skipOperator,
+		"GET /v1/platform/invites":                        skipOperator,
+		"DELETE /v1/platform/invites/{id}":                skipOperator,
 		"GET /v1/platform/orgs":                           skipOperator,
 		"GET /v1/platform/accounts":                       skipOperator,
 		"PUT /v1/platform/accounts/{account}/operator":    skipOperator,
 		"POST /v1/platform/accounts/{account}/unlock":     skipOperator,
 		"POST /v1/platform/accounts/{account}/reset-totp": skipOperator,
 		"GET /v1/platform/audit":                          skipOperator,
+		"GET /v1/platform/audit/verify":                   skipOperator,
+		"GET /v1/platform/audit/proof":                    skipOperator,
+		"POST /v1/platform/audit/accept":                  skipOperator,
 		"PUT /v1/platform/secrets/{name}":                 skipOperator,
 		"GET /v1/platform/secrets/{name}/delete":          skipOperator,
 		"DELETE /v1/platform/secrets/{name}":              skipOperator,
@@ -286,6 +298,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"PUT /v1/platform/nodes/{node}/grants/{org}":      skipOperator,
 		"DELETE /v1/platform/nodes/{node}/grants/{org}":   skipOperator,
 		"GET /v1/platform/hosts":                          skipOperator,
+		"GET /v1/platform/encryption":                     skipOperator,
 		"GET /v1/platform/ps":                             skipOperator,
 		"PUT /v1/platform/hosts/{host}":                   skipOperator,
 		"DELETE /v1/platform/hosts/{host}":                skipOperator,
@@ -333,6 +346,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/account/totp":                skipTokenless,
 		"POST /v1/account/totp/rotate":         skipAccount,
 		"POST /v1/account/totp/rotate/confirm": skipAccount,
+		"POST /v1/account/password":            skipAccount,
 		"POST /v1/account/join":                skipAccount,
 		"POST /v1/account/org":                 skipAccount,
 		"GET /v1/account/email":                skipAccount,
@@ -536,7 +550,14 @@ func TestScopedMethodsAnswerAnAppOutsideAsUnknown(t *testing.T) {
 			_, err := svc.CheckBackup(ctx, ada, BackupRunRequest{App: app, Resource: "db"})
 			return err
 		},
-		"Import": func(app string) error { _, err := svc.Import(ctx, ada, app, "db", pgImportReq); return err },
+		// An import from a container needs the operator flag
+		// (TestImportFromNodeSourcesOnlyForOperators), which widens no scope.
+		"Import": func(app string) error {
+			op := ada
+			op.Operator = true
+			_, err := svc.Import(ctx, op, app, "db", pgImportReq)
+			return err
+		},
 		"Logs": func(app string) error {
 			rc, err := svc.Logs(ctx, ada, app, "", time.Minute, false)
 			if err == nil {
@@ -549,7 +570,8 @@ func TestScopedMethodsAnswerAnAppOutsideAsUnknown(t *testing.T) {
 		"RevealSecret":  func(app string) error { _, err := svc.RevealSecret(ctx, ada, app, "KEY"); return err },
 		// Copying from another app's secret reads it with ada's rights.
 		"SetSecret from": func(app string) error {
-			return svc.SetSecret(withSecretRef(ctx, app+"/KEY"), ada, "x", "COPY", "")
+			_, err := svc.SetSecret(withSecretRef(ctx, app+"/KEY"), ada, "x", "COPY", "")
+			return err
 		},
 		"FillSecret": fill,
 	}

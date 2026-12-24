@@ -8,6 +8,354 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.0
+
+- On the public address, before a sign-in, every release's name in the
+  documents reads `vX.Y.Z`, and `docs/releasing.md` answers 401 as the list of
+  changes does; signed in (a token, or the web UI's session), they read as they
+  are.
+- A refused sign-in is written to the `_platform` log once per address, name
+  and reason in 15 minutes (a limited address once, whatever names it sends);
+  the next entry of the same carries `counted`, how many more there were, and
+  `signin.refuse.counted` the window's whole count. A refused write
+  (`auth.refuse`) likewise, once per actor, route, permission and app (past 64
+  apps, once per route), with `auth.refuse.counted`. Counts of sign-in attempts
+  are deleted two days after their window began.
+- A token made with a token that expires can't outlive it: `tokens create`
+  without `--expires`, or with a later one, is refused (403) when you call it
+  with such a token. Sign in (`sheerglass login`) to make a longer one.
+- `GET /v1/audit` and `GET /v1/platform/audit` answer at most 500 entries at
+  once, fewer when they are large (4 MiB as stored), with `"more": true` when
+  there are more: ask again with `after` (or,
+  newest first, `before`) the last `seq`. `sheerglass audit` and
+  `platform audit` read every page. A listing cuts each text of an entry to
+  4 KiB (the entry itself stays whole), and a refused request's entry keeps at
+  most 128 bytes of the app it named.
+- A request's body must arrive within 60 seconds of its headers, and the
+  request is judged again once it has: a token revoked or an access changed
+  meanwhile is refused (401 or 403), in the API and the web UI. On the public
+  hostname a request without a valid token or session has 10 seconds and 64 KiB
+  for its body, and such bodies coming at once are bounded per address (8),
+  per network (16) and in all (503 past them, with `Retry-After`); a signed-in
+  caller's requests are not counted.
+- New: `sheerglass secret export <app>` writes every secret of an app as a
+  `.env` file on stdout (`POST /v1/apps/{app}/secrets/export`), gated like
+  `secret reveal`: a person's token, and an agent's export is held for
+  approval. Audited as `secrets.export`, with the names. In the web UI, the
+  app's secrets page shows a value on request and downloads the `.env` file,
+  for a browser session signed in, or given an authenticator code, within the
+  last 15 minutes. The same proof is asked in the web UI of all else that
+  leads to a value: a run given secrets and the output of such a run or of a
+  query, a copy out of a volume, a token, an agent's access, an invite or a
+  role that reads secrets, an operator's join tokens, operator invites, node
+  grants and key approvals, an account's unlock and authenticator reset, a
+  move of an app, a webhook's secret and a new backup destination (see "The proof of who you are" in docs/install.md). A switch of organisation ends it. A token is never asked.
+- New: `sheerglass db query <app> [resource] [--write] -- "SQL"` runs psql
+  beside one of the app's postgres resources and prints its output, as a run.
+  It runs as the database's owner (a superuser). Read-only by default unless
+  `--write`, a guard against a slip that the SQL itself can turn off. A line
+  that begins with a backslash (a psql command) is refused. It needs
+  `secrets.read` and `deploy`; an agent's query is always held for approval,
+  and the audit log keeps the SQL's fingerprint, never its text, also for a
+  held query. The database logs none of the query's SQL, and its statements
+  end before `--timeout`, or when the run is stopped (postgres 14 and newer);
+  a commit that went through before stays. In the web UI: Query… on the app's
+  resources page.
+- New: `sheerglass invites` lists the open invites (never their codes) and
+  `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
+  operator invites (operators). An invite is void once its maker is no longer
+  a member, no longer holds the role or permission it needed to make it, or
+  (an operator invite) is no longer an operator: accepting it answers as an
+  unknown code does. Removing a member or changing their access says how many
+  invites it ended (`invites_revoked`). A reset or a replacement of a person's
+  authenticator, a change of their password and signing out everywhere end
+  every open invite they made, in every organisation: make again those that
+  should stand.
+- The audit log can't be rewritten unseen: each organisation's log is signed by
+  a key of the box that moves on, the server checks it, and an operator is
+  alerted when it doesn't check out. New: `sheerglass audit verify` (checks the
+  log and remembers where it ended, so that a log that went back is told),
+  `sheerglass audit head`, `sheerglass audit forget`,
+  `sheerglass platform audit verify`, and
+  `sheerglass platform audit accept --reason "..."` (operators) after a break
+  whose cause is known; on the box, `sheerglassd audit-accept`. See "The audit
+  log's signatures" in install.md.
+- The state database, its backups and the upgrade's backups are encrypted.
+  That protects secrets against a copy of the database without its key, and
+  against a copy of the whole state folder only where the master key is bound
+  to a TPM; not against the control plane itself, nor, without the TPM, against
+  a copy of the state folder. Promise your person no more than that.
+  New: `sheerglass platform encryption [--json]` (operators) says what is
+  encrypted, what is left to do, and the command on the box that finishes
+  each. `sheerglass status` warns operators when old plain text is still in
+  the database (`scrub-pending`) or a key rotation has been unfinished for a
+  day (`rotation-unfinished`). Each names a command to run on the box; tell
+  your person, who runs it.
+- An image reference with a user name or password in it (`me:pw@registry/...`)
+  is refused always now, also when the app's stored spec or its last
+  deployment already has it: a deploy, a redeploy (an agent's is refused
+  before it is held) and a run say what to change. Docker can't pull such a
+  reference anyway. The first start removes the password from the image
+  references stored with earlier deployments.
+- For about 15 minutes after the upgrade, and after a start that follows a
+  rollback or a restore, the audit log is not signed yet: `audit verify` says
+  so, with about when (`signs_at` in `GET /v1/audit/proof`). It is no break;
+  wait and run it again.
+- A backup target on `s3:`, `b2:`, `azure:`, `gs:` or `swift:` needs the
+  cloud's access keys in the environment of the server and the agents, as
+  before. Where a unit lacks them, `status`, `backup status` (`no_keys` in
+  `GET /v1/backups`, a `backup-keys` warning) and a failed run say so, naming
+  the variables and the drop-in to add on the box. Tell your person: only they
+  can add it.
+- `sheerglassd rotate-keys --master` replaces the data keys and the hash key
+  too, and the next state backup takes the old recovery key off the state
+  repository (`--keep-old-recovery` keeps it). A snapshot from before the
+  rotation is then restored with the target's own password and the old
+  recovery key. Taking the key off stops only someone who has the old recovery
+  key alone: the repository's own master key doesn't change. When a key may
+  have been seen, tell your person to also point `backup.self_target` at a new
+  repository, and keep the old one only to restore from.
+- `sheerglass status` waits 30 seconds at most for a server that took the
+  connection and doesn't answer, and says where to look on the box.
+- A node re-registered with `join-token --replace` on a node that other
+  organisations use too is sent nothing until an owner of each approves its new
+  key: new, `sheerglass nodes approve-key <node> <key-id>` (owners only, never
+  an agent's). Meanwhile its poll and any deploy to it answer 409 with the
+  command, and `status` warns (`node-key-held`). A re-registration without a
+  key, of a node that had one, is refused. Every change of a node's key is in
+  the log of each organisation granted it, and raises `node.key_changed`.
+  While such a key waits, the whole node waits for every organisation with
+  apps there; only their approvals end it.
+- An accepted break of the audit log is shown wherever the log is shown
+  intact: `status` prints one line for each, as `audit verify` does, the
+  JSON of `audit verify` and `audit --verify` carries them as `breaks` beside
+  `state`, and the Audit page shows `Intact since a break` with the list.
+- `platform nodes grant` waits for an owner of the organisation to approve
+  the node's key (`nodes approve-key`), unless that organisation's own join
+  token registered the node; meanwhile none of its apps is placed there and
+  nothing of its is sent to the node. A node waiting for an organisation's
+  approval is sent only the stops of its runs; no log read, copy, backup or
+  import request of it. Grants made before v0.20.0 are kept as they are, not
+  asked again: an owner who doubts one can have an operator revoke it (once
+  the organisation has nothing on the node) and grant it again, which then
+  waits for the approval as above. `apps move` onto a node whose key awaits
+  the target organisation's approval is refused (409) with the
+  `nodes approve-key` command; your person approves, then you move again.
+  `platform nodes grant` says when the grant waits, with the key id
+  (`key_approval` in its answer). A deploy to a node that awaits any
+  organisation's approval is refused 409 (exit 5) for every organisation.
+  The approvals, the waiting grants, the moves refused for them and a
+  re-registration under another organisation's token are in the log of each
+  organisation on the node (`node.key_approve`, `node.grant`,
+  `app.move_refused`, `node.reregister`), naming no other organisation.
+- Failed sign-ins no longer lock an account. Twenty from one address still
+  refuse that address for 15 minutes; failures of one account make its next
+  answers wait (from one address up to 30 seconds, from anywhere up to 5),
+  and the right password and code get in. A sign-in that waits is not
+  refused: don't retry it while it runs. `platform accounts unlock` now
+  clears the failures counted for an account, its wrong codes too.
+  Rotating the authenticator, setting the email address and
+  re-entering a code to approve refuse that one sign-in for 15 minutes
+  after five wrong tries; sign in again. Wrong authenticator codes after an
+  account's right password count as failures do: ten from one address refuse
+  that address's codes for 15 minutes, and never anyone else's, so the
+  person's right password and code still get in from elsewhere. The tenth of
+  the account within 15 minutes, from any addresses, raises
+  `account.codes_guessed` (a box event, also mailed to the account): its
+  password is known to someone. Tell your person at once; they can change it
+  right away. `platform accounts` shows each account's wrong codes (`WRONG
+  CODES`, `wrong_codes`) in place of the lock column. A code from a place the
+  account signed in from before (its password and code right there, within
+  180 days, on the same listener) is checked at once, and that sign-in waits
+  for none of the account's count. Codes from new places are checked one at
+  a time, at most one waiting from each network and four networks at once
+  (more are refused, `codes limited`), and once twenty wrong codes came from
+  new places within a day, a network's next code waits a minute after its
+  last and the account's are checked one a minute at most. A sign-in from
+  a known place is not slowed by the strangers' codes. On the
+  public hostname, what refuses counts an IPv6 address per /64, as before,
+  and what only slows counts it per /48.
+- `account email set` (`PUT /v1/account/email`) takes only a sign-in: a
+  token from `sheerglass login` or the web UI. A token made with `tokens
+  create` is refused (403), whatever its scopes, as it is for `account
+  password`; its code counts toward the account's wrong codes.
+- A person can change their own password: new, `sheerglass account password`
+  (the current password, a code and the new one, asked without echo;
+  `--stdin` reads exactly three lines), the Account page's "Change
+  password", and `POST /v1/account/password`. It ends the account's other
+  sessions and sign-in tokens and the access it granted agents (named in
+  the answer; `--keep-grants` keeps it), and keeps the tokens it created,
+  which the answer says how to review. An agent can't do it (403). After
+  `account.codes_guessed`, have your person change it; your own grant ends
+  then, and you ask for access again.
+- `account rotate-totp` (`POST /v1/account/totp/rotate` and its confirm)
+  takes only a sign-in: a token from `sheerglass login` or the web UI. A
+  token made with `tokens create` is refused (403), whatever its scopes, as
+  it is for `account password`.
+- A password change, an authenticator replacement, an operator's
+  `reset-totp` and the web UI's "Sign out everywhere" also deny the consents
+  your person gave that you have not redeemed yet, and a sign-in under way
+  as one of them commits gets no token (401): the token request then answers `invalid_grant` or
+  `access_denied`, and you ask for access again. A consent saved after the
+  person's web session ended is refused (409); they sign in and consent
+  again.
+- The CLI refuses a plain `http://` server that is not on this machine
+  (loopback or `localhost`), for every command, `login` included: use
+  `https://` with `--pin` (ask your person for the pin, from `sheerglassd tls
+  fingerprint`). `--insecure-http` speaks plain http all the same, with a
+  warning each time; it is your person's choice, never yours.
+- A node that polls over plain HTTP from another machine (joined with a token
+  from before the server's pin) is marked: `status` lists it with
+  `plain_http` and warns `node-plain-http`, naming the fix (re-join it with
+  a join token from v0.20.0 or later); the operators' overview has an
+  `insecure` item and the operators get `node.insecure` once.
+- `join-token --replace <node>` is refused (409) while the organisation's
+  grant of that node awaits its owner's approval of the node's key; approve
+  it first (`sheerglass nodes approve-key`).
+- `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
+  to the default organisation awaits an owner's approval of its key. A save
+  of either that restarts other organisations' containers says how many in
+  its plan, and each of those organisations finds `node.platform_recompose`
+  in its audit log: a restart of its containers, nothing it changed.
+- A node whose key awaits an approval gets 409 with the reason on every
+  poll, never 500.
+- A failed upgrade's outcome (`upgrade.failed`, with `rolled_back` or
+  `rollback_failed`) reaches the audit log also when no server answered at the
+  time: the next upgrade or rollback of the server records it first, marked
+  `recorded_late` with `happened_at` (to a server before v0.20.0, as a note at
+  the start of its error). "The rollback failed
+  too" means a release's files could not be put back; when they were and only
+  the previous server didn't start (a full disk, say), the upgrade says it
+  rolled back and that the server has not started yet. A run that was killed
+  before it recorded how it ended is recorded by the next one as
+  `upgrade.failed`, its error beginning `interrupted:`. A late record's error
+  is shown also where the server's older entries hide theirs.
+- A deploy is no longer `done` while a node has not applied it: it stays
+  `deploying` with an error that begins `Not applied yet.` and says why.
+  `deploy` waits as before; when it gives up waiting it prints that reason.
+  Fix what the reason names, and the deploy goes on.
+  `status` and `platform status` show such a node (`AttentionNode`: its
+  assignment is not all applied). A deploy whose container disappeared from
+  the node ends `failed` ("The container is no longer on the node").
+- A node removes the containers of an app moved off it, or removed, also when
+  its apply did not get through; the containers of an app still on the node
+  stay until an apply does. A node whose assignment would leave it no
+  container at all still keeps them, as before. `ps` lists no container
+  without a service.
+- A container's `sheerglass.*` labels come from SheerGlass alone: an image's
+  own are not taken, a container made by hand from an image labelled
+  `sheerglass.managed=true` is not SheerGlass's, and a deploy whose image carries any says so in its
+  warnings.
+- A node removes the volumes without a name that Docker made for an image's
+  `VOLUME`s together with their container, whenever it replaces or removes
+  one, a run's included. Named volumes and the app's volumes (directories of
+  the data root) are untouched. What an app wrote at such a path never
+  reached its next container and is now gone with the old one: when a spec
+  leaves a path of an image's `VOLUME` unmounted and its data matters, tell
+  your person to copy it out before the next deploy and mount a volume of the
+  spec there ("Volumes without a name" in install.md). Volumes left from
+  before stay: when your person asks about a node's disk, point them to the
+  same section; they check each before removing it.
+- A deploy's or a node event's reason may read "The node's report was too
+  large to read whole, so this reason was not read": the node sent more text
+  in one report than SheerGlass reads (256 KiB). Tell your person: the node
+  sent far more than an agent writes, so they look at what runs on it. A
+  report keeps at most 100 events, as many as an agent keeps.
+- A service's or resource's name may not begin with `sg-`: those names are
+  SheerGlass's own. A deploy of a spec with one is refused (400); rename the
+  service or resource in `sheerglass.yaml` (a resource's data does not
+  follow a new name: ask your person first).
+- A pinned network range (`ipv4_subnet`, `ipv6_subnet`) is a private range
+  (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16; IPv6 fc00::/7 but not
+  Tailscale's fd7a:115c:a1e0::/48) no wider than a /16 (IPv6: a /48), on
+  every node not over `ingress.edge_subnet`; anything else is refused (400).
+  The node refuses one that overlaps its addresses, routes or gateways, other
+  networks, the control plane's address, or what it reaches through a
+  gateway: its DNS resolvers, its backup targets' hosts and its registries'
+  (one of your organisation's it can't resolve, or an `rclone:` target,
+  refuses your pins there), and on a node of the box the control plane's
+  backup target. The node sends no pull, registry login or backup to an
+  address inside the range of any app network on it, pinned or not: such an
+  app is held back with that reason ("The node did not contact the registry ...").
+  The deploy then fails with that reason and `deploy` exits non-zero; pin
+  another range, or none. Taking a pin away (or changing it) makes the network again, which
+  restarts the app's containers on it once, and the deploy's warnings (and
+  the approval a held deploy waits for) say so: say so to your person first. A network from before v0.20.0 is never
+  made again by itself.
+- A node holds back an app it can't apply, and applies the others: a pin it
+  refuses, an image it can't have, a container it can't create or start, a
+  dependency not ready within 2 minutes or a rolled container that never
+  gets healthy fails that app's deploy alone, and the app is left as it is
+  (one that failed mid-way keeps the services updated before it; see "One
+  app a node can't apply" in install.md), its containers `Not applied yet.`
+  with the reason (a stop-first update's
+  old container is started again; that update is tried again only by a new
+  deploy). Each app is applied in its own turn: another app's wait never
+  holds yours.
+  The node pulls images beside its apply: a deploy whose image is being
+  pulled stays `deploying` with `Not applied yet. The node is pulling ...`
+  (`deploy` prints it and keeps waiting), and is applied, or fails, once the
+  pull ends. A pull that makes no progress for 5 minutes, or takes an hour,
+  is given up ("The node gave up pulling the image ..."), as is a
+  registry's check that doesn't answer in 5 minutes; the node then pulls
+  none of that app's images for 15 minutes, doubling up to 4 hours, even
+  after a restart and for a deploy with another image, and tries again by
+  itself ("... does not pull ... yet"). A held app is applied again by the
+  node on its own: when an image's wait ends, and after 1 minute, doubling
+  at each retry that holds it for the same reasons, up to every 6 hours;
+  its reason is audited once per change. An app waiting for its image raises no alert
+  for 2 hours from the deploy's start. Caddy keeps the held app's routes. New alerts:
+  `node.pull_given_up` to the operators, and
+  `node.apply_stuck`, a node that spent 90 minutes applying with no break of
+  15 minutes. See "One app the node can't apply" in agents.md.
+- `sheerglass cp` shows control characters in the names it prints escaped.
+- Only an operator imports from a container or a host path
+  (`resource import ... --from-container`, `--from-path`), in the default
+  organisation too; an agent never can. Ask your person to run it, or
+  restore from the app's backups.
+- Each deployment records the image digest its node pulled for each service
+  (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column
+  and `digest` in `ps`). When a tag comes back as another image than at the
+  app's last deployment, the deploy goes on, says so in its warnings and in
+  the audit log (`deploy.image_changed`). Name an image by digest
+  (`image@sha256:...`) to deploy only the one you checked.
+- A JSON body that gives a key twice in one object, in any case, names a field
+  in another case (`Repo` for `repo`), or has data after its value is refused
+  with 400 for people too, as for agents before; so is such a setting's value
+  (`backup.targets`). Send each key once, as the API reference writes it. A
+  JSON body or value that nests arrays and objects more than 64 deep is
+  refused too. A setting stored before in such a form is still read, as it was
+  then, and named on the operator's overview and in the audit log
+  (`settings.save_again`): save it again. So is a stored `backup.schedule`
+  that never fires or fires less than once a year, which a save now refuses:
+  the server starts, and that backup runs as the schedule says; and a backup
+  target's repo URL with a port and an `@` in its path, which a save reads as
+  a password holding a `/`: write the `@` as `%40` when you save it again.
+- A node checks each network it keeps that pins an address range again at
+  every apply. One whose range overlaps what the node uses now is kept as it
+  is (nothing stops), and operators get `node.network_conflict` naming the
+  app and the range. Its app's next deploy that pins the same range is refused
+  (409) until the pin changes: pin another range, or none.
+- A spec that gives a key twice in one mapping is refused at its first
+  repeat ("given twice"), and so is one whose key is a list, a mapping or an
+  alias rather than a plain name, or that holds more keys than a spec of its
+  size may (a mapping of n keys counts its n(n-1)/2 pairs, and each alias
+  counts what it repeats again; 8000 env variables in one service are fine). A spec's error
+  names at most 25 problems, then how many more. An error text in an answer or an audit entry is cut at 4 KiB.
+- A schedule that never fires or fires less than once a year (`0 0 30 2 *`,
+  `0 0 29 2 *`), or a `TZ=`/`CRON_TZ=` with no schedule after it, is refused
+  with that reason, for jobs, a resource's backups and `backup.schedule`.
+- An agent's run that sets `env` is held every time, also for a command it ran
+  before; the approval names each variable with its value, and the audit log
+  each variable with a keyed fingerprint of its value, never the value. A deploy is held
+  also for a changed `expose.port`, `expose.log_paths` turned on, or a job's
+  changed schedule, timezone, timeout, concurrency or starting deadline.
+- In the web UI, a live log, an app's or the overview's updates and a run's
+  output end once the member's access to what they show ends, also when the
+  session was switched to another organisation since.
+- `runs show` prints a run's command, error and other text from the server
+  escaped, as the tables do.
+
 ## v0.19.1
 
 - The first published release of v0.19: v0.19.0 was tagged but never released. A server reports
