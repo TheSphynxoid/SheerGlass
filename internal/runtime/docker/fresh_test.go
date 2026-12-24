@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -51,7 +52,7 @@ func execDaemon(t *testing.T, createStatus, startStatus, exit int) *client.Clien
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && p == "/exec/e1/json":
 			if exit < 0 {
-				w.Write([]byte(`{"ID":"e1","Running":true}`))
+				w.Write([]byte(`{"ID":"e1","Running":true,"Pid":4343}`))
 				return
 			}
 			w.Write([]byte(`{"ID":"e1","Running":false,"ExitCode":` + strconv.Itoa(exit) + `}`))
@@ -153,6 +154,25 @@ func TestExecCodeCancelledIsNotATimeout(t *testing.T) {
 	}
 	if _, err := d.execCode(context.Background(), "new", []string{"true"}, 300*time.Millisecond); err == nil || !strings.Contains(err.Error(), "did not finish within") {
 		t.Errorf("timed out: %v", err)
+	}
+}
+
+// A check that runs out its time, or whose apply is cancelled, is ended in
+// its container, Docker never ending an exec by itself: a check that hangs
+// leaves no process behind for each try.
+func TestCheckCutShortIsEndedInItsContainer(t *testing.T) {
+	d := newDriver(execDaemon(t, http.StatusCreated, http.StatusOK, -1), t.TempDir())
+	var ended []string
+	d.endProcess = func(pid int, containerID string, progs []string) error {
+		ended = append(ended, fmt.Sprintf("%d %s %q", pid, containerID, progs))
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel) // once it runs
+	_, _ = d.execCode(ctx, "new", []string{"pg_isready"}, time.Minute)
+	_, _ = d.execCode(context.Background(), "new", []string{"pg_isready"}, 10*time.Millisecond)
+	if want := `4343 new ["pg_isready"]`; len(ended) != 2 || ended[0] != want || ended[1] != want {
+		t.Errorf("ended %q, want the check's process twice", ended)
 	}
 }
 

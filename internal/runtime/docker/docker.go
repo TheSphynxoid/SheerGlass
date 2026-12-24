@@ -152,6 +152,9 @@ type Driver struct {
 	imageLabels     func(ctx context.Context, id string) (map[string]string, error)
 	labelMu         sync.Mutex
 	imageLabelCache map[string]map[string]string
+	// endProcess ends an exec's process (endProcess when nil); tests
+	// replace it.
+	endProcess func(pid int, containerID string, progs []string) error
 }
 
 // httpCheck is an HTTP health check the agent probes itself.
@@ -2098,6 +2101,9 @@ func (d *Driver) execCode(parent context.Context, id string, cmd []string, timeo
 		}
 		select {
 		case <-ctx.Done():
+			// Docker never ends an exec: the check's process is ended
+			// here, or it would run on for each try.
+			d.endExec(ex.ID, id, cmd)
 			if parent.Err() != nil {
 				return 0, errors.New("the check was cancelled")
 			}
@@ -2461,6 +2467,9 @@ func (d *Driver) run(ctx context.Context, id, name string, cmd, env []string, st
 	}
 	att, err := d.cli.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
 	if err != nil {
+		if ctx.Err() != nil {
+			d.endExec(ex.ID, id, cmd) // it may have started all the same
+		}
 		return fmt.Errorf("exec in %s: %w", name, err)
 	}
 	done := make(chan struct{})
@@ -2481,6 +2490,7 @@ func (d *Driver) run(ctx context.Context, id, name string, cmd, env []string, st
 	_, err = stdcopy.StdCopy(stdout, io.Discard, att.Reader)
 	att.Close()
 	if ctx.Err() != nil {
+		d.endExec(ex.ID, id, cmd)
 		return fmt.Errorf("exec in %s: %w", name, ctx.Err())
 	}
 	if err != nil {
@@ -2498,6 +2508,26 @@ func (d *Driver) run(ctx context.Context, id, name string, cmd, env []string, st
 		return fmt.Errorf("exec in %s: %s exited with code %d", name, prog, st.ExitCode)
 	}
 	return nil
+}
+
+// endExec ends the process of exec execID, cmd in container id, whose
+// caller stopped waiting for it (its job ended, the agent stops): the engine
+// never ends a command whose output nobody reads, so a dump would run on in
+// its container until its own timeout. The process is asked to stop
+// (endProcess, which checks it is the exec's). What can't be told or
+// signalled is left to the command's own bound.
+func (d *Driver) endExec(execID, id string, cmd []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := d.cli.ExecInspect(ctx, execID, client.ExecInspectOptions{})
+	if err != nil || !st.Running || st.PID <= 0 {
+		return
+	}
+	end := d.endProcess
+	if end == nil {
+		end = endProcess
+	}
+	_ = end(st.PID, id, cmd)
 }
 
 // probeContainer runs an HTTP check against the container's IP.

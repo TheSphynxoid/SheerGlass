@@ -32,6 +32,10 @@ release you know. The whole story of a release is in
 - A restic command cut short is followed by `restic unlock` on its
   repository after a restart of the agent too (the mark is kept in
   `state_dir/restic-unlock.json`).
+- A dump whose agent stops, or whose job ends early, ends in the database's
+  container at once, where it ran on until its `timeout` before: the node
+  asks the command it runs in a container to stop (SIGTERM) when it stops
+  waiting for it, and so a health check that runs out of its time too.
 
 ## v0.20.2
 

@@ -741,7 +741,12 @@ resource (to all its targets), one scheduled check or one prune is stopped
 after 6 hours. It then fails with that reason, raising `backup.failed`, and
 the node goes on with the next. What it ran ends with it: the dump runs in
 the database's container under `timeout`, set to what is left of the job's
-time, so it ends there and leaves no session open; restic is asked to stop
+time, so it ends there and leaves no session open, and from v0.20.3 a
+command the agent runs in a container (a dump among them) whose job ends
+early, or whose agent stops, is ended there at once (SIGTERM, once the
+agent checked that the process is that command's in that container; on a
+Docker in another pid namespace, such as Docker Desktop's, it is left to
+its `timeout`); restic is asked to stop
 (SIGINT, as Ctrl-C), which removes its lock and ends the ssh or rclone it
 started, and is killed 30 seconds later if it has not. The next restic command
 on that repository removes stale locks first (`restic unlock`, never

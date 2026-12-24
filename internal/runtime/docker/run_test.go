@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -124,6 +125,13 @@ type fakeEngine struct {
 	// refuseStart and refuseDelete, live, refuse the start and the removal
 	// of the containers they name by id, with a 500.
 	refuseStart, refuseDelete map[string]bool
+	// execHang, live, keeps an exec's output open until its caller goes
+	// (or execStop is closed), the exec running meanwhile as process
+	// execPID; execStarted is closed once one is.
+	execHang    bool
+	execPID     int
+	execStarted chan struct{}
+	execStop    chan struct{}
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -214,10 +222,40 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
 			w.WriteHeader(http.StatusCreated)
 			write(map[string]string{"Id": "exec-1"})
+		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/") && r.Header.Get("Upgrade") == "tcp":
+			// An attached exec: its stream, as the engine upgrades to it,
+			// with no output. One that hangs keeps it open until its caller
+			// goes (or execStop).
+			_, _ = io.Copy(io.Discard, r.Body)
+			hang, started, stop := f.execHang, f.execStarted, f.execStop
+			f.mu.Unlock()
+			defer f.mu.Lock()
+			conn, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			buf.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			buf.Flush()
+			if !hang {
+				return
+			}
+			gone := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				close(gone)
+			}()
+			if started != nil {
+				close(started)
+			}
+			select {
+			case <-gone:
+			case <-stop:
+			}
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/"):
 			w.WriteHeader(http.StatusOK)
 		case f.live && r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
-			write(map[string]any{"ID": "exec-1", "Running": false, "ExitCode": 0})
+			write(map[string]any{"ID": "exec-1", "Running": f.execHang, "ExitCode": 0, "Pid": f.execPID})
 		case f.live && ((r.Method == http.MethodPost && strings.HasSuffix(p, "/start") && f.refuseStart[id]) ||
 			(r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/") && f.refuseDelete[id])):
 			f.changes = append(f.changes, r.Method+" "+p)
