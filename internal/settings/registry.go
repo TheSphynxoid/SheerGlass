@@ -423,7 +423,7 @@ var registry = []Entry{
 			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. " +
 			"An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see \"Keys for a cloud repository\" in docs/install.md).",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
-		"a list of targets", validStoredTargets, looseForm+", or a repo URL a save reads as a password holding /, ? or # (a port, then an @ in its path)"),
+		"a list of targets", validStoredTargets, looseForm+", or a repo URL a save reads as a password holding /, ? or # (a port, then an @ in its path), or as another host than its own (a password, then an @ after the host)"),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: "", Example: "offsite",

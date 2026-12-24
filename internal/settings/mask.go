@@ -44,8 +44,9 @@ func repoPassword(repo string) (start, end int, ok bool) {
 // password is masked whole, up to the last @ before the host. A password
 // of digits and then a / reads as a port and a path would (u:2024/x@host,
 // host:8000/a@b): the text can't tell them apart, so that part is masked
-// whichever it is. A save refuses those forms (validTargets), so only a
-// value stored before is shown so.
+// whichever it is. A save refuses those forms, and a password with an @
+// after the host (validTargets, unclearRepoURL), so only a value stored
+// before is shown so.
 func MaskRepo(repo string) string {
 	s, e, ok := loosePassword(repo)
 	if !ok {

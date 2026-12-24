@@ -3550,7 +3550,11 @@ is a minor release with a migration. What to do and expect, in order:
   (the 30th of February) or fires less than once a year, and a backup
   target's repo URL with a port and an `@` in its path
   (`rest:http://host:8000/alice@example.com/sg`), which a save reads as a
-  password holding a `/` (save it with the `@` written `%40`). Such a stored value
+  password holding a `/` (save it with the `@` written `%40`). From v0.20.2
+  a save also refuses a repo URL with a password and an `@` after its host
+  (`rest:https://u:pw@host/a@b`), and one whose user name holds an `@` that
+  isn't written `%40`: each could be shown with another host than the one
+  backups go to. One stored before is read as before, and named so too. Such a stored value
   is still used, read as
   that release read it, and the server starts; each start logs it, the first
   start that finds it writes `settings.save_again` to the organisation's audit
