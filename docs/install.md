@@ -521,6 +521,18 @@ approved), the move is refused with `nodes approve-key` and the key id, and
 changes nothing; approve, then move again. Another organisation's waiting
 grant stays its own: a move never makes the whole node wait.
 
+**Each organisation's share of a node.** A node's assignment is sealed as one
+value, of at most 64 MiB, so the organisations granted a node share what it
+holds: their apps' parts there may together take half of it (32 MiB), the
+rest left for the box's platform and for what sealing adds. Each
+organisation's share is that over how many organisations the node is granted
+to. A deploy (or a move into the organisation) that would take its apps past
+their share of a node is refused before anything is stored, with the sizes
+and the node named; the other organisations deploy as before. A deploy that
+doesn't grow the organisation's part goes, also when a grant since made its
+share smaller. What takes room is mostly env values and files: make them
+smaller, or keep fewer of the organisation's apps on that node.
+
 **What a node that awaits an organisation's approval still gets of it:** the
 stop of a run of that organisation (its id alone), nothing else: no
 assignment part, run, registry login, log read, volume copy, backup or import

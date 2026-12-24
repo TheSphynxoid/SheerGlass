@@ -600,6 +600,13 @@ audited once, when it changes. An app that waits for its image raises no alert f
 the deploy's start; after that the usual alerts apply. A node that has spent 90 minutes applying, with no break of 15
 minutes, raises `node.apply_stuck`: no pull counts toward it.
 
+**A node shared by organisations.** Each organisation's apps may take only its
+share of a node's assignment (half of 64 MiB over the organisations the node is
+granted to). A deploy, or a move into the organisation, that would take more
+is refused (409) before anything is stored, naming both sizes and the node.
+Make the app's env values and files smaller, or take another of the
+organisation's apps off that node; a deploy that doesn't grow the part goes.
+
 **Which image ran.** Each deployment records, per service, the digest its
 node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`
 in its DIGEST column, a deployment's `digests` in the API). When a tag comes

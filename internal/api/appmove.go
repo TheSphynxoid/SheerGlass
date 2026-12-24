@@ -704,7 +704,14 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err != nil {
 			return err
 		}
-		if msg, err := s.checkBoundaries(ctx, tx, dst, sp, frags); err != nil {
+		if msg, err := s.checkBoundaries(ctx, tx, dst, name, sp, frags); err != nil {
+			return err
+		} else if msg != "" {
+			return serviceErr(KindConflict, "%s", msg)
+		}
+		// The app comes to the target with its fragments: within the
+		// target's share of each node.
+		if msg, err := s.shareBoundary(ctx, tx, dst, name, frags, true); err != nil {
 			return err
 		} else if msg != "" {
 			return serviceErr(KindConflict, "%s", msg)

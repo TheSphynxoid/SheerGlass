@@ -115,6 +115,10 @@ type Service struct {
 	attemptsPruned atomic.Int64 // when pruneAttempts last ran (unix ns)
 	// getenv reads the server's environment (os.Getenv); tests replace it.
 	getenv func(string) string
+	// nodeBudget is what the organisations granted a node may take of its
+	// assignment together (shareBoundary); 0 is nodeShareBudget. Tests
+	// make it small.
+	nodeBudget int
 
 	// badSpecs are the stored spec versions the cleanup history could not
 	// read ("<org>/<app>/<version>"), each logged once.
