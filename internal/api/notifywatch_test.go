@@ -414,6 +414,30 @@ func TestWeekdayBackupNotMissedAtTheWeekend(t *testing.T) {
 	}
 }
 
+// A run dated ahead of the server's clock is stored at the server's now: it
+// stands for the newest run no longer than a real one, and backup.missed
+// comes as it would.
+func TestFutureRunStoredAtNow(t *testing.T) {
+	f, _ := backupWatchFixture(t, galerieSpec(t))
+	svc := f.srv.Service()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	svc.clock = func() time.Time { return now }
+	if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+		Kind: backup.KindBackup, OK: true, At: now.Add(10 * 365 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := runs(ctx, allApps(f.st, org), "galerie", "db")
+	if err != nil || len(rs) != 1 || !rs[0].At.Equal(now) {
+		t.Fatalf("runs = %+v, %v; want one at %v", rs, err, now)
+	}
+	routeAt(t, svc, now)
+	watchAt(t, svc, now.Add(51*time.Hour))
+	if es := missed(t, f, "db@local"); len(es) != 1 {
+		t.Fatalf("not missed two days later: %+v", es)
+	}
+}
+
 // A backup turned off is never missed, even with targets.
 func TestBackupMissedSkipsOffJobs(t *testing.T) {
 	f, _ := backupWatchFixture(t, galerieSpec(t))

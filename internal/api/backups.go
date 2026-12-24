@@ -30,6 +30,11 @@ import (
 // maxRunError bounds the stored error text of a run.
 const maxRunError = 2000
 
+// runAhead is how far ahead of the server's clock a run's time is taken as
+// the node gives it: a node's clock a little ahead. A later time is the
+// server's now.
+const runAhead = 5 * time.Minute
+
 // requestTTL is how long an on-demand request waits for its node.
 const requestTTL = 24 * time.Hour
 
@@ -48,8 +53,11 @@ const auditSelfActor = "sheerglass"
 // is the box's.
 func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, why outsideText, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
-	if r.At.IsZero() {
-		r.At = time.Now()
+	// A run is never later than now, give or take a node's clock: one dated
+	// ahead would stand for the newest run until that date, and silence
+	// backup.missed and hide later failures till then.
+	if now := s.now(); r.At.IsZero() || r.At.After(now.Add(runAhead)) {
+		r.At = now
 	}
 	about := r.App
 	if self {
