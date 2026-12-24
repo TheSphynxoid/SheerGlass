@@ -92,7 +92,7 @@ var notSwept = []struct{ why, entries string }{
 		route POST /v1/update
 		route POST /v1/update/check
 		route POST /v1/upgrades`},
-	{"a token, code or secret that SheerGlass makes at random and shows once to its maker: stored only as its hash or sealed (store.Columns random-hash and keyed-hash, TestColumnValuesMatchTheirKind; a webhook secret in the vault)", `
+	{"a token, code or secret that SheerGlass makes at random and shows once to its maker: stored only as its hash or sealed (store.Columns random-hash and keyed-hash, TestSecretSweep/ColumnValuesMatchTheirKind; a webhook secret in the vault)", `
 		method CreateToken
 		method CreateInvite
 		method CreatePlatformInvite

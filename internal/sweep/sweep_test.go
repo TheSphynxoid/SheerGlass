@@ -553,7 +553,8 @@ func TestSecretSweep(t *testing.T) {
 			t.Errorf("%s is listed as swept and was not called", c)
 		}
 	}
-	// Kept for the tests of its values, which run after this one.
+	// Kept for the tests of its values, run here on it: as subtests they
+	// run whatever -run or -shuffle does to the package's tests.
 	db, err := os.ReadFile(filepath.Join(b.stateDir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -562,6 +563,8 @@ func TestSecretSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sweepDB = filepath.Join(keepDir, "state.db")
+	t.Run("NoUnsaltedAuditHash", testNoUnsaltedAuditHash)
+	t.Run("ColumnValuesMatchTheirKind", testColumnValuesMatchTheirKind)
 }
 
 func settingsReq(t *testing.T, vals map[string]any) api.SettingsRequest {
@@ -801,7 +804,7 @@ func TestSweepCoversEveryWrite(t *testing.T) {
 func openSweepDB(t *testing.T) *sql.DB {
 	t.Helper()
 	if sweepDB == "" {
-		t.Skip("needs TestSecretSweep's database: run the package whole")
+		t.Fatal("TestSecretSweep left no database: the tests of its values run inside it, after it is kept")
 	}
 	d, err := sql.Open("sqlite", "file:"+filepath.ToSlash(sweepDB)+"?mode=ro")
 	if err != nil {
@@ -815,10 +818,10 @@ func openSweepDB(t *testing.T) *sql.DB {
 // on the branch audit-chain): older entries keep their hashes sealed only.
 const digestSalted = 4
 
-// TestNoUnsaltedAuditHash: in the sweep's database every filled audit.hash is
-// of a salted version's entry, and no filled prev_hash follows an older
-// version's entry.
-func TestNoUnsaltedAuditHash(t *testing.T) {
+// testNoUnsaltedAuditHash (TestSecretSweep/NoUnsaltedAuditHash): in the
+// sweep's database every filled audit.hash is of a salted version's entry,
+// and no filled prev_hash follows an older version's entry.
+func testNoUnsaltedAuditHash(t *testing.T) {
 	d := openSweepDB(t)
 	rows, err := d.Query(`SELECT org_id, seq, digest_version, hash, prev_hash FROM audit ORDER BY org_id, seq`)
 	if err != nil {
@@ -848,10 +851,11 @@ func TestNoUnsaltedAuditHash(t *testing.T) {
 	}
 }
 
-// TestColumnValuesMatchTheirKind: in the sweep's database, keyed hashes start
-// with h1., hashes of random tokens are 64 hex characters, and encrypted
-// values are in SheerGlass's format.
-func TestColumnValuesMatchTheirKind(t *testing.T) {
+// testColumnValuesMatchTheirKind (TestSecretSweep/ColumnValuesMatchTheirKind):
+// in the sweep's database, keyed hashes start with h1., hashes of random
+// tokens are 64 hex characters, and encrypted values are in SheerGlass's
+// format.
+func testColumnValuesMatchTheirKind(t *testing.T) {
 	d := openSweepDB(t)
 	checked := map[string]int{}
 	for table, cs := range store.Columns {
