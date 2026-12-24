@@ -158,6 +158,19 @@ func keptIfStored[T any](e Entry, desc string, check func(T) error, why string) 
 	return e
 }
 
+// laxOnly reports whether v is a value that parse refuses and lax takes: a
+// stored value read leniently.
+func (e Entry) laxOnly(v json.RawMessage) bool {
+	if e.lax == nil {
+		return false
+	}
+	if _, err := e.parse(v); err == nil {
+		return false
+	}
+	_, err := e.lax(v)
+	return err == nil
+}
+
 // typeDesc names each Type's expected shape for decode errors.
 var typeDesc = map[string]string{
 	"string": "a string",

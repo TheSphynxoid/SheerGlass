@@ -164,3 +164,35 @@ func TestStoredScheduleThatNeverFiresIsRead(t *testing.T) {
 		}
 	}
 }
+
+// A stored target whose repo a save would read as holding a password with a
+// / (a port, then an @ in its path) is read as stored also beside a target
+// whose password is in the vault: whatever else is in the row, a stored
+// setting is read leniently.
+func TestStoredPortAndAtReadBesideAPasswordInTheVault(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	sc := allApps(f.st, "default")
+	const v0191 = `[{"name":"offsite","repo":"rest:https://u:the-pw@a.example.test/r","password_secret":"OFFSITE_PW","offbox":true},` +
+		`{"name":"lan","repo":"rest:http://backup.lan:8000/alice@example.com/sg","password_secret":"LAN_PW"}]`
+	if err := sc.Tx(ctx, func(in *store.Scoped) error { return putRow(ctx, in, "backup.targets", v0191, 1, "old") }); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := f.s.MoveRepoPasswords(ctx, sc); err != nil || !moved {
+		t.Fatalf("MoveRepoPasswords = %v, %v", moved, err)
+	}
+	if raw := f.rawTargets(t); strings.Contains(raw, "the-pw") || !strings.Contains(raw, repoPasswordField) {
+		t.Fatalf("the row after the move: %s", raw)
+	}
+	snap, _, err := f.s.Load(ctx, sc)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	ts := snap.Backup.Targets
+	if len(ts) != 2 || ts[0].Repo != "rest:https://u:the-pw@a.example.test/r" || ts[1].Repo != "rest:http://backup.lan:8000/alice@example.com/sg" {
+		t.Errorf("targets = %+v", ts)
+	}
+	if !slices.Equal(snap.Loose, []string{"backup.targets"}) {
+		t.Errorf("Loose = %v", snap.Loose)
+	}
+}
