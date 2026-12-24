@@ -331,6 +331,10 @@ type sweepBox struct {
 	did                         map[string]bool
 	// ids fill the {id} of the GET routes that take one, by route.
 	ids map[string]string
+	// answered is every status each GET route and UI page answered, over
+	// every reader of the sweep, by the route (and its query, or settings
+	// group): what no reader could read is checked against sweepUnread.
+	answered map[string][]int
 }
 
 // step runs one feature of the sweep and records the writes it covers.
@@ -349,7 +353,7 @@ func newSweepBox(t *testing.T, m, p *Marker) *sweepBox {
 	dir := t.TempDir()
 	b := &sweepBox{m: m, p: p, stateDir: filepath.Join(dir, "state"), agentDir: filepath.Join(dir, "agent"),
 		dataDir: filepath.Join(dir, "data"), docker: &fakeDocker{}, serverLog: &buffer{}, agentLg: &buffer{},
-		did: map[string]bool{}, ids: map[string]string{}, rec: newRecorder(m, p)}
+		did: map[string]bool{}, ids: map[string]string{}, answered: map[string][]int{}, rec: newRecorder(m, p)}
 	for _, d := range []string{b.stateDir, b.agentDir, b.dataDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -604,7 +608,8 @@ func queries(app string) map[string][]string {
 // getRoutes reads every GET route of the API with tok and returns where the
 // marker m is, by route. Each {id} is filled with a record of its kind, and
 // each route is read with its options too. Routes that did not answer 200
-// are logged by name (review M5); a route of a record is to answer 200 for
+// are logged by name (review M5), and what no reader reads fails the sweep
+// (checkUnread); a route of a record is to answer 200 for
 // mustRead's reader.
 func (b *sweepBox) getRoutes(t *testing.T, m *Marker, who, tok, app, runID string, mustRead bool) []Finding {
 	t.Helper()
@@ -628,6 +633,7 @@ func (b *sweepBox) getRoutes(t *testing.T, m *Marker, who, tok, app, runID strin
 		if id, ok := ids[r]; ok {
 			ps["{id}"] = id
 		} else if strings.Contains(pattern, "{id}") {
+			b.answered[r] = append(b.answered[r], 0)
 			unread = append(unread, r+" (no record of its kind)")
 			continue
 		}
@@ -638,6 +644,7 @@ func (b *sweepBox) getRoutes(t *testing.T, m *Marker, who, tok, app, runID strin
 				full += "?" + q
 			}
 			code, body := b.get(t, b.hs.URL+full, "Bearer "+tok, "")
+			b.answered[r+"?"+q] = append(b.answered[r+"?"+q], code)
 			if code == http.StatusOK {
 				read++
 			} else {
@@ -660,7 +667,7 @@ func (b *sweepBox) getRoutes(t *testing.T, m *Marker, who, tok, app, runID strin
 // streams) as p, and returns where the marker m is, by route.
 func (b *sweepBox) uiPages(t *testing.T, m *Marker, who string, p *person, app, runID string) []Finding {
 	t.Helper()
-	params := map[string]string{"{app}": app, "{slug}": api.DefaultOrg, "{$}": "", "{code}": "x"}
+	params := map[string]string{"{app}": app, "{slug}": api.DefaultOrg, "{$}": "", "{code}": "x", "{node}": "box", "{name}": "API_KEY"}
 	ids := map[string]string{"/apps/{app}/runs/{id}": runID, "/apps/{app}/runs/{id}/output": runID,
 		"/approvals/{id}": b.ids["GET /v1/approvals/{id}"]}
 	var out []Finding
@@ -673,14 +680,17 @@ func (b *sweepBox) uiPages(t *testing.T, m *Marker, who string, p *person, app, 
 		ps := maps(params)
 		ps["{id}"] = ids[r.Pattern]
 		paths := []string{fill(r.Pattern, ps)}
+		keys := []string{"UI GET " + r.Pattern}
 		if strings.Contains(r.Pattern, "{group}") {
-			paths = nil
+			paths, keys = nil, nil
 			for _, g := range settings.Groups() {
-				paths = append(paths, strings.Replace(r.Pattern, "{group}", url.PathEscape(string(g)), 1))
+				path := strings.Replace(r.Pattern, "{group}", url.PathEscape(string(g)), 1)
+				paths, keys = append(paths, path), append(keys, "UI GET "+path)
 			}
 		}
-		for _, path := range paths {
+		for i, path := range paths {
 			code, body := b.get(t, b.uiSrv.URL+path, "", p.cookie)
+			b.answered[keys[i]] = append(b.answered[keys[i]], code)
 			if code == http.StatusOK {
 				read++
 			} else {
@@ -757,4 +767,53 @@ func maps(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// sweepUnread are the GET routes (with the query they were read with) and
+// UI pages that no reader of the sweep reads with a 200, each with why: the
+// sweep sees nothing of what they answer. Anything else that no reader read
+// fails the sweep, as does an entry here that some reader did read.
+var sweepUnread = map[string]string{
+	"GET /v1/apps/{app}/metrics?":                                        "telemetry is off on the sweep's box: the metrics come from its collector, which the sweep does not run",
+	"GET /v1/apps/{app}/metrics?range=1h":                                "telemetry is off on the sweep's box, as above",
+	"UI GET /apps/{app}/metrics.json":                                    "telemetry is off on the sweep's box, as above",
+	"UI GET /logs/metrics.json":                                          "needs ?app= (the sweep reads pages without a query), and telemetry is off, as above",
+	"GET /v1/apps/{app}/move?":                                           "the plan of a move needs ?to=: see to=acme",
+	"GET /v1/apps/{app}/move?to=acme":                                    "acme does not exist before the move, and holds the app after it: moveAway reads the plan, and the recorder sweeps its answer",
+	"GET /v1/apps/{app}/remove?":                                         "the plan of a removal is refused for an app that was deployed, as the sweep's is",
+	"UI GET /apps/{app}/remove":                                          "the plan of a removal is refused for an app that was deployed, as the sweep's is",
+	"GET /v1/apps/{app}/volumes/{volume}/files?path=secret.txt&max=4096": "the fake node holds no file in the volume; the listing without a path is read",
+	"GET /v1/backups/secrets/{name}/delete?":                             "the plan of deleting an organisation's own secret: the box has none named API_KEY",
+	"UI GET /secrets/{name}/delete":                                      "the plan of deleting an organisation's own secret: the box has none named API_KEY",
+	"GET /v1/platform/secrets/{name}/delete?":                            "the plan of deleting a box secret: API_KEY is not one",
+	"UI GET /secrets/box/{name}/delete":                                  "the plan of deleting a box secret: API_KEY is not one",
+	"GET /v1/zones?":                                                     "lists Cloudflare's zones, which needs a Cloudflare token the sweep's box does not set",
+	"UI GET /device":                                                     "a consent page of agent access, served on the public entry only; the sweep's UI is the private listener",
+	"UI GET /oauth/authorize":                                            "a consent page of agent access, served on the public entry only; the sweep's UI is the private listener",
+	"UI GET /sign-in":                                                    "sends a person who is signed in home; every reader is",
+}
+
+// checkUnread fails on a GET route or UI page that no reader of the sweep
+// read (answered 200), unless sweepUnread lists it, on an entry there that
+// was read or names nothing the sweep reads, and on any answer of 500 or
+// more.
+func (b *sweepBox) checkUnread(t *testing.T) {
+	t.Helper()
+	for key, codes := range b.answered {
+		if slices.ContainsFunc(codes, func(c int) bool { return c >= 500 }) {
+			t.Errorf("%s answered %v: a server error is never a reason not to read", key, codes)
+		}
+		why, listed := sweepUnread[key]
+		switch read := slices.Contains(codes, http.StatusOK); {
+		case read && listed:
+			t.Errorf("%s is read now (%v): take it off sweepUnread (%s)", key, codes, why)
+		case !read && !listed:
+			t.Errorf("%s answered %v to every reader: the sweep cannot see what it shows; make one reader read it, or list it in sweepUnread with why", key, codes)
+		}
+	}
+	for key := range sweepUnread {
+		if _, ok := b.answered[key]; !ok {
+			t.Errorf("sweepUnread lists %s, which the sweep does not read: take it off", key)
+		}
+	}
 }

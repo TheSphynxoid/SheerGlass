@@ -460,6 +460,7 @@ func TestSecretSweep(t *testing.T) {
 	// The hold, as its agent and its person read it.
 	for _, mm := range []*Marker{m, p} {
 		code, body := b.get(t, b.hs.URL+"/v1/approvals/"+b.ids["GET /v1/approvals/{id}"], "Bearer "+agentTok, "")
+		b.answered["GET /v1/approvals/{id}?"] = append(b.answered["GET /v1/approvals/{id}?"], code)
 		if code != 200 {
 			t.Errorf("GET /v1/approvals/{id} as its agent answered %d", code)
 		}
@@ -496,6 +497,9 @@ func TestSecretSweep(t *testing.T) {
 		found[mm] = append(found[mm], b.getRoutes(t, mm, "the owner there", olgaTok, "store", runID, false)...)
 		found[mm] = append(found[mm], b.uiPages(t, mm, "the owner there", olga, "store", runID)...)
 	}
+	// Every GET route and page was read by one reader at least, or is listed
+	// with why none can.
+	b.checkUnread(t)
 	// The keys are rotated again, after the move.
 	rotateKeys(t, b.st)
 	b.stopAgent()
