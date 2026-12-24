@@ -8,6 +8,15 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.1
+
+- v0.20.0 was tagged and not released: v0.20.1 is the first release of
+  v0.20, and everything under v0.20.0 below is in it. Upgrade from v0.19 to
+  v0.20.1 directly.
+- A network that a deploy adds is made at once, also while a container on
+  it waits for its image to download. Before, an app's container on a new
+  network could fail to start until that download was done.
+
 ## v0.20.0
 
 - On the public address, before a sign-in, every release's name in the

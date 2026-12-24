@@ -18,7 +18,7 @@
       "severity": "low",
       "title": "Backup and import errors could quote an app's secret values",
       "allows": "When a backup, an import or a prune failed, the tool's error text could quote an app's secret values into the node's log and into the result that the server stores and shows.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. If a backup or an import failed, change the secrets of that app.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. If a backup or an import failed, change the secrets of that app.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -28,7 +28,7 @@
       "severity": "low",
       "title": "A moved app's spec digests stayed readable in its former organisation",
       "allows": "After an app was moved to another organisation, people who joined the former organisation later could read the digests of the app's specs in its audit log.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1.",
       "affected": [{"from": "v0.17.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -38,7 +38,7 @@
       "severity": "medium",
       "title": "Failed sign-ins could keep an account's owner out",
       "allows": "Anyone who could reach the sign-in and knew an account's name could keep that account from signing in for as long as they kept trying, operators and owners included: five failed sign-ins locked an account for 15 minutes, whoever made them, and the right password and code were refused meanwhile.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, let only people you trust reach the private address; failures through the public entry lock only sign-ins through the public entry. An operator can lift a lock with sheerglass platform accounts unlock.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, let only people you trust reach the private address; failures through the public entry lock only sign-ins through the public entry. An operator can lift a lock with sheerglass platform accounts unlock.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -48,7 +48,7 @@
       "severity": "low",
       "title": "A personal token made by hand could replace its account's authenticator",
       "allows": "A personal API token made with tokens create, whatever its scopes or apps, could replace its account's authenticator, as only a sign-in should: whoever held such a token and also knew the account's password and a current code could do it, though no scope of the token covered account management.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, keep personal tokens to what needs them and revoke the others (sheerglass tokens revoke <id>).",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, keep personal tokens to what needs them and revoke the others (sheerglass tokens revoke <id>).",
       "affected": [{"from": "v0.8.2", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -58,7 +58,7 @@
       "severity": "medium",
       "title": "A personal token made by hand could change its account's email address",
       "allows": "A personal API token made with tokens create, whatever its scopes or apps, could change or remove its account's email address, as only a sign-in should: whoever held such a token needed no password, only a current authenticator code, and could try codes through it. The account's notifications then went to their address, or to none.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, keep personal tokens to what needs them and revoke the others (sheerglass tokens revoke <id>), and check that each account's email is still its own (sheerglass platform accounts).",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, keep personal tokens to what needs them and revoke the others (sheerglass tokens revoke <id>), and check that each account's email is still its own (sheerglass platform accounts).",
       "affected": [{"from": "v0.18.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -68,7 +68,7 @@
       "severity": "medium",
       "title": "Labels inside an image could make the agent remove a service's container",
       "allows": "Whoever could publish an image that an app deploys could put labels in it that made the agent take the app's service for a one-off run: the agent could then stop and remove the service's container, or leave it out of the node's report, so that its deploy never finished.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, deploy images only from publishers you trust, and name them by digest.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, deploy images only from publishers you trust, and name them by digest.",
       "affected": [{"from": "v0.7.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -78,7 +78,7 @@
       "severity": "low",
       "title": "An image's volumes outlived its containers on a node",
       "allows": "For each VOLUME an image declares and the app does not mount, Docker gives each container of it an unnamed volume; the agent left these behind whenever it replaced or removed the container, outside the data root, never limited or cleaned. Whoever could deploy an app to a node, in any organisation the node serves, could so fill that shared node's disk with volumes that outlive their containers.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. What an app wrote at such a path, where its spec mounts no volume, never reached a new container, and from v0.20.0 goes with the old one: to keep it, copy it out before the next deploy and mount a volume of the spec there by name. Then check each node for volumes no container uses (docker volume ls --filter dangling=true), and remove those you don't need after checking each, as \"Volumes without a name\" in docs/install.md says.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. What an app wrote at such a path, where its spec mounts no volume, never reached a new container, and from v0.20.1 goes with the old one: to keep it, copy it out before the next deploy and mount a volume of the spec there by name. Then check each node for volumes no container uses (docker volume ls --filter dangling=true), and remove those you don't need after checking each, as \"Volumes without a name\" in docs/install.md says.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -88,7 +88,7 @@
       "severity": "medium",
       "title": "A node could stall every organisation's writes and backups",
       "allows": "Whoever held a node's token (root on any node granted to an organisation, an app that escaped to its node, or anyone on the path of a node that speaks plain HTTP) could send reports, or backup and import results, that the control plane took seconds to minutes to take in, inside the database transaction that every organisation's writes wait for: meanwhile their changes and scheduled backups failed, for as long as such reports kept coming.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, grant nodes only to organisations whose machines you trust, and have every node speak HTTPS to the control plane.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, grant nodes only to organisations whose machines you trust, and have every node speak HTTPS to the control plane.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -98,7 +98,7 @@
       "severity": "high",
       "title": "An app could take the name of a platform container and receive other apps' logs",
       "allows": "Whoever could deploy an app to the node that runs telemetry, in any organisation it serves, could give a service or a resource the name of one of SheerGlass's own containers (sg-victorialogs, for one). The log collector, which joins every app's network, could then reach that app in place of the log store: from its next restart it sent the app the log lines of every app and organisation on the node, which no longer reached their own logs.",
-      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A service or resource whose name begins with sg- is then refused, and the collector reaches the stores by names no app can take (unless telemetry.collector_docker_socket keeps its socket): rename any such service or resource before its next deploy. Until then, grant the telemetry node only to organisations whose deployers you trust.",
+      "do": "Upgrade the server and every node's agent to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. A service or resource whose name begins with sg- is then refused, and the collector reaches the stores by names no app can take (unless telemetry.collector_docker_socket keeps its socket): rename any such service or resource before its next deploy. Until then, grant the telemetry node only to organisations whose deployers you trust.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -108,7 +108,7 @@
       "severity": "high",
       "title": "A pinned network range could take over addresses the node uses",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers: its own network, other nodes, the control plane and what it reaches through a gateway (DNS resolver, backup server, registry). What the node sent there, backup logins and calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A new pin must then be a private range, at most a /16 (IPv6: a /48), clear of the node's addresses, routes, gateways, networks and DNS resolvers, the control plane's address and the resolved hosts of its backup targets and registries. An older pin that overlaps is kept and reported, and the agent sends no pull or backup to a registry or backup host in a pinned range. Until then, check every app's pins against these.",
+      "do": "Upgrade the server and every node's agent to v0.20.1, also on v0.19 and v0.18. A new pin must then be a private range, at most a /16 (IPv6: a /48), clear of the node's addresses, routes, gateways, networks and DNS resolvers, the control plane's address and the resolved hosts of its backup targets and registries. An older pin that overlaps is kept and reported, and the agent sends no pull or backup to a registry or backup host in a pinned range. Until then, check every app's pins against these.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -118,7 +118,7 @@
       "severity": "medium",
       "title": "An admin of one app could import another project's data from a node",
       "allows": "A member who could import into an app (an admin, of the organisation or of a single app) but was not an operator could import a database or files from any container or host path of a node that SheerGlass does not run, another project's database on the same machine for one, and read them in the app. From v0.17.0 only the default organisation's members could.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0: from then on only an operator imports from a container or a host path. Until then, give the admin role in the default organisation, on it or on any of its apps, only to people who may read whatever runs on its nodes, and look in the audit log for import entries from a container or a path.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1: from then on only an operator imports from a container or a host path. Until then, give the admin role in the default organisation, on it or on any of its apps, only to people who may read whatever runs on its nodes, and look in the audit log for import entries from a container or a path.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -128,7 +128,7 @@
       "severity": "high",
       "title": "An admin could change a backup target's repository without an operator",
       "allows": "An owner or admin who is not an operator could change a backup target's repository, or the secret that opens it, by giving its key twice in one save in two cases (repo and REPO): the check read one, the server kept the other. Released versions kept it when the save also sent back a target whose URL holds a password. The nodes' backup agent then wrote backups where the admin chose; in the default organisation so did the control plane's state backup (accounts, password hashes, audit logs).",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Then check each organisation's backup targets (settings show backups, as an operator) and its settings.update entries for backup.targets: a repository you didn't set means its backups, and default's state, may be copied; change members' passwords, move the targets back. Before v0.20.0 a save writing the key in another case (REPO) showed the repository's password to whoever reads settings or the audit log: if one did, change it.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Then check each organisation's backup targets (settings show backups, as an operator) and its settings.update entries for backup.targets: a repository you didn't set means its backups, and default's state, may be copied; change members' passwords, move the targets back. Before v0.20.1 a save writing the key in another case (REPO) showed the repository's password to whoever reads settings or the audit log: if one did, change it.",
       "affected": [{"from": "v0.12.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -138,7 +138,7 @@
       "severity": "high",
       "title": "A small deploy could exhaust the control plane's memory",
       "allows": "A spec that repeats one key made an error that grew with the square of its size, which the server answered and wrote to the audit log whole, and many keys in one mapping cost time that grew with the square of their number. Anyone who could deploy one app, or an agent allowed to deploy, could fill the audit log for good with one small request (18 KB made 70 MB), and with one of some tens of KB exhaust the box's memory until the control plane was killed, for every organisation.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, let only people you trust deploy, and give the server's unit a memory limit (MemoryMax=) below the box's memory.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, let only people you trust deploy, and give the server's unit a memory limit (MemoryMax=) below the box's memory.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -148,7 +148,7 @@
       "severity": "high",
       "title": "An agent's run could hide the code it ran from the person approving it",
       "allows": "When an agent asked to run a command in an app, the approval masked every env value the agent set, as if they were secrets: a value such as NODE_OPTIONS can carry code, or send the app's secrets elsewhere, and the person approving could not see it. Once approved, the agent could run the same command again without asking, with the same values.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, deny an agent's run that sets env, and check the runs agents made (sheerglass runs <app>) for env names you didn't expect.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, deny an agent's run that sets env, and check the runs agents made (sheerglass runs <app>) for env names you didn't expect.",
       "affected": [{"from": "v0.13.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -158,7 +158,7 @@
       "severity": "medium",
       "title": "An agent could change an exposed port, an access log or a job's schedule without approval",
       "allows": "An agent allowed to deploy could, without anyone's approval, point an app's public domain at another port of its service (a debugger or an admin page the image listens on), make the access log keep the paths of requests (and the tokens some carry), or change when a job runs (every minute, with its secrets), and the job went on so after the agent's access ended.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Then check the specs that agents deployed (the deploy entries of the audit log) for those changes.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Then check the specs that agents deployed (the deploy entries of the audit log) for those changes.",
       "affected": [{"from": "v0.13.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -168,7 +168,7 @@
       "severity": "medium",
       "title": "A removed member could keep reading an organisation's logs in the web UI",
       "allows": "A member who opened an app's live logs, an app's or the overview's updates or a run's output in the web UI, and switched the same session to another organisation, went on getting them after being removed from the first organisation or losing the role to read them, for as long as the session lasted (up to 7 days).",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member or lowering their role, have an operator end that account's sessions (or restart the control plane).",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, after removing a member or lowering their role, have an operator end that account's sessions (or restart the control plane).",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -178,7 +178,7 @@
       "severity": "high",
       "title": "An invite outlived its maker's right to make it",
       "allows": "An invite stayed valid after its maker was removed from the organisation, lost the role or permission needed to give it, lost the operator flag (for an operator invite), or had their account recovered (authenticator reset or replaced, password changed, every session ended). Whoever held the link could still join with what it gave, and pending invites could be neither listed nor revoked.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member, lowering a role or recovering an account, remove any account that joined since by an invite of theirs, and ask the person who made each open invite whether it should stand.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, after removing a member, lowering a role or recovering an account, remove any account that joined since by an invite of theirs, and ask the person who made each open invite whether it should stand.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -188,7 +188,7 @@
       "severity": "high",
       "title": "A request kept the rights its token had when it began",
       "allows": "A request was judged once, when its headers arrived, and its body could take as long as the caller liked. A token holder who started a write and held its body could finish it after the token was revoked, the member removed or the role lowered, with the rights held before.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after revoking a token or removing a member, restart the control plane to end requests under way, and check the audit log for writes after the change.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, after revoking a token or removing a member, restart the control plane to end requests under way, and check the audit log for writes after the change.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -197,8 +197,8 @@
       "id": "SG-2026-020",
       "severity": "high",
       "title": "A stranger could exhaust the server's memory with sign-ins never finished",
-      "allows": "The sign-in routes read a body of up to 4 MB without a time limit or a cap on how many at once. A stranger who sent many sign-ins, each short of its last byte, could make the control plane run out of memory and be killed, on the public address too. v0.20.0 bounds these by address and network; very many networks at once can still make sign-ins wait.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, keep the public address off where you can (public.enabled), or limit connections to it in front of the server.",
+      "allows": "The sign-in routes read a body of up to 4 MB without a time limit or a cap on how many at once. A stranger who sent many sign-ins, each short of its last byte, could make the control plane run out of memory and be killed, on the public address too. v0.20.1 bounds these by address and network; very many networks at once can still make sign-ins wait.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, keep the public address off where you can (public.enabled), or limit connections to it in front of the server.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -208,7 +208,7 @@
       "severity": "medium",
       "title": "A refused request could write about 1 MB into the audit log",
       "allows": "A member with any role, a viewer too, could send requests naming a very long app, each refused and each kept whole in the audit log, which can't be cut; and each read of the log answered all of it at once, so a few reads together could take gigabytes of the server's memory.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, watch the audit log's size (sheerglass audit), and revoke the token of a member whose refusals grow it.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, watch the audit log's size (sheerglass audit), and revoke the token of a member whose refusals grow it.",
       "affected": [{"from": "v0.15.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -218,7 +218,7 @@
       "severity": "low",
       "title": "A short-lived token could make one that never expires",
       "allows": "A token with an expiry, even a read-only one, could create a token of the same scopes with a later expiry or none, which kept working after the first one expired.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, list the tokens (sheerglass tokens) and revoke those made by a token rather than a sign-in that outlive it.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, list the tokens (sheerglass tokens) and revoke those made by a token rather than a sign-in that outlive it.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -227,8 +227,8 @@
       "id": "SG-2026-023",
       "severity": "low",
       "title": "Each refused sign-in was written to the audit log for good",
-      "allows": "Every refused sign-in, also from an address already limited, added an entry to the platform's audit log, which can't be cut. A stranger could grow the database without a bound and bury other entries. v0.20.0 writes one entry per address, name and 15 minutes and counts the rest; a restart writes each once more.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, watch the size of the state database, and keep the public address off where you can (public.enabled).",
+      "allows": "Every refused sign-in, also from an address already limited, added an entry to the platform's audit log, which can't be cut. A stranger could grow the database without a bound and bury other entries. v0.20.1 writes one entry per address, name and 15 minutes and counts the rest; a restart writes each once more.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Until then, watch the size of the state database, and keep the public address off where you can (public.enabled).",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -237,8 +237,8 @@
       "id": "SG-2026-024",
       "severity": "low",
       "title": "A stranger could read the server's release in its documents",
-      "allows": "On the public address, the documents served to anyone without a sign-in named releases, the newest of them the server's own. v0.20.0 leaves the names out and keeps the list of releases to signed-in callers, but the documents still differ from one release to the next, so a stranger who compares them with published releases can still tell which one the server runs.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Where the release must stay unknown, keep the public address off (public.enabled) or in front of an access check.",
+      "allows": "On the public address, the documents served to anyone without a sign-in named releases, the newest of them the server's own. v0.20.1 leaves the names out and keeps the list of releases to signed-in callers, but the documents still differ from one release to the next, so a stranger who compares them with published releases can still tell which one the server runs.",
+      "do": "Upgrade to v0.20.1; on v0.19 and v0.18, upgrade to v0.20.1. Where the release must stay unknown, keep the public address off (public.enabled) or in front of an access check.",
       "affected": [{"from": "v0.19.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -248,7 +248,7 @@
       "severity": "high",
       "title": "A registry that never finished a pull could stop every deploy on a node",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could name an image on a registry that starts sending it and never finishes. The node then applied nothing else: the deploys, runs and backups of every organisation on it waited, with no alert, while the node still showed as online, until its agent was restarted.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A node then pulls images beside its apply, never in it: the app waits, the rest is applied. A pull is given up after 5 minutes without progress or an hour, and the app's pulls then wait 15 minutes, doubling to 4 hours, even after a restart; operators get node.pull_given_up. Until then, restart the agent of a node whose deploys hang, and take the image away.",
+      "do": "Upgrade the server and every node's agent to v0.20.1, also on v0.19 and v0.18. A node then pulls images beside its apply, never in it: the app waits, the rest is applied. A pull is given up after 5 minutes without progress or an hour, and the app's pulls then wait 15 minutes, doubling to 4 hours, even after a restart; operators get node.pull_given_up. Until then, restart the agent of a node whose deploys hang, and take the image away.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -258,7 +258,7 @@
       "severity": "medium",
       "title": "sheerglass cp printed the names of an app's files as they were",
       "allows": "An app's container could give a file in its volume a name holding terminal control codes. When someone copied that folder with sheerglass cp, the CLI printed such names as they were: depending on the terminal, they could set its clipboard, so that the next paste ran the app's command, erase earlier output, or add lines that looked like the CLI's own, which an AI agent reading the output could believe.",
-      "do": "Upgrade the CLI to v0.20.0: on v0.19, sheerglass self-update; on v0.18, which has no self-update, put v0.20.0's sheerglass binary where the old one is, as when you installed it. Until then, run sheerglass cp on a volume you don't trust with its messages sent to a file (2> cp.log), and read that file with cat -v, not as it is in the terminal.",
+      "do": "Upgrade the CLI to v0.20.1: on v0.19, sheerglass self-update; on v0.18, which has no self-update, put v0.20.1's sheerglass binary where the old one is, as when you installed it. Until then, run sheerglass cp on a volume you don't trust with its messages sent to a file (2> cp.log), and read that file with cat -v, not as it is in the terminal.",
       "affected": [{"from": "v0.7.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -268,7 +268,7 @@
       "severity": "high",
       "title": "One app whose container could not start stopped every deploy on its node",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could give a service a command that can't start, or a dependency that never gets healthy. The node then stopped applying at that app: other apps' deploys on it, of every organisation, were not applied until the app was fixed or taken away, and a stop-first update left that app's service stopped.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A node then applies each app on its own: an app whose container can't be created or started, or whose dependency never gets ready, is held back where it stopped, its old container started again, and every other app is applied. Until then, take a deploy that fails this way away at once.",
+      "do": "Upgrade the server and every node's agent to v0.20.1, also on v0.19 and v0.18. A node then applies each app on its own: an app whose container can't be created or started, or whose dependency never gets ready, is held back where it stopped, its old container started again, and every other app is applied. Until then, take a deploy that fails this way away at once.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
