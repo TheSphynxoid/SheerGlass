@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -355,5 +358,55 @@ func TestLostAssignmentOfAFailedGenerationHasEveryContainer(t *testing.T) {
 	b.lose(t, "never clean")
 	if made := box.apply("the node recovers"); len(made) != 1 || !slices.ContainsFunc(made, func(n string) bool { return strings.Contains(n, "shop") }) {
 		t.Errorf("made again: %v, want shop's alone", made)
+	}
+}
+
+// An assignment that can't be made again is logged with no secret in it: the
+// composition that failed read a backup target whose repository URL has its
+// password put back, that target's password and an app's secret, and none of
+// them is in what was logged. A reason that ever quoted one is logged without
+// it.
+func TestUnrepairedAssignmentLogsNoSecret(t *testing.T) {
+	src, acme, _ := damagedBox(t)
+	ctx := context.Background()
+	const repoPassword, targetPassword, appSecret = "r3po-passw0rd-value", "nas-passw0rd-value", "shop-s3cret-value"
+	nas := config.TargetConf{Name: "nas", Repo: "rest:https://backup:" + repoPassword + "@nas.acme.test/restic",
+		PasswordSecret: "NAS_RESTIC_PASSWORD", Offbox: true}
+	acmeAll := allApps(src.st, acme.ID)
+	if err := src.vault.Set(ctx, acmeAll, backup.PlatformApp, nas.PasswordSecret, targetPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.vault.Set(ctx, acmeAll, "shop", "SHOP_KEY", appSecret, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	was, err := src.holder.For(ctx, acme.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := append(slices.Clone(was.Backup.Targets), nas)
+	snap, _, err := src.settings.Commit(ctx, "owner", acmeAll, settingsRequest(t, map[string]any{"backup.targets": targets}).Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.holder.Set(acme.ID, snap)
+	if got := snap.Backup.Targets; len(got) != len(targets) || got[len(got)-1].Repo != nas.Repo {
+		t.Fatalf("fixture: the targets read %+v, want the repository with its password", got)
+	}
+
+	b := hurtAndStarted(t, &columnBox{fixture: src}, "assignments", "body_enc", "node_id=?", src.nodeID)
+	damageCell(t, b.fixture, "assignments", "applied_enc", "node_id=?", b.nodeID)
+	logged := captureLog(t)
+	b.srv.service.repairAssignment(ctx, b.nodeID)
+	if !strings.Contains(logged.String(), "can't be made again") {
+		t.Fatalf("nothing logged:\n%s", logged)
+	}
+	b.srv.service.logUnrepaired(ctx, b.nodeID, fmt.Errorf("a reason quoting %s, %s and %s", nas.Repo, targetPassword, appSecret))
+	if !strings.Contains(logged.String(), "a reason quoting") {
+		t.Fatalf("the quoting reason is not logged:\n%s", logged)
+	}
+	for _, v := range []string{repoPassword, targetPassword, appSecret} {
+		if strings.Contains(logged.String(), v) {
+			t.Errorf("the log holds %q:\n%s", v, logged)
+		}
 	}
 }
