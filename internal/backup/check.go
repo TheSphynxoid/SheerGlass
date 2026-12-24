@@ -94,7 +94,7 @@ func (s *Scheduler) dumpInto(ctx context.Context, j model.BackupJob, t model.Bac
 	}
 	return pipe(ctx,
 		func(ctx context.Context, w io.Writer) error {
-			return s.Restic.Run(ctx, t, []string{"dump", "latest", dumpName(j), "--tag", jobTags(j)}, nil, w)
+			return s.Restic.Run(ctx, t, []string{"dump", "--tag", jobTags(j), "--", "latest", dumpName(j)}, nil, w)
 		},
 		func(ctx context.Context, r io.Reader) error {
 			return s.Exec.ExecInput(ctx, j.Container, cmd, r, out)

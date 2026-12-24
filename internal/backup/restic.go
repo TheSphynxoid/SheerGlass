@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -384,7 +385,12 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 		}
 	}
 	if extra := r.lockArgs(ctx); len(extra) > 0 {
-		args = append(append([]string(nil), args...), extra...)
+		// Options go before a "--": what follows it is positional.
+		at := slices.Index(args, "--")
+		if at < 0 {
+			at = len(args)
+		}
+		args = slices.Concat(args[:at], extra, args[at:])
 	}
 	err = r.Runner.Run(ctx, Cmd{Args: args, Env: env, Stdin: stdin, Stdout: stdout})
 	if err == nil {

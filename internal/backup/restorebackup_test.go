@@ -77,7 +77,7 @@ func TestRestorePostgresFromBackup(t *testing.T) {
 	if got := h.r.sub("snapshots")[0].args; !slices.Equal(got, []string{"snapshots", "--json", "--tag", "org=default,app=galerie,resource=db"}) {
 		t.Errorf("snapshots args %q", got)
 	}
-	if got := h.r.sub("dump")[0].args; !slices.Equal(got, []string{"dump", newSnap, "galerie-db.dump"}) {
+	if got := h.r.sub("dump")[0].args; !slices.Equal(got, []string{"dump", "--", newSnap, "galerie-db.dump"}) {
 		t.Errorf("dump args %q", got)
 	}
 	var restores [][]string

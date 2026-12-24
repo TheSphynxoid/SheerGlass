@@ -101,7 +101,7 @@ func (s *Scheduler) restorePostgresBackup(ctx context.Context, j model.BackupJob
 	if err != nil {
 		return err
 	}
-	err = s.Restic.run(ctx, t, []string{"dump", snap.ID, dumpName(j)}, nil, f)
+	err = s.Restic.run(ctx, t, []string{"dump", "--", snap.ID, dumpName(j)}, nil, f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

@@ -527,7 +527,7 @@ func TestPostgresCheckListsDump(t *testing.T) {
 		t.Errorf("check calls = %+v", cs)
 	}
 	ds := h.r.sub("dump")
-	if len(ds) != 1 || !slices.Equal(ds[0].args, []string{"dump", "latest", "galerie-db.dump", "--tag", "org=default,app=galerie,resource=db"}) {
+	if len(ds) != 1 || !slices.Equal(ds[0].args, []string{"dump", "--tag", "org=default,app=galerie,resource=db", "--", "latest", "galerie-db.dump"}) {
 		t.Errorf("dump calls = %+v", ds)
 	}
 	ex := h.ex.all()

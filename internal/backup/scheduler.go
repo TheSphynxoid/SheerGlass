@@ -197,8 +197,18 @@ func (s *Scheduler) logf(format string, args ...any) {
 
 // SetJobs replaces the jobs (from a newly applied assignment).
 func (s *Scheduler) SetJobs(jobs []model.BackupJob) {
+	var ok []model.BackupJob
+	for _, j := range jobs {
+		// A job's names reach root's tools as arguments: one that isn't a
+		// plain name is no job of this node's.
+		if err := checkJobNames(j); err != nil {
+			s.logf("sheerglass-agent: a backup job is refused: %v", err)
+			continue
+		}
+		ok = append(ok, j)
+	}
 	s.mu.Lock()
-	s.jobs = append([]model.BackupJob(nil), jobs...)
+	s.jobs = ok
 	s.mu.Unlock()
 }
 
@@ -552,6 +562,10 @@ func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 // Backup backs j up to each of its targets, reports the results and
 // returns them.
 func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
+	if err := checkJobNames(j); err != nil {
+		s.logf("sheerglass-agent: a backup job is refused: %v", err)
+		return nil
+	}
 	s.load()
 	s.migrateJobs()
 	return s.backup(ctx, j, "")
