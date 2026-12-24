@@ -375,3 +375,39 @@ func TestPublicNodesIsRefusedUntilBringYourOwnNode(t *testing.T) {
 		t.Errorf("public.nodes=false: %v", err)
 	}
 }
+
+// A domain change onto the public entry's hostname is refused before
+// anything is stored, as a deploy of it is.
+func TestSetDomainRefusesThePublicHostname(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	ctx := context.Background()
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	var stored []string
+	hook := func(stage, app string) {
+		if stage != heldTx {
+			return
+		}
+		o, _ := allApps(f.st, org).Overrides(context.Background(), "shop")
+		for _, v := range o {
+			stored = append(stored, v.Value)
+		}
+	}
+	f.srv.Service().beforeHeldTx.Store(&hook)
+	defer f.srv.Service().beforeHeldTx.Store(nil)
+	_, err := f.owner.SetDomain(ctx, "shop", "web", publicHost, false)
+	wantStatus(t, err, 400)
+	if err == nil || !strings.Contains(err.Error(), "public.hostname") {
+		t.Errorf("err = %v, want the public hostname refused", err)
+	}
+	if o, _ := allApps(f.st, org).Overrides(ctx, "shop"); len(o) != 0 || len(stored) != 0 {
+		t.Errorf("overrides = %+v, stored meanwhile %v", o, stored)
+	}
+	if es := auditActions(t, f, "override.set"); len(es) != 0 {
+		t.Errorf("override.set = %+v", es)
+	}
+}

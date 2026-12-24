@@ -505,7 +505,8 @@ func TestSetDomainRevertsToNoOverride(t *testing.T) {
 	ctx := context.Background()
 	hook := func() { mustSaveSettings(t, f, map[string]any{"ingress.node": "edge"}, false) }
 	f.srv.Service().beforeDeployTx.Store(&hook)
-	if _, err := f.owner.SetDomain(ctx, "galerie", "caddy", "two.example.net", false); err == nil {
+	a := Actor{Org: org, Name: "owner", Account: "acc", Access: testAccess(org, "acc", RoleOwner)}
+	if _, err := f.srv.Service().SetDomain(ctx, a, "galerie", "caddy", "two.example.net", false); err == nil {
 		t.Fatal("set succeeded")
 	}
 	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
@@ -518,5 +519,27 @@ func TestSetDomainRevertsToNoOverride(t *testing.T) {
 	reset := auditActions(t, f, "override.reset")
 	if len(reset) != 1 || reset[0].Data["reverted"] != true || reset[0].Target != "galerie/caddy.expose.domain" {
 		t.Errorf("override.reset = %+v", reset)
+	}
+}
+
+// A redeploy refused because its caller went away still has its override
+// put back: a change given up half-way leaves nothing behind.
+func TestSetDomainRevertsWhenTheCallerLeaves(t *testing.T) {
+	f, _ := cfFixture(t)
+	if _, err := f.owner.SetDomain(context.Background(), "galerie", "caddy", "one.example.net", false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hook := func() { cancel() }
+	f.srv.Service().beforeDeployTx.Store(&hook)
+	defer f.srv.Service().beforeDeployTx.Store(nil)
+	a := Actor{Org: org, Name: "owner", Account: "acc", Access: testAccess(org, "acc", RoleOwner)}
+	if _, err := f.srv.Service().SetDomain(ctx, a, "galerie", "caddy", "two.example.net", false); err == nil {
+		t.Fatal("set succeeded")
+	}
+	o, _ := allApps(f.st, org).Overrides(context.Background(), "galerie")
+	if len(o) != 1 || o[0].Value != "one.example.net" {
+		t.Errorf("overrides = %+v, want one.example.net back", o)
 	}
 }
