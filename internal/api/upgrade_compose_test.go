@@ -171,6 +171,74 @@ func otelMoved(t *testing.T, what string, before, a *model.Assignment) {
 	o.Labels[resolve.LabelConfigHash] = n.Labels[resolve.LabelConfigHash]
 }
 
+// caddyFixed takes back, in a's sg-caddy, what v0.20.2 added to caddy.json:
+// its quiet logs delete the Location header, and a request from a peer other
+// than cloudflared loses Cloudflare's headers (Cf-*). caddy.json is a Reload
+// file: Caddy reloads it, and nothing is recreated. Without those, a's must
+// be before's; it is then given before's bytes, so that the rest of a
+// compares as stored.
+func caddyFixed(t *testing.T, what string, before, a *model.Assignment) {
+	t.Helper()
+	o, ok := container(before, ingress.CaddyName)
+	i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == ingress.CaddyName })
+	if !ok || i < 0 || len(o.Files) != len(a.Containers[i].Files) {
+		return
+	}
+	n := &a.Containers[i]
+	n.Files = slices.Clone(n.Files)
+	for k := range n.Files {
+		if n.Files[k].Path != ingress.CaddyConfigPath || bytes.Equal(n.Files[k].Content, o.Files[k].Content) {
+			continue
+		}
+		var was, now any
+		if json.Unmarshal(o.Files[k].Content, &was) != nil || json.Unmarshal(n.Files[k].Content, &now) != nil {
+			t.Errorf("%s: sg-caddy's caddy.json does not decode", what)
+			return
+		}
+		withoutV0202(now)
+		wb, _ := json.Marshal(was)
+		nb, _ := json.Marshal(now)
+		if !bytes.Equal(wb, nb) {
+			t.Errorf("%s: sg-caddy's caddy.json changed beyond v0.20.2's log and header fixes:\n%s\nwas\n%s", what, nb, wb)
+			return
+		}
+		n.Files[k].Content = o.Files[k].Content
+	}
+}
+
+// withoutV0202 takes v0.20.2's additions out of a decoded caddy.json.
+func withoutV0202(conf any) {
+	m, _ := conf.(map[string]any)
+	logging, _ := m["logging"].(map[string]any)
+	logs, _ := logging["logs"].(map[string]any)
+	for _, l := range logs {
+		enc, _ := l.(map[string]any)["encoder"].(map[string]any)
+		if fields, ok := enc["fields"].(map[string]any); ok {
+			delete(fields, "resp_headers>Location")
+		}
+	}
+	apps, _ := m["apps"].(map[string]any)
+	http, _ := apps["http"].(map[string]any)
+	servers, _ := http["servers"].(map[string]any)
+	for _, srv := range servers {
+		routes, _ := srv.(map[string]any)["routes"].([]any)
+		for _, r := range routes {
+			hs, _ := r.(map[string]any)["handle"].([]any)
+			for _, h := range hs {
+				req, _ := h.(map[string]any)["request"].(map[string]any)
+				del, ok := req["delete"].([]any)
+				if !ok {
+					continue
+				}
+				req["delete"] = slices.DeleteFunc(slices.Clone(del), func(x any) bool {
+					s, _ := x.(string)
+					return strings.HasPrefix(s, "Cf-")
+				})
+			}
+		}
+	}
+}
+
 func sameContainers(t *testing.T, what string, before, a *model.Assignment, except map[string]bool) {
 	t.Helper()
 	bn, an := containerNames(before), containerNames(a)
@@ -272,6 +340,7 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 		// network's app, so its config file (and with it its hash) moves
 		// once. Only those may move; the rest of it is checked as stored.
 		otelMoved(t, what, &old, &a)
+		caddyFixed(t, what, &old, &a)
 		sameContainers(t, what, &old, &a, map[string]bool{telemetry.OtelName: true})
 		for _, p := range []struct {
 			part     string
@@ -287,8 +356,10 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 			t.Errorf("%s: not the stored assignment (%v):\nstored %s\nfresh  %s", what, err, ob, nb)
 		}
 	}
+	freshBox := plainView(fresh[box])
+	caddyFixed(t, "sg-caddy", before[box], &freshBox)
 	oc, _ := container(before[box], ingress.CaddyName)
-	nc, ok := container(fresh[box], ingress.CaddyName)
+	nc, ok := container(&freshBox, ingress.CaddyName)
 	if !ok || len(nc.Files) != len(oc.Files) {
 		t.Fatalf("sg-caddy's files: %d, were %d", len(nc.Files), len(oc.Files))
 	}
@@ -322,6 +393,7 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 	for _, id := range ids {
 		o, a := plainView(before[id]), plainView(after[id])
 		otelMoved(t, "first start of "+id, &o, &a)
+		caddyFixed(t, "first start of "+id, &o, &a)
 		if same, err := sameAssignment(&o, &a); err != nil || !same {
 			t.Errorf("stored assignment of %s changed at the first start", id)
 		}
