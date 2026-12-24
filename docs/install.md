@@ -3389,6 +3389,15 @@ the remote's name, and restart the agent:
 backup_hosts: {gdrive: www.googleapis.com, offsite: jump.example.net}
 ```
 
+On every node, from v0.20.2, an `rclone:` repository must name a remote of
+rclone's config (`rclone:<name>:<path>`, the name of letters, digits, `_`,
+`.` and `-`): a remote given on the spot (`rclone::sftp,host=...`) or a name
+with options (`rclone:offsite,ssh=...:path`) is refused, as rclone could be
+made to run a program as root. Put such options in the remote's section of
+root's `rclone.conf` instead. A backup job's names (organisation, app,
+resource, container, user, database) are plain names too, or the node runs no
+such job.
+
 The host so named is checked as any other: a backup into a pinned range is
 still refused. The control plane's own backups are not checked this
 way; a pin over its target, made before it, is reported as below.

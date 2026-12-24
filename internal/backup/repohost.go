@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"strings"
 )
 
@@ -106,6 +107,27 @@ type RepoHosts struct {
 
 // declareHint is how an operator names a host no tool can tell.
 const declareHint = "; name the host it reaches under backup_hosts in the node's agent.yaml"
+
+// rcloneName is the name of a remote in rclone's config as a node takes it:
+// no leading -, and none of the , = : or space of a remote given on the spot
+// or of options added to a name (rclone's connection strings), which can
+// make rclone run a program.
+var rcloneName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
+// RcloneRemoteOK refuses an rclone: repository unless its remote is a name of
+// rclone's config (rcloneName); any other repository passes. The error never
+// repeats the repository.
+func RcloneRemoteOK(repo string) error {
+	scheme, rest, _ := strings.Cut(repo, ":")
+	if scheme != "rclone" {
+		return nil
+	}
+	name, _, _ := strings.Cut(rest, ":")
+	if !rcloneName.MatchString(name) {
+		return errors.New("an rclone repository must name a remote of rclone's config (letters, digits, _ . -): one given on the spot, or with options in its name, is refused")
+	}
+	return nil
+}
 
 // rcloneWraps are the rclone backends whose "remote" is another remote (or
 // a local path) that they reach through.

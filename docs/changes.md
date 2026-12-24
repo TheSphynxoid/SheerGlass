@@ -62,6 +62,12 @@ release you know. The whole story of a release is in
   another disk gets that node's applies refused: replace the link with a bind
   mount of the disk's folder at that path (see "A volume's directory is its
   own" in docs/install.md).
+- On every node, an `rclone:` backup repository must name a remote of
+  rclone's config: one given on the spot (`rclone::backend,...`) or with
+  options in its name (`name,opt=...`) is refused. Move those options into
+  the remote's section of root's `rclone.conf`. A backup job whose names are
+  not plain names (one beginning with `-`, or holding `/ , =` or a space) is
+  not run.
 - A node passes a container's log driver to Docker only as SheerGlass sets
   it: `json-file` and `local` with their size caps, and `fluentd` to a port on
   the node's loopback (sg-otel). An assignment with any other driver or option

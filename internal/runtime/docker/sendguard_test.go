@@ -185,3 +185,31 @@ func TestAliasesAndRemotesAreToldNotRefused(t *testing.T) {
 		t.Errorf("a remote that can't be told: %v, want it to say how to name its host", err)
 	}
 }
+
+// An rclone repository goes only to a remote rclone's config names: one
+// given on the spot (":backend,..."), or with options in its name
+// ("name,opt=value"), may make rclone run a program as root, and is refused
+// on every node, whatever its networks pin.
+func TestRcloneRemoteOnlyByItsConfiguredName(t *testing.T) {
+	ctx := context.Background()
+	d, _ := reachDriver(t, map[string]string{"backup.lan": "10.99.0.4"}) // nothing pinned
+	for repo, refused := range map[string]bool{
+		"rclone:offsite:restic":               false,
+		"rclone:offsite:a,b=c":                false, // a path may hold them
+		"rclone::sftp,ssh=/tmp/x,host=h:path": true,
+		"rclone::local:/srv":                  true,
+		"rclone:offsite,ssh=/tmp/x:restic":    true,
+		"rclone:offsite,command=x:restic":     true,
+		"rclone:-x:restic":                    true,
+		"rclone:off site:restic":              true,
+		"rest:http://backup.lan:8000/r":       false,
+	} {
+		err := d.RepoOK(ctx, repo)
+		if refused != (err != nil) {
+			t.Errorf("%s: %v, want refused %v", repo, err, refused)
+		}
+		if err != nil && strings.Contains(err.Error(), "/tmp/x") {
+			t.Errorf("%s: the refusal repeats the option: %v", repo, err)
+		}
+	}
+}

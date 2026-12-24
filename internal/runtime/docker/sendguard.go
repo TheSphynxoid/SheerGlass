@@ -194,8 +194,12 @@ func (d *Driver) registryOK(ctx context.Context, ref string) error {
 
 // RepoOK is sendsTo for a restic repository's host (backup.Restic.Allow):
 // a repository whose host can't be told is refused while a network on the
-// node pins a range.
+// node pins a range. An rclone remote not named in rclone's config is
+// refused on every node (backup.RcloneRemoteOK).
 func (d *Driver) RepoOK(ctx context.Context, repo string) error {
+	if err := backup.RcloneRemoteOK(repo); err != nil {
+		return fmt.Errorf("the backup repository: %w: %w", errSendRefused, err)
+	}
 	g, err := d.guarded(ctx)
 	if err != nil || len(g.ranges) == 0 {
 		return err
