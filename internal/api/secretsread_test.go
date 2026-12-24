@@ -290,6 +290,12 @@ func TestEveryWayToASecretNeedsTheProof(t *testing.T) {
 	run := RunRequest{Service: "api", Command: []string{"printenv", "EXTRA"}, Secrets: []string{"EXTRA"}}
 	paths := map[string]func(Actor) error{
 		"a run given secrets": func(a Actor) error { _, err := w.svc.StartRun(ctx, a, "galerie", run); return err },
+		"a run given none, of a service whose env holds secrets": func(a Actor) error {
+			r := run
+			r.Secrets = nil
+			_, err := w.svc.StartRun(ctx, a, "galerie", r)
+			return err
+		},
 		"a token with the secrets scope": func(a Actor) error {
 			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "s", Scopes: []Scope{ScopeSecrets}})
 			return err
@@ -334,10 +340,8 @@ func TestEveryWayToASecretNeedsTheProof(t *testing.T) {
 		},
 	}
 	free := map[string]func(Actor) error{
-		"a run given none": func(a Actor) error {
-			r := run
-			r.Secrets = nil
-			_, err := w.svc.StartRun(ctx, a, "galerie", r)
+		"a run given none, of a service whose env holds none": func(a Actor) error {
+			_, err := w.svc.StartRun(ctx, a, "galerie", RunRequest{Service: "web", Command: []string{"printenv"}})
 			return err
 		},
 		"a read token": func(a Actor) error {

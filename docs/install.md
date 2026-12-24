@@ -761,7 +761,8 @@ proof covers, in the web UI:
 - showing a secret's value, and downloading an app's secrets as a `.env` file
   (its Env page);
 - querying a database (its Resources page), and copying files out of a volume;
-- a run given secrets (Run a command, with a secret ticked), and reading the
+- a run given secrets (Run a command, with a secret ticked) or of a service
+  whose env holds secrets, and reading the
   output of a run whose env holds secrets or of a database query;
 - making a token, an integration token or an agent's access whose scopes
   include `secrets` or `admin`, which could read the values on their own, and
@@ -787,9 +788,9 @@ It doesn't cover:
 
 - a token's own use, and so the CLI and the API: a token is a credential of
   its own, and is never asked;
-- what an app's own code does with its secrets: a deploy, a scheduled or
-  started job and a run given none still run with the service's env, so a
-  deployer's command or image can print or send it;
+- what an app's own code does with its secrets: a deploy and a scheduled or
+  started job still run with the service's env, so a deployer's image can
+  print or send it;
 - an app's logs, and the output of a run whose service holds no secret now:
   `logs.read` is a deployer's, who holds no `secrets.read`, so the proof
   could not keep from them what an app prints (keep secrets out of what an
