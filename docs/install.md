@@ -5360,6 +5360,19 @@ refuses its whole assignment, with the reason, and changes nothing. Keep
 the list empty (the default) unless you need it, and change the entry when
 you change `telemetry.images.otel`.
 
+`docker_socket_images` pins the image, and only the image: the control
+plane still sends the rest of the container that gets the socket, its
+command and entrypoint, its environment, its files and its other mounts.
+An image's own program can be swapped for any command it holds (a shell, in
+most images), so a node that names an image there gives the socket, and with
+it root on the node, to whoever can send that node its assignment: the
+server's own user, someone who took the server over, or whoever answers for
+it to a node that polls over plain http. On that node you are back to what
+v0.20.2 closed for the others. Name an image there only on a node whose
+control plane you trust as you trust the node, have that node speak https
+to the control plane (`server_pins`), and take the entry out once you no
+longer need the socket.
+
 **Docker daemon settings.** SheerGlass never edits `/etc/docker/daemon.json`,
 never restarts Docker and only touches Docker objects labelled
 `sheerglass.managed=true`. The one exception is
