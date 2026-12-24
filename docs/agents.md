@@ -2144,9 +2144,9 @@ the platform").
 | `service.restarting` | warning | app | More than 3 restarts in 10 minutes. |
 | `service.unhealthy` | warning | app | Its health check has failed for 2 minutes. |
 | `service.recovered` | info | app | Running and healthy again, with no restart in the last 10 minutes. |
-| `backup.failed` | critical | app | A backup or a `backup check` failed. The control plane's own backup is the box's. |
+| `backup.failed` | critical | app | A backup or a `backup check` failed (a check's subject ends in ` (restore check)`). The control plane's own backup is the box's. |
 | `backup.missed` | warning | app | No backup to a target for the schedule's period and 26 hours more. |
-| `backup.recovered` | info | app | The first backup that works after either (a check that passes does not count). |
+| `backup.recovered` | info | app | The first backup that works after either; after a failed check, only the first check that passes. |
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
 | `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again, or it is done with an apply that raised `node.apply_stuck`. |
