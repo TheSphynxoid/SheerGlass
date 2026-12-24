@@ -163,6 +163,13 @@ func reachDriver(t *testing.T, names map[string]string, nets ...network.Inspect)
 		}
 		return nil, errors.New("no such host")
 	}
+	// ssh's config as it comes: an alias is its own host name.
+	d.ToolOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "ssh" && len(args) == 2 && args[0] == "-G" {
+			return []byte("hostname " + args[1] + "\nport 22\n"), nil
+		}
+		return nil, errors.New("no such program")
+	}
 	return d, f
 }
 

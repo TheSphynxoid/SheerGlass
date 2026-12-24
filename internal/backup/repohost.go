@@ -3,8 +3,10 @@ package backup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/url"
+	"os/exec"
 	"strings"
 )
 
@@ -149,13 +151,18 @@ func (h RepoHosts) sshHost(ctx context.Context, alias string) (string, bool, str
 		return d, true, ""
 	}
 	if h.Output == nil {
-		return alias, true, ""
+		return "", false, "ssh can't be asked here where the sftp host " + alias + " goes" + declareHint
 	}
 	out, err := h.Output(ctx, "ssh", "-G", alias)
-	if err != nil {
-		// No ssh to ask: restic can't reach it either. Its name is
-		// resolved as it is.
-		return alias, true, ""
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+		// The alias's own name is never taken for the host: ssh's config
+		// may send it elsewhere.
+		return "", false, "ssh -G took too long to say where the sftp host " + alias + " goes" + declareHint
+	case errors.Is(err, exec.ErrNotFound):
+		return "", false, "there is no ssh on this node to say where the sftp host " + alias + " goes" + declareHint
+	case err != nil:
+		return "", false, "ssh -G could not say where the sftp host " + alias + " goes" + declareHint
 	}
 	host := alias
 	for line := range strings.Lines(string(out)) {

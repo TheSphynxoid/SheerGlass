@@ -90,3 +90,24 @@ func TestHostsBehindAliasesAndRemotes(t *testing.T) {
 		}
 	}
 }
+
+// When ssh -G can't say where an alias goes (it fails, or runs out of time),
+// the host is not known: the alias's own name is never taken for it.
+func TestAliasIsNotTheHostWhenSSHCantSay(t *testing.T) {
+	for why, err := range map[string]error{
+		"fails":     errors.New("exit status 255"),
+		"times out": context.DeadlineExceeded,
+	} {
+		h := RepoHosts{
+			Getenv: func(string) string { return "" },
+			Output: func(context.Context, string, ...string) ([]byte, error) { return nil, err },
+		}
+		host, known, reason := h.Host(context.Background(), "sftp:backupbox:/srv/restic")
+		if known || host != "" {
+			t.Errorf("ssh -G %s: host %q, known %v", why, host, known)
+		}
+		if !strings.Contains(reason, "ssh") || !strings.Contains(reason, "backup_hosts") {
+			t.Errorf("ssh -G %s: reason %q", why, reason)
+		}
+	}
+}

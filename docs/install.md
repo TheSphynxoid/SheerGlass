@@ -3372,8 +3372,10 @@ own config (`ssh -G <alias>`, as root, as restic runs ssh), and behind an
 `smb`, `webdav`, `http`, `s3` with an `endpoint`, `swift` and `b2` remotes,
 and through `crypt`, `alias`, `chunker`, `compress`, `hasher` and `cache`
 remotes to the one they wrap). Where neither can tell it (an alias reached
-through a `ProxyCommand` or `ProxyJump`, a cloud remote such as Google
-Drive, an `s3` remote without an `endpoint`), the refusal says why; name the
+through a `ProxyCommand` or `ProxyJump`, an `ssh -G` that fails or takes
+more than 10 seconds, a cloud remote such as Google Drive, an `s3` remote
+without an `endpoint`), the refusal says why; the alias's own name is never
+taken for its host. Name the
 host it reaches in that node's `/etc/sheerglass/agent.yaml`, by the alias or
 the remote's name, and restart the agent:
 

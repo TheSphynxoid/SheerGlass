@@ -238,7 +238,11 @@ func RunTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 	var out limitedBuffer
 	out.max = toolOutputMax
 	cmd.Stdout = &out
+	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil { // ran out of time: said so, not as a failure of the tool
+			return nil, fmt.Errorf("%s: %w", name, ctx.Err())
+		}
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if out.over {
