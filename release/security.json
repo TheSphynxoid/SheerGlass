@@ -478,7 +478,7 @@
       "severity": "high",
       "title": "A node could bind a host directory through a link in another volume",
       "allows": "A node's agent made, bound and restored into a volume's directory by its path without refusing links, and let one volume lie inside another. Whoever answers for the control plane could have a container write a link in its volume, or a restore put one there, then send a volume whose path goes through it: root on the node then bound any host directory, the whole file system included, read-write into a container.",
-      "do": "Upgrade every node's agent to v0.20.2. Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
+      "do": "Upgrade every node's agent to v0.20.2, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
@@ -488,7 +488,7 @@
       "severity": "low",
       "title": "A node passed any log driver and option from the control plane to Docker",
       "allows": "A node's agent gave Docker the log driver and options the control plane sent, unchecked. Whoever answers for the control plane could have the root daemon write a container's output to any socket of the host, or read host files named in a driver's options. No way to take the host this way is known.",
-      "do": "Upgrade every node's agent to v0.20.2. Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
+      "do": "Upgrade every node's agent to v0.20.2, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
@@ -498,7 +498,7 @@
       "severity": "high",
       "title": "A node passed a backup job's names and an rclone remote to root's restic unchecked",
       "allows": "A node's agent gave restic, as root, a backup job's names as arguments, with no check that none reads as an option, and took an rclone repository given on the spot, with options rclone acts on. Whoever answers for the control plane could have restic or rclone run a program of its choosing as root on the node.",
-      "do": "Upgrade every node's agent to v0.20.2. Until then, keep the control plane's credentials and its connection to the nodes to yourself. An rclone repository then names a remote of root's rclone config, with its options there.",
+      "do": "Upgrade every node's agent to v0.20.2, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, keep the control plane's credentials and its connection to the nodes to yourself. An rclone repository then names a remote of root's rclone config, with its options there.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
