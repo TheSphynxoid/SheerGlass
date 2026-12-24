@@ -90,6 +90,12 @@ type Driver struct {
 	Resolvers  func(ctx context.Context) ([]netip.Addr, error)
 	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
 	Getenv     func(string) string
+	// ToolOutput runs ssh -G and rclone config dump to tell the host behind
+	// a backup target's sftp host alias or rclone remote (backup.RepoHosts);
+	// BackupHosts names it where they can't (agent.yaml backup_hosts). New
+	// sets ToolOutput (RunTool); nil (tests) asks no tool.
+	ToolOutput  func(ctx context.Context, name string, args ...string) ([]byte, error)
+	BackupHosts map[string]string
 	// PullStall and PullMax are a pull's deadlines, of progress and in all
 	// (pull.go; DefaultPullStall and DefaultPullMax when 0), kept by Clock
 	// (clock.Real when nil).
@@ -170,6 +176,7 @@ func New(dataRoot string) (*Driver, error) {
 	d.HostNets = ReadHostNets
 	d.Resolvers = ReadResolvers
 	d.LookupHost = LookupHost
+	d.ToolOutput = RunTool
 	return d, nil
 }
 

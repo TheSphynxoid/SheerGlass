@@ -1,13 +1,16 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/client"
 
@@ -197,16 +200,68 @@ func (d *Driver) RepoOK(ctx context.Context, repo string) error {
 	if err != nil || len(g.ranges) == 0 {
 		return err
 	}
-	getenv := d.Getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	h, known := backup.RepoHost(repo, getenv)
+	h, known, why := d.repoHosts().Host(ctx, repo)
 	if !known {
 		if !g.pinned {
 			return nil
 		}
-		return fmt.Errorf("the backup repository: %w: its host can't be told, and a network on the node pins a range", errSendRefused)
+		return fmt.Errorf("the backup repository: %w: its host can't be told (%s), and a network on the node pins a range", errSendRefused, why)
 	}
 	return d.sendsTo(ctx, "the backup server "+h, h, g)
+}
+
+// repoHosts tells the hosts of backup repositories as the driver is set up
+// to (ToolOutput, BackupHosts, Getenv).
+func (d *Driver) repoHosts() backup.RepoHosts {
+	getenv := d.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return backup.RepoHosts{Getenv: getenv, Output: d.ToolOutput, Declared: d.BackupHosts}
+}
+
+// toolTimeout bounds one run of a local tool (RunTool), and toolOutputMax
+// what of its output is read.
+const (
+	toolTimeout   = 10 * time.Second
+	toolOutputMax = 4 << 20
+)
+
+// RunTool runs a local program by name, without a shell, with the agent's
+// environment, and returns what it printed on its standard output, at most
+// toolOutputMax. Its standard error is dropped: nothing of a tool's config
+// is said.
+func RunTool(ctx context.Context, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	var out limitedBuffer
+	out.max = toolOutputMax
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if out.over {
+		return nil, fmt.Errorf("%s: its output is too large", name)
+	}
+	return out.b.Bytes(), nil
+}
+
+// limitedBuffer keeps the first max bytes written to it, and says when
+// more came.
+type limitedBuffer struct {
+	b    bytes.Buffer
+	max  int
+	over bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.max - l.b.Len(); len(p) > room {
+		l.over = true
+		if room > 0 {
+			l.b.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return l.b.Write(p)
 }

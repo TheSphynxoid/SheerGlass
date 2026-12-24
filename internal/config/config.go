@@ -209,6 +209,12 @@ type Agent struct {
 	// failed (a Go duration such as 6h; at least a minute). 0: the default,
 	// backup.DefaultJobTimeout.
 	BackupTimeout time.Duration `yaml:"backup_timeout"`
+	// BackupHosts names the host a backup target's sftp host alias or
+	// rclone remote reaches, by the alias or the remote's name, where ssh's
+	// or rclone's own config can't tell it (a ProxyCommand, a cloud
+	// remote): on a node where a network pins a range, a repository whose
+	// host can't be told is never sent to.
+	BackupHosts map[string]string `yaml:"backup_hosts"`
 }
 
 // LegacyPath returns the yaml path in sheerglassd.yaml of a setting key
@@ -373,6 +379,11 @@ func LoadAgent(path string) (*Agent, error) {
 	for _, img := range a.DockerSocketImages {
 		if img == "" || strings.ContainsFunc(img, unicode.IsSpace) {
 			return nil, fmt.Errorf("agent config: docker_socket_images entry %q must be an image reference", img)
+		}
+	}
+	for name, host := range a.BackupHosts {
+		if name == "" || host == "" || strings.ContainsFunc(name+host, unicode.IsSpace) || strings.ContainsAny(host, "/@") {
+			return nil, fmt.Errorf("agent config: backup_hosts entry %q: %q must map a name to a host name or address", name, host)
 		}
 	}
 	if a.BackupTimeout != 0 && a.BackupTimeout < time.Minute {

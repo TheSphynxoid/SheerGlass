@@ -48,6 +48,16 @@ restic_path: restic
 # target needs longer. A Go duration, at least 1m. (default: 6h)
 backup_timeout: 6h
 
+# On a node where a network pins an address range (the ingress node's
+# sg-edge always does), the agent sends a backup only to a host it can
+# tell is outside those ranges. It tells the host behind an sftp host alias
+# by ssh's own config (ssh -G) and behind an rclone remote by rclone's
+# (rclone config dump). Where they can't (a ProxyCommand or ProxyJump, a
+# cloud remote such as Google Drive), name the host it reaches here, by the
+# alias or the remote's name, for example
+#   backup_hosts: {gdrive: www.googleapis.com}
+backup_hosts: {}
+
 # The host rsync binary `sheerglass resource import volume` runs (installed
 # by the owner). (default: rsync)
 rsync_path: rsync

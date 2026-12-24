@@ -205,6 +205,8 @@ func runRun(args []string) error {
 	rt.AuthFile = cfg.RegistryAuthFile
 	// The Docker socket goes only into the images this node names.
 	rt.SocketImages = cfg.DockerSocketImages
+	// Where ssh's and rclone's config can't tell a backup target's host.
+	rt.BackupHosts = cfg.BackupHosts
 	// What the driver made and was told, kept with the node's state.
 	rt.RecordFile = filepath.Join(cfg.StateDir, "containers.json")
 	rt.Logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }

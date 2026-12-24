@@ -587,7 +587,9 @@ pin over its addresses, routes or gateways, its other networks, the control
 plane's address and backup target, or what it reaches through a gateway: its
 DNS resolvers, its backup targets' hosts and its registries', resolved when
 it checks (one of your organisation's it can't resolve, or a backup target
-whose host it can't tell, such as `rclone:`, refuses your pins there). The
+whose host it can't tell, such as an `rclone:` remote rclone's own config
+names no host for, refuses your pins there; an operator names it under
+`backup_hosts` in the node's `agent.yaml`). The
 node sends no pull, login or backup to an address inside the range of any
 app network on it, pinned or not: an app whose registry is there is held
 back with that reason. A held app is

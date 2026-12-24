@@ -18,7 +18,6 @@ import (
 
 	"github.com/moby/moby/client"
 
-	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -83,10 +82,7 @@ func (d *Driver) readReached(ctx context.Context, a *model.Assignment) ([]reache
 		r.orgs[org] = true
 	}
 	unknown := map[string]error{}
-	getenv := d.Getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
+	repoHosts := d.repoHosts()
 	for _, r := range a.Reaches {
 		if r.Host == "" {
 			return nil, nil, fmt.Errorf("%w: %s", errReachUnknown, r.What)
@@ -95,7 +91,7 @@ func (d *Driver) readReached(ctx context.Context, a *model.Assignment) ([]reache
 	}
 	for _, j := range a.Backups {
 		for _, t := range j.Targets {
-			h, known := backup.RepoHost(t.Repo, getenv)
+			h, known, _ := repoHosts.Host(ctx, t.Repo)
 			if !known {
 				if _, ok := unknown[j.Org]; !ok {
 					unknown[j.Org] = fmt.Errorf("%w: the host of backup target %s", errReachUnknown, t.Name)

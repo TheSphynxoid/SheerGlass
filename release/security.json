@@ -302,6 +302,16 @@
       "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-031",
+      "severity": "medium",
+      "title": "Backups to an rclone remote or an ssh alias stopped on the ingress node",
+      "allows": "On a node where a network pins an address range, which the ingress node's sg-edge always does, every backup to an rclone: remote or to an sftp: host alias of ssh's config was refused, as their host could not be told. The node's apps were then no longer backed up there, at every run, until the target was changed.",
+      "do": "Upgrade every node's agent to v0.20.2. The node then tells such a host by ssh's and rclone's own config; one they can't tell is named under backup_hosts in agent.yaml. Until then, back that node's apps up to a target whose URL names its host, such as a rest: one.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }

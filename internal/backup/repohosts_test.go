@@ -1,0 +1,92 @@
+package backup
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// tools answers ssh -G and rclone config dump as the node's own would.
+func tools(ssh map[string]string, rclone string) func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "ssh" && len(args) == 2 && args[0] == "-G":
+			if out, ok := ssh[args[1]]; ok {
+				return []byte(out), nil
+			}
+			return []byte("hostname " + args[1] + "\nport 22\n"), nil
+		case name == "rclone" && slices.Equal(args, []string{"config", "dump"}):
+			return []byte(rclone), nil
+		}
+		return nil, errors.New("no such program")
+	}
+}
+
+const rcloneDump = `{
+ "offsite": {"type": "sftp", "host": "files.example.net", "user": "u", "pass": "s3cr3t-obscured"},
+ "dav": {"type": "webdav", "url": "https://dav.example.net/remote.php", "pass": "s3cr3t-obscured"},
+ "minio": {"type": "s3", "provider": "Minio", "endpoint": "http://10.99.0.4:9000", "secret_access_key": "s3cr3t"},
+ "aws": {"type": "s3", "provider": "AWS"},
+ "vault": {"type": "crypt", "remote": "offsite:sealed", "password": "s3cr3t-obscured"},
+ "loop": {"type": "alias", "remote": "loop:x"},
+ "disk": {"type": "local"},
+ "gdrive": {"type": "drive", "token": "{\"access_token\":\"s3cr3t\"}"}
+}`
+
+// The host behind an sftp host alias is what ssh's own config makes of it
+// (ssh -G), and behind an rclone remote what rclone's config names, through
+// a crypt or alias remote too. One that can't be told says why, and one the
+// node's agent.yaml names (backup_hosts) is told so. Nothing of a tool's
+// config is said but the host.
+func TestHostsBehindAliasesAndRemotes(t *testing.T) {
+	h := RepoHosts{
+		Getenv: func(string) string { return "" },
+		Output: tools(map[string]string{
+			"backupbox": "user root\nhostname 10.50.0.9\nport 2222\n",
+			"hidden":    "hostname hidden\nproxycommand ssh -W %h:%p jump\n",
+			"jumped":    "hostname inner.lan\nproxyjump bastion.example.net\n",
+		}, rcloneDump),
+		Declared: map[string]string{"gdrive": "www.googleapis.com", "hidden": "relay.example.net"},
+	}
+	ctx := context.Background()
+	for repo, want := range map[string]string{
+		"sftp:backupbox:/srv/restic":       "10.50.0.9",
+		"sftp:u@backupbox:/srv/restic":     "10.50.0.9",
+		"sftp:u@far.lan:/srv":              "far.lan",
+		"sftp:hidden:/srv":                 "relay.example.net", // declared
+		"rclone:offsite:restic":            "files.example.net",
+		"rclone:dav:restic":                "dav.example.net",
+		"rclone:minio:bucket/restic":       "10.99.0.4",
+		"rclone:vault:restic":              "files.example.net",
+		"rclone:disk:/mnt/backup":          "",
+		"rclone:gdrive:restic":             "www.googleapis.com", // declared
+		"rest:https://backup.example.net/": "backup.example.net",
+	} {
+		got, known, why := h.Host(ctx, repo)
+		if !known || got != want {
+			t.Errorf("%s: %q, known %v (%s), want %q", repo, got, known, why, want)
+		}
+	}
+	for repo, wantWhy := range map[string]string{
+		"sftp:jumped:/srv":      "ProxyJump",
+		"rclone:aws:bucket":     "endpoint",
+		"rclone:loop:x":         "remote",
+		"rclone:nowhere:x":      "rclone's config",
+		"rclone::s3,x=y:bucket": "rclone",
+		"sftp:-oProxyCommand=x": "",
+	} {
+		got, known, why := h.Host(ctx, repo)
+		if known {
+			t.Errorf("%s: told %q, want it unknown", repo, got)
+			continue
+		}
+		if !strings.Contains(why, wantWhy) || !strings.Contains(why, "backup_hosts") {
+			t.Errorf("%s: why %q, want it to name %q and backup_hosts", repo, why, wantWhy)
+		}
+		if strings.Contains(why, "s3cr3t") {
+			t.Errorf("%s: why %q holds a secret of the tool's config", repo, why)
+		}
+	}
+}

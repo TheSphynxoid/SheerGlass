@@ -209,6 +209,20 @@ func TestLoadAgentBackupTimeout(t *testing.T) {
 	}
 }
 
+// backup_hosts maps an sftp host alias or an rclone remote to its host.
+func TestLoadAgentBackupHosts(t *testing.T) {
+	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_hosts: {gdrive: www.googleapis.com}\n"))
+	if err != nil || a.BackupHosts["gdrive"] != "www.googleapis.com" {
+		t.Fatalf("backup_hosts = %v, %v", a, err)
+	}
+	for _, bad := range []string{"{gdrive: ''}", "{gdrive: 'https://x/y'}", "{gdrive: 'a b'}"} {
+		if _, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\nbackup_hosts: "+bad+"\n")); err == nil ||
+			!strings.Contains(err.Error(), "backup_hosts") {
+			t.Errorf("%s: err = %v", bad, err)
+		}
+	}
+}
+
 func TestLoadAgentRegistryAuthFile(t *testing.T) {
 	a, err := LoadAgent(write(t, "node_name: n1\nserver: http://s\ndata_root: /srv/sg\n"))
 	if err != nil {

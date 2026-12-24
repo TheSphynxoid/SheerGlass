@@ -28,6 +28,12 @@ release you know. The whole story of a release is in
   before for good; a new deploy of the app goes on. An update whose new
   container was ready is never undone later: a leftover old container is
   removed, never started again.
+- On a node where a network pins a range (the ingress node's `sg-edge`
+  always does), a backup to an `sftp:` host alias or an `rclone:` remote is
+  sent once the node tells its host by ssh's or rclone's own config, where
+  it was refused before. One they can't tell (a `ProxyCommand`, a cloud
+  remote) is still refused, with the reason: an operator names its host
+  under `backup_hosts` in that node's `agent.yaml`.
 
 ## v0.20.1
 

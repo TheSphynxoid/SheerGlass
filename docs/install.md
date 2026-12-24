@@ -3285,7 +3285,25 @@ choice, and one made before v0.20.0 may be a pin's), nor, while one of those net
 before v0.20.0, until the node has applied its spec), to a host that can't
 be resolved or told. That
 app is held back, or that backup fails, with the reason, until the pin or
-the address changes. The control plane's own backups are not checked this
+the address changes. The ingress node's `sg-edge` always pins
+`ingress.edge_subnet`, so this holds on that node whatever the apps pin.
+From v0.20.2 the node tells the host behind an `sftp:` host alias by ssh's
+own config (`ssh -G <alias>`, as root, as restic runs ssh), and behind an
+`rclone:` remote by rclone's (`rclone config dump`, for `sftp`, `ftp`,
+`smb`, `webdav`, `http`, `s3` with an `endpoint`, `swift` and `b2` remotes,
+and through `crypt`, `alias`, `chunker`, `compress`, `hasher` and `cache`
+remotes to the one they wrap). Where neither can tell it (an alias reached
+through a `ProxyCommand` or `ProxyJump`, a cloud remote such as Google
+Drive, an `s3` remote without an `endpoint`), the refusal says why; name the
+host it reaches in that node's `/etc/sheerglass/agent.yaml`, by the alias or
+the remote's name, and restart the agent:
+
+```yaml
+backup_hosts: {gdrive: www.googleapis.com, offsite: jump.example.net}
+```
+
+The host so named is checked as any other: a backup into a pinned range is
+still refused. The control plane's own backups are not checked this
 way; a pin over its target, made before it, is reported as below.
 A pin it refuses is not made: the app it belongs to is held back as it was,
 its deploy fails with the reason, and the node applies every other app (see

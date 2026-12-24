@@ -136,3 +136,52 @@ func TestGatewayOfANetworkIsTheNode(t *testing.T) {
 		}
 	}
 }
+
+// On a node where a network pins a range (sg-edge, on the ingress node, is
+// one), an sftp host alias and an rclone remote are sent to once their real
+// host is told: by ssh's and rclone's own config, or by agent.yaml's
+// backup_hosts. Into the range they are refused as any host is; one that
+// can't be told is refused with what keeps it so and how to name it.
+func TestAliasesAndRemotesAreToldNotRefused(t *testing.T) {
+	ctx := context.Background()
+	names := map[string]string{"files.example.net": "203.0.113.9", "far.lan": "10.50.0.9", "inside.lan": "10.99.0.4"}
+	d, _ := reachDriver(t, names, pinnedNet())
+	d.ToolOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "ssh":
+			switch args[1] {
+			case "backupbox":
+				return []byte("hostname far.lan\n"), nil
+			case "sneaky":
+				return []byte("hostname inside.lan\n"), nil
+			}
+			return []byte("hostname " + args[1] + "\n"), nil
+		case "rclone":
+			return []byte(`{"offsite": {"type": "sftp", "host": "files.example.net", "pass": "hunter2"},
+				"inner": {"type": "sftp", "host": "inside.lan"},
+				"gdrive": {"type": "drive", "token": "hunter2"},
+				"photos": {"type": "drive", "token": "hunter2"}}`), nil
+		}
+		return nil, errors.New("no such program")
+	}
+	d.BackupHosts = map[string]string{"gdrive": "files.example.net"}
+	for repo, refused := range map[string]bool{
+		"sftp:backupbox:/srv/restic": false,
+		"sftp:sneaky:/srv/restic":    true,
+		"rclone:offsite:restic":      false,
+		"rclone:inner:restic":        true,
+		"rclone:gdrive:restic":       false,
+		"rclone:photos:restic":       true,
+	} {
+		err := d.RepoOK(ctx, repo)
+		if refused != errors.Is(err, errSendRefused) {
+			t.Errorf("%s: %v, refused %v", repo, err, refused)
+		}
+		if err != nil && strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the refusal holds a secret of rclone's config: %v", repo, err)
+		}
+	}
+	if err := d.RepoOK(ctx, "rclone:photos:restic"); err == nil || !strings.Contains(err.Error(), "backup_hosts") {
+		t.Errorf("a remote that can't be told: %v, want it to say how to name its host", err)
+	}
+}

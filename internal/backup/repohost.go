@@ -1,6 +1,8 @@
 package backup
 
 import (
+	"context"
+	"encoding/json"
 	"net"
 	"net/url"
 	"strings"
@@ -80,4 +82,187 @@ func urlHost(s string) (string, bool) {
 		return "", false
 	}
 	return u.Hostname(), true
+}
+
+// RepoHosts tells the host restic reaches for a repository whose URL names
+// it only by a name in a local tool's config: an sftp host alias of ssh's
+// config (what `ssh -G` makes of it), or an rclone remote (what `rclone
+// config dump` gives for it, through crypt, alias and like remotes that
+// wrap another). The tools run as the node's agent, as restic runs them for
+// a backup. Where neither can tell, Declared (agent.yaml backup_hosts)
+// names the host. Nothing of a tool's config but the host is kept or said.
+type RepoHosts struct {
+	Getenv func(string) string
+	// Output runs a local program without a shell and returns what it
+	// printed; nil consults no tool, and an alias or a remote is then
+	// told only by Declared.
+	Output func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// Declared maps an sftp host alias or an rclone remote's name to the
+	// host it reaches (agent.yaml backup_hosts).
+	Declared map[string]string
+}
+
+// declareHint is how an operator names a host no tool can tell.
+const declareHint = "; name the host it reaches under backup_hosts in the node's agent.yaml"
+
+// rcloneWraps are the rclone backends whose "remote" is another remote (or
+// a local path) that they reach through.
+var rcloneWraps = map[string]bool{"crypt": true, "alias": true, "chunker": true, "compress": true, "hasher": true, "cache": true}
+
+// Host is RepoHost for repo, an sftp host alias and an rclone remote told
+// as above. Unknown, why says what keeps the host from being told and how
+// to name it.
+func (h RepoHosts) Host(ctx context.Context, repo string) (host string, known bool, why string) {
+	getenv := h.Getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	host, known = RepoHost(repo, getenv)
+	scheme, rest, _ := strings.Cut(repo, ":")
+	switch {
+	case !isURL(repo):
+		return host, known, ""
+	case scheme == "sftp" && known:
+		return h.sshHost(ctx, host)
+	case scheme == "rclone":
+		name, _, _ := strings.Cut(rest, ":")
+		if d := h.Declared[name]; d != "" && name != "" {
+			return d, true, ""
+		}
+		if name == "" {
+			return "", false, "an rclone remote given on the spot names no host rclone's config holds" + declareHint
+		}
+		return h.rcloneHost(ctx, name)
+	case !known:
+		return "", false, "its host can't be told from the repository" + declareHint
+	}
+	return host, known, ""
+}
+
+// sshHost is the host ssh connects to for the sftp host alias, by its
+// config (ssh -G). A URL's host (sftp://) goes through ssh's config too.
+func (h RepoHosts) sshHost(ctx context.Context, alias string) (string, bool, string) {
+	if strings.HasPrefix(alias, "-") {
+		return "", false, "an sftp host may not begin with -" + declareHint
+	}
+	if d := h.Declared[alias]; d != "" {
+		return d, true, ""
+	}
+	if h.Output == nil {
+		return alias, true, ""
+	}
+	out, err := h.Output(ctx, "ssh", "-G", alias)
+	if err != nil {
+		// No ssh to ask: restic can't reach it either. Its name is
+		// resolved as it is.
+		return alias, true, ""
+	}
+	host := alias
+	for line := range strings.Lines(string(out)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), " ")
+		v = strings.TrimSpace(v)
+		switch strings.ToLower(k) {
+		case "hostname":
+			if v != "" {
+				host = v
+			}
+		case "proxycommand":
+			if v != "" && v != "none" {
+				return "", false, "the sftp host " + alias + " is reached through a ProxyCommand of ssh's config" + declareHint
+			}
+		case "proxyjump":
+			if v != "" && v != "none" {
+				return "", false, "the sftp host " + alias + " is reached through a ProxyJump of ssh's config" + declareHint
+			}
+		}
+	}
+	return host, true, ""
+}
+
+// rcloneHost is the host the rclone remote name reaches, by rclone's
+// config, through at most a few remotes that wrap another.
+func (h RepoHosts) rcloneHost(ctx context.Context, name string) (string, bool, string) {
+	if h.Output == nil {
+		return "", false, "the rclone remote " + name + " can't be read from rclone's config here" + declareHint
+	}
+	out, err := h.Output(ctx, "rclone", "config", "dump")
+	var remotes map[string]map[string]string
+	if err == nil {
+		err = json.Unmarshal(out, &remotes)
+	}
+	if err != nil {
+		return "", false, "rclone's config can't be read" + declareHint
+	}
+	for range 5 {
+		if d := h.Declared[name]; d != "" {
+			return d, true, ""
+		}
+		r, ok := remotes[name]
+		if !ok {
+			return "", false, "the rclone remote " + name + " is not in rclone's config" + declareHint
+		}
+		typ := r["type"]
+		switch typ {
+		case "local":
+			return "", true, ""
+		case "sftp", "ftp", "smb":
+			if r["host"] != "" {
+				return r["host"], true, ""
+			}
+		case "webdav", "http":
+			if u, ok := urlHost(r["url"]); ok {
+				return u, true, ""
+			}
+		case "s3":
+			if e := r["endpoint"]; e != "" {
+				if strings.Contains(e, "://") {
+					if u, ok := urlHost(e); ok {
+						return u, true, ""
+					}
+				} else {
+					hp, _, _ := strings.Cut(e, "/")
+					if hh, _, err := net.SplitHostPort(hp); err == nil {
+						hp = hh
+					}
+					if hp != "" {
+						return hp, true, ""
+					}
+				}
+			}
+			return "", false, "the rclone remote " + name + " (s3) names no endpoint" + declareHint
+		case "swift":
+			if u, ok := urlHost(r["auth"]); ok {
+				return u, true, ""
+			}
+		case "b2":
+			return "api.backblazeb2.com", true, ""
+		}
+		if rcloneWraps[typ] {
+			next, _, hasColon := strings.Cut(r["remote"], ":")
+			if !hasColon {
+				return "", true, "" // a local path
+			}
+			if next == "" || next == name {
+				return "", false, "the rclone remote " + name + " wraps a remote that can't be followed" + declareHint
+			}
+			name = next
+			continue
+		}
+		return "", false, "the host of the rclone remote " + name + " (" + safeWord(typ) + ") can't be told from rclone's config" + declareHint
+	}
+	return "", false, "the rclone remote " + name + " wraps too many remotes to follow" + declareHint
+}
+
+// safeWord is s if it is a plain word of at most 32 letters, digits or
+// dashes, else "another type": what a refusal says of a tool's config.
+func safeWord(s string) string {
+	if s == "" || len(s) > 32 {
+		return "another type"
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return "another type"
+		}
+	}
+	return s
 }
