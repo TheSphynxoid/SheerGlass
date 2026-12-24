@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,8 @@ type heldDump struct {
 }
 
 func (h *heldDump) Exec(ctx context.Context, container string, cmd []string, stdout io.Writer) error {
-	if cmd[0] != "pg_dump" {
+	// The dump runs under timeout(1): pg_dump is not the first word.
+	if !slices.Contains(cmd, "pg_dump") {
 		return h.fakeExec.Exec(ctx, container, cmd, stdout)
 	}
 	if _, err := io.WriteString(stdout, dumpBytes); err != nil {
