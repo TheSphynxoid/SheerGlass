@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,10 +123,11 @@ func dbBackupFolder(t *testing.T, dir string, db, master []byte, n int) {
 
 // replace puts the test's own lock, systemctl and key in rotate-keys' way.
 func (b *rotBox) replace(t *testing.T) {
-	oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt, oldHolds := rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt, serverHoldsState
+	oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt, oldHolds, oldNote := rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt, serverHoldsState, recoveryKeyNote
 	t.Cleanup(func() {
-		rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt, serverHoldsState = oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt, oldHolds
+		rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt, serverHoldsState, recoveryKeyNote = oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt, oldHolds, oldNote
 	})
+	recoveryKeyNote = filepath.Join(t.TempDir(), upgrade.RecoveryKeyNoteName)
 	// A server runs unless the test says none does (serve.lock: rotatekeys_linux_test.go).
 	serverHoldsState = func(string) bool { return !b.restarts.inactive }
 	rotateLockFile, rotateSystemd, promptOut = b.lock, b.restarts, io.Discard
@@ -897,4 +899,77 @@ func TestStartSaysWhenTheKeyIsNotTheRecoveryKeys(t *testing.T) {
 			t.Errorf("noted %q, next %v: warned %v, want %v:\n%s", c.noted, c.next != nil, got, c.wantWarned, log.String())
 		}
 	}
+}
+
+// A rotation whose new key is in place, with only the upgrade backups left to
+// move, goes on only with a key root started the rotation with: the key in
+// place and master.key.old.enc are both the server's user's to write. Root
+// records no key as the recovery key's whose recovery key nobody typed back.
+func TestFinishingTheBackupsNeedsTheKeyRootStarted(t *testing.T) {
+	planted := bytes.Repeat([]byte{0x5b}, atrest.KeySize)
+	b := newRotBox(t)
+	if err := b.st.RenewKeys(context.Background(), planted); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := upgrade.SealOldMasterKey(b.old, planted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{masterKeyFile: planted, secrets.OldMasterKeyFile: sealed} {
+		if err := os.WriteFile(filepath.Join(b.state, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := noteSealingKey(b.state, planted); err != nil { // the server restarted with it
+		t.Fatal(err)
+	}
+	backupsBefore := snapshotFiles(t, b.backups)
+	said, err := b.rotate("yes\n")
+	if err == nil || !strings.Contains(err.Error(), "no record") || !strings.Contains(err.Error(), "--adopt-next") {
+		t.Fatalf("finishing a rotation root did not start: %v\n%s", err, said)
+	}
+	if after := snapshotFiles(t, b.backups); !maps.Equal(after, backupsBefore) {
+		t.Error("the upgrade backups changed")
+	}
+	if note, err := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); err == nil {
+		t.Errorf("a key was noted as the recovery key's: %+v", note)
+	}
+
+	// Adopted: its recovery key is shown and typed back first.
+	b.flags = []string{"--adopt-next"}
+	if said, err := b.rotate("yes\n" + secrets.RecoveryKey(madeUpNextMaster) + "\n"); err == nil {
+		t.Fatalf("adopted with another recovery key typed back:\n%s", said)
+	}
+	if _, err := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); err == nil {
+		t.Error("a refused adoption noted a key")
+	}
+	said, err = b.rotate("yes\n" + secrets.RecoveryKey(planted) + "\n")
+	if err != nil {
+		t.Fatalf("adopted: %v\n%s", err, said)
+	}
+	if !strings.Contains(said, secrets.RecoveryKey(planted)) {
+		t.Errorf("the adopted key's recovery key was not shown:\n%s", said)
+	}
+	want, _ := upgrade.KeyID(planted)
+	if note, err := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); err != nil || note.KeyID != want {
+		t.Errorf("the noted key: %+v, %v; want %s", note, err, want)
+	}
+}
+
+// snapshotFiles maps every file under dir to its content.
+func snapshotFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		m[p] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }

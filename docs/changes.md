@@ -40,9 +40,10 @@ release you know. The whole story of a release is in
   went on, said it was done, and the server no longer started.
 - `sheerglassd rotate-keys --master` goes on with an unfinished rotation only
   when root recorded starting it (`/root/sheerglass-backups/master-rotation`):
-  a `master.key.next` it has no record of is refused, changing nothing. If you
-  began that rotation yourself, `--adopt-next` goes on after you type its
-  recovery key back.
+  a `master.key.next` it has no record of is refused, changing nothing, and
+  so is a rotation with only the upgrade backups left whose key in place root
+  did not start it with. If you began that rotation yourself, `--adopt-next`
+  goes on after you type its recovery key back.
 - Root notes which master key your recovery key opens, each time you show it
   (`check-recovery-key`, `rotate-keys --master`, and from root's record at each
   upgrade). When the master key in place is another, the server's start logs a

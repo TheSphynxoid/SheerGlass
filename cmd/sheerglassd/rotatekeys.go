@@ -250,9 +250,31 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			return fmt.Errorf("rotate-keys --master: %s: %w; it holds the old master key, which the upgrade backups still need. Nothing was changed", oldPath, err)
 		}
 		defer clear(old)
+		// The key in place and the old key's file are both the server's
+		// user's to write: root goes on only with a key it started the
+		// rotation with, or one whose recovery key is typed back now.
+		started, err := upgrade.RotationStartedWith(backups, current)
+		if err != nil {
+			return fmt.Errorf("rotate-keys --master: read root's record of the rotation in %s: %w. Nothing was changed", backups, err)
+		}
+		if !started && !adopt {
+			return fmt.Errorf("rotate-keys --master: %s is there, but this box's root started no rotation with the master key in place (%s has no record of it). "+
+				"Unless you began one yourself, by hand or with a release before v0.20.2, someone with the server's user may have put that key there, "+
+				"and finishing would move the upgrade backups to a key they know. Nothing was changed. "+
+				"See \"A rotation root did not start\" in docs/install.md: once you know where it came from, go on with --adopt-next, which shows the key's recovery key first",
+				oldPath, backups)
+		}
 		fmt.Fprintln(out, "A rotation of the master key is unfinished: the new key is in place, and the upgrade backups are moved to it now.")
 		if err := confirm(in, out, "Type yes to finish it: "); err != nil {
 			return err
+		}
+		if !started {
+			if err := showAndTypeBack(in, out, current); err != nil {
+				return fmt.Errorf("rotate-keys --master: %w. Nothing was changed", err)
+			}
+			if err := upgrade.NoteRotationStarted(backups, current); err != nil {
+				return fmt.Errorf("rotate-keys --master: record the rotation in %s: %w. Nothing was changed", backups, err)
+			}
 		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("rotate-keys --master: %w", err)
@@ -375,7 +397,12 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
 	rotateStep("old key removed")
-	if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, current); err != nil {
+	// The key is the recovery key's only when root started the rotation with
+	// it (its recovery key was typed back before anything was wrapped with
+	// it) or it was adopted (typed back above; recorded the same way).
+	if started, err := upgrade.RotationStartedWith(backups, current); err != nil || !started {
+		fmt.Fprintf(out, "warning: root has no record of starting this rotation with the key in place (%v); it is not noted as your recovery key's: run `sudo sheerglassd check-recovery-key`\n", err)
+	} else if err := upgrade.MarkRecoveryKeyChecked(backups, recoveryKeyNote, current); err != nil {
 		fmt.Fprintf(out, "warning: %v\n", err)
 	}
 	if err := upgrade.ForgetRotationStarted(backups); err != nil {

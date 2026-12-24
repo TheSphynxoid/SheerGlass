@@ -2717,7 +2717,12 @@ server's user: check what else changed, and remove `master.key.next`
 (`sudo rm /var/lib/sheerglassd/master.key.next`), then rotate again. If you did
 begin it, `sudo sheerglassd rotate-keys --master --adopt-next` goes on with it:
 it shows that key's recovery key and asks you to type it back first, whatever
-was done with the key already, and records it.
+was done with the key already, and records it. The same holds once the new
+key is in place and only the upgrade backups are left to move
+(`master.key.old.enc` there, `master.key.next` gone): root goes on only when
+the key in place is the one it started with, or with `--adopt-next`, which
+shows that key's recovery key first. Only then does root note the key as your
+recovery key's.
 
 **The master key is not the recovery key's.** Your recovery key opens only the
 master key it was made from. Each time you show it on the box
