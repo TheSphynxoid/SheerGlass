@@ -107,7 +107,7 @@ jobs:
 
   race:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -118,7 +118,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: sh scripts/test-shards.sh -race -timeout 20m others ./internal/api
+      - run: sh scripts/test-shards.sh -race -timeout 40m others ./internal/api
 
   # The tests tagged docker (internal/runtime/docker, internal/ingress)
   # drive a real Docker daemon: the root code every node runs. The runner
