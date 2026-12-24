@@ -206,7 +206,11 @@ func (f *fakeExec) ExecInput(ctx context.Context, container string, cmd []string
 	}
 	f.mu.Lock()
 	f.calls = append(f.calls, ec)
-	out, fail := f.out[cmd[0]], f.fail[cmd[0]]
+	prog := cmd[0]
+	if prog == "timeout" && len(cmd) > 2 { // the dump's bound: the command is what it runs
+		prog = cmd[2]
+	}
+	out, fail := f.out[prog], f.fail[prog]
 	f.mu.Unlock()
 	if out != "" && stdout != nil {
 		if _, err := io.WriteString(stdout, out); err != nil {
@@ -214,7 +218,7 @@ func (f *fakeExec) ExecInput(ctx context.Context, container string, cmd []string
 		}
 	}
 	if fail {
-		return fmt.Errorf("exec in %s: %s exited with code 1", container, cmd[0])
+		return fmt.Errorf("exec in %s: %s exited with code 1", container, prog)
 	}
 	return ctx.Err()
 }
@@ -301,7 +305,7 @@ func TestPgDumpPipedToRestic(t *testing.T) {
 	}
 	ex := h.ex.all()
 	if len(ex) != 1 || ex[0].container != "sg-galerie-db" ||
-		!slices.Equal(ex[0].cmd, []string{"pg_dump", "-Fc", "-Z0", "--lock-wait-timeout=600000", "-U", "galerie", "galerie"}) {
+		!slices.Equal(ex[0].cmd, []string{"timeout", "21600", "pg_dump", "-Fc", "-Z0", "--lock-wait-timeout=600000", "-U", "galerie", "galerie"}) {
 		t.Fatalf("exec calls = %+v", ex)
 	}
 	bs := h.r.sub("backup")

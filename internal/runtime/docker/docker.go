@@ -2454,7 +2454,11 @@ func (d *Driver) run(ctx context.Context, id, name string, cmd, env []string, st
 		return fmt.Errorf("exec in %s: %w", name, err)
 	}
 	if st.ExitCode != 0 {
-		return fmt.Errorf("exec in %s: %s exited with code %d", name, cmd[0], st.ExitCode)
+		prog := cmd[0]
+		if prog == "timeout" && len(cmd) > 2 { // a bounded command: named by what it runs
+			prog = cmd[2]
+		}
+		return fmt.Errorf("exec in %s: %s exited with code %d", name, prog, st.ExitCode)
 	}
 	return nil
 }

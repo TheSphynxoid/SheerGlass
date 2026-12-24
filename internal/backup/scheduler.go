@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -439,6 +440,7 @@ func (s *Scheduler) bounded(ctx context.Context) (jctx context.Context, timedOut
 		c = sgclock.Real
 	}
 	jctx, cancel := context.WithCancelCause(ctx)
+	jctx = context.WithValue(jctx, jobDeadline{}, c.Now().Add(d))
 	timer := c.NewTimer(d)
 	stop := make(chan struct{})
 	go func() {
@@ -459,6 +461,25 @@ func (s *Scheduler) bounded(ctx context.Context) (jctx context.Context, timedOut
 		timer.Stop()
 		cancel(nil)
 	}
+}
+
+// jobDeadline keys a bounded job's end in its context: what the job starts
+// elsewhere (pg_dump in its container) ends there too (jobTimeLeft).
+type jobDeadline struct{}
+
+// jobTimeLeft is how long ctx's job may still run, in whole seconds (at
+// least 1), and false for a job that isn't bounded.
+func (s *Scheduler) jobTimeLeft(ctx context.Context) (int, bool) {
+	end, ok := ctx.Value(jobDeadline{}).(time.Time)
+	if !ok {
+		return 0, false
+	}
+	c := s.Clock
+	if c == nil {
+		c = sgclock.Real
+	}
+	left := int(math.Ceil(end.Sub(c.Now()).Seconds()))
+	return max(left, 1), true
 }
 
 // catchUp is the work a job missed while the agent was down.

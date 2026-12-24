@@ -83,6 +83,10 @@ type ExecRunner struct {
 	Path string
 }
 
+// StopGrace is how long a restic whose job ended has to stop by itself
+// before it is killed.
+const StopGrace = 30 * time.Second
+
 // stderrTail is how much of restic's stderr an error keeps.
 const stderrTail = 2048
 
@@ -99,6 +103,11 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) error {
 		return fmt.Errorf("%s: no arguments", name)
 	}
 	cmd := exec.CommandContext(ctx, path, c.Args...)
+	// A job that ends asks restic to stop, as Ctrl-C does: it then removes
+	// its lock and ends the ssh or rclone it started. One that has not ended
+	// StopGrace later is killed, and its pipes closed.
+	cmd.Cancel = func() error { return interrupt(cmd.Process) }
+	cmd.WaitDelay = StopGrace
 	cmd.Env = os.Environ()
 	keys := make([]string, 0, len(c.Env))
 	for k := range c.Env {
@@ -176,6 +185,10 @@ type Restic struct {
 	namesOnce sync.Once
 	mu        sync.Mutex
 	ready     map[string]bool // repositories known to exist
+	// cut are repositories where a command of this process was cut short
+	// (its job ran out of time): its lock stays there, and the next command
+	// removes the stale locks first (restic unlock).
+	cut map[string]bool
 
 	versionOnce sync.Once
 	version     [2]int // major, minor; zero when unknown
@@ -358,13 +371,32 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 			return fmt.Errorf("target %s: %w", t.Name, err)
 		}
 	}
+	env := map[string]string{"RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": t.Password}
+	r.mu.Lock()
+	cut := r.cut[repo]
+	r.mu.Unlock()
+	if cut {
+		// Only stale locks: restic keeps one whose process still runs.
+		if err := r.Runner.Run(ctx, Cmd{Args: []string{"unlock"}, Env: env}); err == nil {
+			r.mu.Lock()
+			delete(r.cut, repo)
+			r.mu.Unlock()
+		}
+	}
 	if extra := r.lockArgs(ctx); len(extra) > 0 {
 		args = append(append([]string(nil), args...), extra...)
 	}
-	err = r.Runner.Run(ctx, Cmd{Args: args, Env: map[string]string{"RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": t.Password},
-		Stdin: stdin, Stdout: stdout})
+	err = r.Runner.Run(ctx, Cmd{Args: args, Env: env, Stdin: stdin, Stdout: stdout})
 	if err == nil {
 		return nil
+	}
+	if ctx.Err() != nil {
+		r.mu.Lock()
+		if r.cut == nil {
+			r.cut = map[string]bool{}
+		}
+		r.cut[repo] = true
+		r.mu.Unlock()
 	}
 	err = scrub(err, t.Password, repoSecret(repo))
 	if why := r.noKeys(t.Name, repo); why != "" {

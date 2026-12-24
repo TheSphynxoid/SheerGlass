@@ -133,3 +133,62 @@ func TestABackupThatNeverEndsIsStoppedAndTheNextRuns(t *testing.T) {
 		})
 	}
 }
+
+// pg_dump runs in its container under timeout, set to what is left of its
+// job's time: a dump the node stops waiting for ends there too, and holds no
+// snapshot or lock in the database after its job.
+func TestDumpEndsInItsContainerAtItsJobsDeadline(t *testing.T) {
+	h := newHarness(t)
+	h.s.Clock = sgclock.NewFake(time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC))
+	h.s.JobTimeout = 2 * time.Hour
+	if rs := h.s.Backup(context.Background(), pgJob()); len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("results = %+v", rs)
+	}
+	ex := h.ex.all()
+	if len(ex) != 1 || len(ex[0].cmd) < 3 || !slices.Equal(ex[0].cmd[:3], []string{"timeout", "7200", "pg_dump"}) {
+		t.Fatalf("argv %q: want pg_dump under timeout 7200", ex[0].cmd)
+	}
+}
+
+// A restic command the node cut short leaves its lock in the repository:
+// the next command there removes the stale locks first (restic unlock).
+func TestResticCutShortIsUnlockedBeforeTheNextCommand(t *testing.T) {
+	h := newHarness(t)
+	clk := sgclock.NewFake(time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC))
+	h.s.Clock = clk
+	h.s.JobTimeout = 2 * time.Hour
+	started := make(chan string, 4)
+	stuck := volJob()
+	dir, err := volumeDir(h.root, stuck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.Restic.Runner = &hangingRunner{fakeRunner: h.r, hang: map[string]bool{dir: true}, started: started}
+	next := shopJob(model.BackupPostgres)
+	h.s.SetJobs([]model.BackupJob{stuck, next})
+	h.s.Request(Request{ID: "r1", Org: stuck.Org, App: stuck.App, Resource: stuck.Resource, Kind: KindBackup})
+	h.s.Request(Request{ID: "r2", Org: next.Org, App: next.App, Resource: next.Resource, Kind: KindBackup})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.s.Tick(context.Background())
+	}()
+	<-started
+	clk.BlockUntil(1)
+	clk.Advance(2 * time.Hour)
+	<-done
+	var after []string
+	for _, c := range h.r.all() {
+		after = append(after, c.args[0])
+	}
+	i := slices.Index(after, "unlock")
+	j := slices.Index(after, "backup")
+	if i < 0 || (j >= 0 && j < i) {
+		t.Fatalf("restic commands after the cut-short backup: %q; want unlock before the next backup", after)
+	}
+	for _, c := range h.r.all() {
+		if c.args[0] == "unlock" && slices.Contains(c.args, "--remove-all") {
+			t.Errorf("unlock %q removes live locks too", c.args)
+		}
+	}
+}

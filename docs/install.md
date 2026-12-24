@@ -726,7 +726,13 @@ bounded: a database's dump waits at most 10 minutes for a table another
 session keeps locked (`pg_dump --lock-wait-timeout`), and one backup of a
 resource (to all its targets), one scheduled check or one prune is stopped
 after 6 hours. It then fails with that reason, raising `backup.failed`, and
-the node goes on with the next. A full check asked for (`sheerglass backup
+the node goes on with the next. What it ran ends with it: the dump runs in
+the database's container under `timeout`, set to what is left of the job's
+time, so it ends there and leaves no session open; restic is asked to stop
+(SIGINT, as Ctrl-C), which removes its lock and ends the ssh or rclone it
+started, and is killed 30 seconds later if it has not. The next restic command
+on that repository removes stale locks first (`restic unlock`, never
+`--remove-all`). A full check asked for (`sheerglass backup
 check --full`) and an import are not bounded. Should a large volume's first
 backup to a slow target need longer, raise the limit in that node's
 `/etc/sheerglass/agent.yaml` (`backup_timeout: 12h`, at least `1m`) and

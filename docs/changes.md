@@ -22,7 +22,10 @@ release you know. The whole story of a release is in
   hours, and a database's dump that waits more than 10 minutes for a locked
   table: each fails with that reason (`backup.failed`), and the node's next
   backup goes on. A node whose large first backup needs longer sets
-  `backup_timeout` in its `agent.yaml`.
+  `backup_timeout` in its `agent.yaml`. A dump runs under `timeout` in the
+  database's container (the postgres images have it) and ends with its job;
+  restic is asked to stop, and the next command on its repository removes
+  stale locks first.
 - A stop-first update that an agent's restart cut short, whose old container
   can't be started again, fails its deploy with that reason, where it waited
   before for good; a new deploy of the app goes on. An update whose new

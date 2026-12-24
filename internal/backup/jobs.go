@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
@@ -53,10 +54,17 @@ func (s *Scheduler) backupTo(ctx context.Context, j model.BackupJob, t model.Bac
 		// --lock-wait-timeout: a table another session keeps locked fails
 		// the dump after DumpLockWait rather than holding every backup of
 		// the node behind it (in milliseconds, which every pg_dump reads).
+		// timeout: the engine does not end a command whose output nobody
+		// reads any more, so the dump ends in its container when its job
+		// does, and its session with it (the postgres images have timeout).
+		dump := []string{"pg_dump", "-Fc", "-Z0",
+			fmt.Sprintf("--lock-wait-timeout=%d", DumpLockWait.Milliseconds()), "-U", j.User, j.Database}
+		if left, ok := s.jobTimeLeft(ctx); ok {
+			dump = append([]string{"timeout", strconv.Itoa(left)}, dump...)
+		}
 		err := pipe(ctx,
 			func(ctx context.Context, w io.Writer) error {
-				return s.Exec.Exec(ctx, j.Container, []string{"pg_dump", "-Fc", "-Z0",
-					fmt.Sprintf("--lock-wait-timeout=%d", DumpLockWait.Milliseconds()), "-U", j.User, j.Database}, w)
+				return s.Exec.Exec(ctx, j.Container, dump, w)
 			},
 			func(ctx context.Context, r io.Reader) error {
 				var err error
