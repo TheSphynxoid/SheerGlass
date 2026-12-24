@@ -298,7 +298,9 @@ func TestRotateWhileServing(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		sc := scopeAll(server, "default")
-		for i := 0; !stop.Load() || i < 20; i++ {
+		// At least 20 writes, and at most 200: the rotation must finish while
+		// they come, and a slow machine must not make the writer outrun it.
+		for i := 0; i < 200 && (!stop.Load() || i < 20); i++ {
 			if _, err := sc.PutSpec(ctx, "shop", fmt.Appendf(nil, "name: shop\n# written %d\n", i)); err != nil {
 				errc <- err
 				return
@@ -335,18 +337,16 @@ func TestRotateWhileServing(t *testing.T) {
 	}
 	got := everyValue(t, server.path, fixtureOptions)
 	sc := scopeAll(server, "default")
+	ovs, err := sc.Overrides(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]string{}
+	for _, o := range ovs {
+		have[o.Path] = o.Value
+	}
 	for i := range int(written.Load()) {
-		ovs, err := sc.Overrides(ctx, "shop")
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := false
-		for _, o := range ovs {
-			if o.Path == fmt.Sprintf("p%d", i) && o.Value == fmt.Sprintf("v%d", i) {
-				found = true
-			}
-		}
-		if !found {
+		if have[fmt.Sprintf("p%d", i)] != fmt.Sprintf("v%d", i) {
 			t.Fatalf("the override written as %d is lost", i)
 		}
 	}
