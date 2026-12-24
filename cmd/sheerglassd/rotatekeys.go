@@ -204,6 +204,15 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	keyPath := filepath.Join(dir, masterKeyFile)
 	nextPath := filepath.Join(dir, secrets.NextMasterKeyFile)
 	oldPath := filepath.Join(dir, secrets.OldMasterKeyFile)
+	// A bind-key (or its --undo) stopped half way leaves both master.key and
+	// the binding: which key the server starts with then depends on how far
+	// it got, and a rotation would put the new key in one and leave the old
+	// in the other.
+	if fileExists(keyPath) && fileExists(filepath.Join(dir, masterkey.BoundFile)) {
+		return fmt.Errorf("rotate-keys --master: %s is there beside %s: a `sheerglassd bind-key` (or its --undo) was stopped half way. "+
+			"Run `sudo sheerglassd bind-key` again to finish binding the key to the TPM, or `sudo sheerglassd bind-key --undo` to stop using it, "+
+			"then rotate. Nothing was changed", keyPath, filepath.Join(dir, masterkey.BoundFile))
+	}
 	// Every key file there is the server's: a run killed before it gave one
 	// its owner left it root's, which the server can't read.
 	if err := rotateChown(dir, keyPath, nextPath, oldPath); err != nil {

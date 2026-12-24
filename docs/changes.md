@@ -34,6 +34,10 @@ release you know. The whole story of a release is in
   it was refused before. One they can't tell (a `ProxyCommand`, a cloud
   remote) is still refused, with the reason: an operator names its host
   under `backup_hosts` in that node's `agent.yaml`.
+- `sheerglassd rotate-keys --master` refuses, changing nothing, while a
+  `bind-key` (or `bind-key --undo`) stopped half way left both `master.key`
+  and `master.key.bound`: run that command again first. Before, the rotation
+  went on, said it was done, and the server no longer started.
 
 ## v0.20.1
 

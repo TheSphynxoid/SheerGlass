@@ -322,6 +322,16 @@
       "affected": [{"from": "v0.11.0", "to": "v0.20.1"}],
       "fixed": ["v0.20.2"],
       "fixed_from": "v0.20.2"
+    },
+    {
+      "id": "SG-2026-033",
+      "severity": "low",
+      "title": "A master key rotation after a stopped bind-key left the server down and the old key in use",
+      "allows": "When sheerglassd bind-key was stopped after it installed the TPM credential and before it removed master.key, a later rotate-keys --master put the new key in master.key alone and said it was done. The server, which reads the credential first, then no longer started, and the credential still held the old key, perhaps the one the rotation was meant to shut out.",
+      "do": "Upgrade to v0.20.2. Until then, before rotate-keys --master on a box whose key is bound, check that master.key is gone, or run bind-key again first. If it happened, run sudo sheerglassd bind-key --undo with the new recovery key.",
+      "affected": [{"from": "v0.20.0", "to": "v0.20.1"}],
+      "fixed": ["v0.20.2"],
+      "fixed_from": "v0.20.2"
     }
   ]
 }

@@ -775,3 +775,41 @@ func TestBoundRotationNamesTheCredential(t *testing.T) {
 		t.Errorf("said:\n%s", said)
 	}
 }
+
+// A bind-key stopped after it installed the credential and before it
+// removed master.key leaves both: a rotation of the master key then refuses,
+// changes nothing, and says to finish the binding (or undo it) first.
+func TestMasterRotationWaitsForAHalfDoneBinding(t *testing.T) {
+	b := newRotBox(t)
+	keyPath := filepath.Join(b.state, masterKeyFile)
+	plain, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindRotBox(t, b, filepath.Join(t.TempDir(), "etc"))
+	if err := os.WriteFile(keyPath, plain, 0o600); err != nil { // as a stopped bind-key leaves it
+		t.Fatal(err)
+	}
+	cred, err := os.ReadFile(masterkey.CredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, err := b.rotate(answers(madeUpNextMaster))
+	if err == nil || !strings.Contains(err.Error(), "bind-key") {
+		t.Fatalf("rotation over a half-done binding: %v\n%s", err, said)
+	}
+	if got, _ := os.ReadFile(keyPath); !bytes.Equal(got, plain) {
+		t.Error("master.key changed")
+	}
+	if got, _ := os.ReadFile(masterkey.CredPath); !bytes.Equal(got, cred) {
+		t.Error("the credential changed")
+	}
+	for _, n := range []string{secrets.NextMasterKeyFile, secrets.OldMasterKeyFile} {
+		if _, err := os.Stat(filepath.Join(b.state, n)); err == nil {
+			t.Errorf("%s was made", n)
+		}
+	}
+	if err := b.starts(t); err != nil {
+		t.Errorf("the server wouldn't start: %v", err)
+	}
+}

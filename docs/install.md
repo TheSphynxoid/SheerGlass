@@ -2577,7 +2577,10 @@ new master key, and with it a new recovery key, new data keys and a new hash
 key. Do it when the old key or the recovery key may have been seen by someone
 else: whoever has the old key and a copy of the database from before then opens
 nothing written after the rotation, nor tests a guess against a keyed hash made
-more than a minute after it. It asks you to confirm, then:
+more than a minute after it. It refuses, changing nothing, while a
+`bind-key` or `bind-key --undo` that was stopped half way left both
+`master.key` and the binding (`master.key.bound`): run that command again
+first. It asks you to confirm, then:
 
 1. writes the new key to `master.key.next` (the server's user's, mode 0600);
 2. shows the new recovery key, once, and asks you to type it back. Store it
