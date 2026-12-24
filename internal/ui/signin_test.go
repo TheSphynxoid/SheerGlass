@@ -16,7 +16,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
-	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // uriRE finds the authenticator URI in the page that shows it (a copy box's
@@ -210,12 +210,48 @@ func TestSwitchOrgIsCSRFChecked(t *testing.T) {
 	if res := f.postForm(t, f.client, "/org/switch", f.origin(), form, nil); res.StatusCode != http.StatusForbidden {
 		t.Errorf("no CSRF token: %d", res.StatusCode)
 	}
-	form.Set("csrf", session.CSRFToken(f.cookie))
+	form.Set("csrf", f.csrf())
 	if res := f.postForm(t, f.client, "/org/switch", "http://evil.example", form, nil); res.StatusCode != http.StatusForbidden {
 		t.Errorf("foreign Origin: %d", res.StatusCode)
 	}
 	if sess, _ := f.sessions.Lookup(context.Background(), f.cookie); sess.Org != fixtureOrg {
 		t.Error("a refused switch moved the session")
+	}
+}
+
+// A page carries the organisation it was shown for: after the session moves
+// to another organisation, in another tab, its forms write to neither, and a
+// page shown since writes to the new one.
+func TestPageWritesOnlyToItsOrganisation(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	acme := f.otherOrg(t, f.dana, "acme", "Acme")
+	shown := f.csrf() // a page of the default organisation, left open
+	if res := f.post(t, "/org/switch", url.Values{"org": {"acme"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("switch: %d", res.StatusCode)
+	}
+	invites := func(org string) int {
+		t.Helper()
+		var n int
+		if err := storetest.Read(t, f.st).QueryRowContext(context.Background(),
+			`SELECT COUNT(*) FROM invites WHERE org_id=?`, org).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := invites(acme.ID)
+	form := url.Values{"role": {"viewer"}, "csrf": {shown}}
+	if res := f.postForm(t, f.client, "/members/invite", f.origin(), form, nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("a page of the organisation left: %d, want 403", res.StatusCode)
+	}
+	if res := f.postForm(t, f.client, "/members/invite", f.origin(), form, map[string]string{"HX-Request": "true", "X-CSRF-Token": shown}); res.StatusCode != http.StatusForbidden {
+		t.Errorf("htmx from a page of the organisation left: %d, want 403", res.StatusCode)
+	}
+	if n := invites(acme.ID); n != before {
+		t.Errorf("invites in acme: %d, want %d", n, before)
+	}
+	if res := f.post(t, "/members/invite", url.Values{"role": {"viewer"}}); res.StatusCode != http.StatusOK {
+		t.Errorf("a page of acme: %d, want 200", res.StatusCode)
 	}
 }
 

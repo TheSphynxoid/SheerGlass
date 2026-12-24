@@ -312,3 +312,49 @@ func TestWitnessIsRateLimited(t *testing.T) {
 		t.Errorf("another node is refused: %v", err)
 	}
 }
+
+// A node's alert names what it claims; a claim of other entries of the same
+// log a day or more later is a new alert, and the same claims after a restart
+// of the server are none.
+func TestWitnessTellsALaterConflictAgain(t *testing.T) {
+	f := newWitnessFixture(t)
+	ctx := context.Background()
+	now := f.t0
+	f.svc.clock = func() time.Time { return now }
+	other := strings.Repeat("ab", 32)
+	claim := func(seqs ...int64) {
+		t.Helper()
+		var cs []AuditWitnessConflict
+		for _, n := range seqs {
+			cs = append(cs, AuditWitnessConflict{Org: f.o1, Seq: n, Hash: other})
+		}
+		if _, err := f.n1.AuditWitness(ctx, f.n1ID, AuditWitnessRequest{Conflicts: cs}); err != nil {
+			t.Fatal(err)
+		}
+		f.route(t, now)
+	}
+	restart := func() {
+		f.svc.audits.witnesses.mu.Lock()
+		f.svc.audits.witnesses.claims, f.svc.audits.witnesses.asks = nil, nil
+		f.svc.audits.witnesses.mu.Unlock()
+	}
+	claim(2)
+	f.want(t, "a first claim", "broken:critical", "", "")
+	now = now.Add(time.Hour)
+	claim(2, 3) // what comes together is one problem
+	f.want(t, "more within the day", "broken:critical", "", "")
+	restart()
+	now = now.Add(48 * time.Hour)
+	claim(2, 3)
+	f.want(t, "the same claims after a restart", "broken:critical", "", "")
+	now = now.Add(90 * 24 * time.Hour)
+	restart()
+	for range 3 {
+		now = now.Add(time.Minute)
+		claim(2, 3, 5)
+	}
+	f.want(t, "another entry months later", "broken:critical broken:critical", "", "")
+	if body := f.sent(t, f.o1, false)[1].Body; !strings.Contains(body, "entries 2, 3, 5") {
+		t.Errorf("the second alert doesn't name the entries: %s", body)
+	}
+}

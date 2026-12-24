@@ -386,6 +386,58 @@ func TestBackupMissedNeverRun(t *testing.T) {
 	}
 }
 
+// A backup on weekdays only is not missed over the weekend: it is due at its
+// next fire, Monday's, and missed a day and 2 hours after that.
+func TestWeekdayBackupNotMissedAtTheWeekend(t *testing.T) {
+	spec := strings.Replace(galerieSpec(t), "  db:\n    postgres: \"17\"\n", "  db:\n    postgres: \"17\"\n    backup:\n      schedule: \"0 2 * * 1-5\"\n", 1)
+	if !strings.Contains(spec, "1-5") {
+		t.Fatal("no schedule in the spec")
+	}
+	f, _ := backupWatchFixture(t, spec)
+	svc := f.srv.Service()
+	ctx := context.Background()
+	friday := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
+	if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+		Kind: backup.KindBackup, OK: true, At: friday}); err != nil {
+		t.Fatal(err)
+	}
+	routeAt(t, svc, friday)
+	for _, d := range []time.Duration{51 * time.Hour, 72 * time.Hour, 3*24*time.Hour + 26*time.Hour} { // Sunday 05:00, Monday 02:00, Tuesday 04:00
+		watchAt(t, svc, friday.Add(d))
+		if es := missed(t, f, "db@local"); len(es) != 0 {
+			t.Fatalf("missed %v after Friday's backup: %+v", d, es)
+		}
+	}
+	watchAt(t, svc, friday.Add(3*24*time.Hour+27*time.Hour)) // the watch runs once an hour
+	if es := missed(t, f, "db@local"); len(es) != 1 {
+		t.Fatalf("Monday's backup not missed on Tuesday: %+v", es)
+	}
+}
+
+// A run dated ahead of the server's clock is stored at the server's now: it
+// stands for the newest run no longer than a real one, and backup.missed
+// comes as it would.
+func TestFutureRunStoredAtNow(t *testing.T) {
+	f, _ := backupWatchFixture(t, galerieSpec(t))
+	svc := f.srv.Service()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	svc.clock = func() time.Time { return now }
+	if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+		Kind: backup.KindBackup, OK: true, At: now.Add(10 * 365 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := runs(ctx, allApps(f.st, org), "galerie", "db")
+	if err != nil || len(rs) != 1 || !rs[0].At.Equal(now) {
+		t.Fatalf("runs = %+v, %v; want one at %v", rs, err, now)
+	}
+	routeAt(t, svc, now)
+	watchAt(t, svc, now.Add(51*time.Hour))
+	if es := missed(t, f, "db@local"); len(es) != 1 {
+		t.Fatalf("not missed two days later: %+v", es)
+	}
+}
+
 // A backup turned off is never missed, even with targets.
 func TestBackupMissedSkipsOffJobs(t *testing.T) {
 	f, _ := backupWatchFixture(t, galerieSpec(t))

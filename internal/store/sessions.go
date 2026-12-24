@@ -43,6 +43,27 @@ func (s *Store) PutSession(ctx context.Context, org, account, idHash string, now
 	return err
 }
 
+// ContinueSession makes the session whose cookie hashes to idHash the
+// successor of one that ended with its organisation: it keeps created, the
+// time its sign-in started, and the counts of attempts made under the old
+// session's credential (every login_attempts key ending in "|"+from), carried
+// to its own (to). Run it in the transaction of PutSession.
+func (s *Store) ContinueSession(ctx context.Context, idHash string, created time.Time, from, to string) error {
+	if _, err := s.q.ExecContext(ctx, `UPDATE sessions SET created_at=? WHERE id_hash=? AND created_at>?`,
+		created.UnixNano(), idHash, created.UnixNano()); err != nil {
+		return err
+	}
+	if from == "" || to == "" || from == to {
+		return nil
+	}
+	_, err := s.q.ExecContext(ctx, `INSERT INTO login_attempts(key, failures, window_start)
+		SELECT substr(key, 1, length(key)-length(?1)) || ?2, failures, window_start FROM login_attempts
+		WHERE length(key) > length(?1) AND substr(key, -length(?1)) = ?1
+		ON CONFLICT(key) DO UPDATE SET failures=max(login_attempts.failures, excluded.failures),
+			window_start=min(login_attempts.window_start, excluded.window_start)`, "|"+from, "|"+to)
+	return err
+}
+
 // SessionByHash is the session whose cookie hashes to h; ErrNotFound if
 // there is none.
 func (s *Store) SessionByHash(ctx context.Context, h string) (SessionRow, error) {

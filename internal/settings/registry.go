@@ -158,6 +158,19 @@ func keptIfStored[T any](e Entry, desc string, check func(T) error, why string) 
 	return e
 }
 
+// laxOnly reports whether v is a value that parse refuses and lax takes: a
+// stored value read leniently.
+func (e Entry) laxOnly(v json.RawMessage) bool {
+	if e.lax == nil {
+		return false
+	}
+	if _, err := e.parse(v); err == nil {
+		return false
+	}
+	_, err := e.lax(v)
+	return err == nil
+}
+
 // typeDesc names each Type's expected shape for decode errors.
 var typeDesc = map[string]string{
 	"string": "a string",
@@ -410,7 +423,7 @@ var registry = []Entry{
 			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. " +
 			"An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see \"Keys for a cloud repository\" in docs/install.md).",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
-		"a list of targets", validStoredTargets, looseForm+", or a repo URL a save reads as a password holding /, ? or # (a port, then an @ in its path)"),
+		"a list of targets", validStoredTargets, looseForm+", or a repo URL a save reads as a password holding /, ? or # (a port, then an @ in its path), or as another host than its own (a password, then an @ after the host)"),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: "", Example: "offsite",

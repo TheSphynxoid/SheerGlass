@@ -25,7 +25,14 @@
                   "handler": "headers",
                   "request": {
                     "delete": [
-                      "CF-Connecting-IP"
+                      "CF-Connecting-IP",
+                      "Cf-Access-Authenticated-User-Email",
+                      "Cf-Access-Jwt-Assertion",
+                      "Cf-Ipcountry",
+                      "Cf-Visitor",
+                      "Cf-Ray",
+                      "Cf-Connecting-Ipv6",
+                      "Cf-Worker"
                     ]
                   }
                 }
@@ -110,6 +117,9 @@
               "filter": "delete"
             },
             "request>uri": {
+              "filter": "delete"
+            },
+            "resp_headers>Location": {
               "filter": "delete"
             }
           },

@@ -323,7 +323,10 @@ func (s *Service) tickJobWrites(ctx context.Context, sc *store.Scoped, app, appI
 	if err != nil {
 		return err
 	}
-	if !ok || st.Schedule != key {
+	// A last fire "after now" was written by a clock that was ahead and was
+	// put right: the job starts afresh, as a new one, rather than wait for
+	// that time.
+	if !ok || st.Schedule != key || st.LastFire.After(now) {
 		return s.st.Tx(ctx, func(tx *store.Store) error {
 			if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
 				return err

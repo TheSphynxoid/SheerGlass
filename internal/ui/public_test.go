@@ -185,7 +185,7 @@ func TestClearCookieOnPublicIsSecure(t *testing.T) {
 			cookie = c.Value
 		}
 	}
-	res = p.do(t, http.MethodPost, "/sign-out", p.origin(), "", url.Values{"csrf": {session.CSRFToken(cookie)}})
+	res = p.do(t, http.MethodPost, "/sign-out", p.origin(), "", url.Values{"csrf": {session.CSRFToken(cookie, fixtureOrg)}})
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("sign-out: %d", res.StatusCode)
 	}
@@ -330,7 +330,7 @@ func TestPublicInviteLinkIsHTTPS(t *testing.T) {
 			cookie = c.Value
 		}
 	}
-	res := p.do(t, http.MethodPost, "/members/invite", p.origin(), "", url.Values{"role": {"viewer"}, "csrf": {session.CSRFToken(cookie)}})
+	res := p.do(t, http.MethodPost, "/members/invite", p.origin(), "", url.Values{"role": {"viewer"}, "csrf": {session.CSRFToken(cookie, fixtureOrg)}})
 	b := body(t, res)
 	if res.StatusCode != http.StatusOK || !strings.Contains(b, "https://"+p.host+"/invite/") || strings.Contains(b, "http://") {
 		t.Errorf("invite on the public listener: %d, https link %v, any http:// %v", res.StatusCode, strings.Contains(b, "https://"+p.host+"/invite/"), strings.Contains(b, "http://"))

@@ -18,7 +18,7 @@ func publicCSRF(t *testing.T, p *publicFixture) string {
 	u, _ := url.Parse(p.pub.URL)
 	for _, c := range p.client.Jar.Cookies(u) {
 		if c.Name == session.PublicCookieName {
-			return session.CSRFToken(c.Value)
+			return session.CSRFToken(c.Value, fixtureOrg)
 		}
 	}
 	t.Fatal("no public session cookie")

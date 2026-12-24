@@ -49,6 +49,18 @@ var ErrProofNeeded = &ServiceError{Kind: KindForbidden,
 // session, a recent proof (needProof).
 func readsSecrets(perms authz.Set) bool { return perms.Has(authz.SecretsRead) }
 
+// tokenNeedsProof reports whether a token with scopes would reach on its own
+// what a web session reaches only with a recent proof: a secret's value, or
+// a webhook's signing secret (notify.manage, which the write scope holds).
+func tokenNeedsProof(scopes []Scope) bool {
+	for _, sc := range scopes {
+		if p := scopeNeeds(sc); readsSecrets(p) || p.Has(authz.NotifyManage) {
+			return true
+		}
+	}
+	return false
+}
+
 // scopesReadSecrets reports whether a token or a grant with scopes would
 // reach a secret's value.
 func scopesReadSecrets(scopes []Scope) bool {

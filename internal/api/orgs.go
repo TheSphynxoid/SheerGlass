@@ -1062,6 +1062,9 @@ func (s *Service) putInvite(ctx context.Context, a Actor, sc *store.Scoped, inv 
 		(*h)()
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := credentialLive(ctx, tx, a); err != nil {
+			return err
+		}
 		if check != nil {
 			if err := check(tx); err != nil {
 				return err
@@ -1081,6 +1084,28 @@ func (s *Service) putInvite(ctx context.Context, a Actor, sc *store.Scoped, inv 
 		return "", memberErr("create invite", err)
 	}
 	return code, nil
+}
+
+// credentialLive refuses, in tx, a caller whose session or token ended
+// since its request was let in: an account's recovery (a password changed,
+// an authenticator reset, every session ended) revokes its invites once, and
+// an invite under way must not be stored after that.
+func credentialLive(ctx context.Context, tx *store.Store, a Actor) error {
+	if a.SessionHash != "" {
+		if _, err := tx.SessionByHash(ctx, a.SessionHash); errors.Is(err, store.ErrNotFound) {
+			return serviceErr(KindForbidden, "forbidden: this session has ended")
+		} else if err != nil {
+			return err
+		}
+	}
+	if a.TokenHash != "" {
+		if _, err := tx.APIToken(ctx, a.TokenHash); errors.Is(err, store.ErrNotFound) {
+			return serviceErr(KindForbidden, "forbidden: this token has ended")
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateInvite issues a single-use invite to a's org with role req.Role,
@@ -1236,8 +1261,9 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		return "", serviceErr(KindForbidden,
 			"forbidden: a personal token needs an account; run `sheerglassd claim-owner` on the server first, or create an integration token")
 	}
-	if scopesReadSecrets(req.Scopes) {
-		// The token would read the values on its own (needProof).
+	if tokenNeedsProof(req.Scopes) {
+		// The token would read the values, or a webhook's signing secret,
+		// on its own (needProof).
 		if err := s.needProof(ctx, a); err != nil {
 			return "", err
 		}

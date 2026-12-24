@@ -301,6 +301,16 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) 
 	return nil
 }
 
+// publicHostTaken returns why app may not route domain under snap ("" if
+// it may): the public entry's hostname is the panel's, never an app's.
+func publicHostTaken(snap *settings.Snapshot, domain, app string) string {
+	h := hostname.Canonical(snap.Public.Hostname)
+	if snap.Public.Mode == settings.PublicOff || h == "" || hostname.Canonical(domain) != h {
+		return ""
+	}
+	return fmt.Sprintf("domain %s is the public entry's hostname (public.hostname); choose another domain for app %s", h, app)
+}
+
 // checkExposed returns why a's domains cannot be routed under snap ("" if
 // they can): no ingress node, a service exposed on another node, or a
 // domain another app on the ingress node already has. ingID is the box's
@@ -321,11 +331,9 @@ func (s *Service) checkExposed(ctx context.Context, tx *store.Store, by Actor, a
 	if ingID == "" {
 		return fmt.Sprintf("app %s exposes %s but the ingress node %s is not registered", a.Name, exps[0].Route.Domain, ing), nil
 	}
-	if h := hostname.Canonical(snap.Public.Hostname); snap.Public.Mode != settings.PublicOff && h != "" {
-		for _, e := range exps {
-			if e.Route.Domain == h {
-				return fmt.Sprintf("domain %s is the public entry's hostname (public.hostname); choose another domain for app %s", h, a.Name), nil
-			}
+	for _, e := range exps {
+		if msg := publicHostTaken(snap, e.Route.Domain, a.Name); msg != "" {
+			return msg, nil
 		}
 	}
 	names := map[string]string{}

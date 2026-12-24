@@ -161,7 +161,18 @@ func (s *Store) SignedIn(ctx context.Context, org, accountID, name string, check
 	return s.create(ctx, org, accountID, name, true, checks)
 }
 
-func (s *Store) create(ctx context.Context, org, accountID, name string, proved bool, checks []func(context.Context, *store.Store) error) (string, error) {
+// Continue is Create for the session that follows prev, which ended with its
+// organisation (deleted, or left): the new one ends when prev would have
+// (MaxAge after its sign-in), and the limits on codes and passwords tried
+// under prev's credential go on counting under its own. credential is the
+// limits' name of a session's credential, by its IDHash.
+func (s *Store) Continue(ctx context.Context, prev Session, org, name string, credential func(idHash string) string, checks ...func(context.Context, *store.Store) error) (string, error) {
+	return s.create(ctx, org, prev.AccountID, name, false, checks, func(ctx context.Context, tx *store.Store, idHash string) error {
+		return tx.ContinueSession(ctx, idHash, prev.CreatedAt, credential(prev.IDHash), credential(idHash))
+	})
+}
+
+func (s *Store) create(ctx context.Context, org, accountID, name string, proved bool, checks []func(context.Context, *store.Store) error, after ...func(context.Context, *store.Store, string) error) (string, error) {
 	if org == "" || accountID == "" || name == "" {
 		return "", errors.New("session: org, account and name required")
 	}
@@ -181,6 +192,11 @@ func (s *Store) create(ctx context.Context, org, accountID, name string, proved 
 		}
 		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge), proved); err != nil {
 			return err
+		}
+		for _, f := range after {
+			if err := f(ctx, tx, hashID(cookie)); err != nil {
+				return err
+			}
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_in", Target: org})
 		return err
@@ -366,11 +382,13 @@ func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {
 	return nil
 }
 
-// CSRFToken is the CSRF token of the session cookie names: HMAC-SHA256
-// keyed by the cookie value over "sheerglass-csrf", base64url. It changes
-// with the session and needs no storage.
-func CSRFToken(cookie string) string {
+// CSRFToken is the CSRF token of the session cookie names, in org, the
+// organisation a page is shown for: HMAC-SHA256 keyed by the cookie value
+// over "sheerglass-csrf" and org, base64url. It changes with the session and
+// with its organisation, so a page shown before the session moved to another
+// organisation writes to neither, and needs no storage.
+func CSRFToken(cookie, org string) string {
 	m := hmac.New(sha256.New, []byte(cookie))
-	m.Write([]byte("sheerglass-csrf"))
+	m.Write([]byte("sheerglass-csrf\x00" + org))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }

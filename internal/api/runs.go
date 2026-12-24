@@ -496,6 +496,11 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			}
 			return RunInfo{}, err
 		}
+		// Its command can print them: from a web session, as showing one
+		// does (needProof), whether or not it is given more.
+		if err := s.needProof(ctx, a); err != nil {
+			return RunInfo{}, err
+		}
 	}
 	held, err := appNodeIDs(ctx, sc, app)
 	if err != nil {

@@ -345,13 +345,24 @@ func TestKeyedHashRecreatesNothing(t *testing.T) {
 				}
 			}
 			before := map[string]int64{}
+			stored := map[string]*model.Assignment{}
 			for n, s := range b.sims {
-				before[n] = s.gen
+				before[n], stored[n] = s.gen, s.stored()
 			}
 			b.start(t)
 			for n, s := range b.sims {
-				if g := s.stored().Generation; g != before[n] && !(version == "v0_15_3" && n == "box") { // its sg-otel
-					t.Errorf("the start raised %s's generation from %d to %d", n, before[n], g)
+				a := s.stored()
+				if a.Generation == before[n] || version == "v0_15_3" && n == "box" { // its sg-otel
+					continue
+				}
+				// v0.20.2's fixes of caddy.json, a Reload file, raise the
+				// ingress node's once; nothing else may.
+				o := plainView(stored[n])
+				na := plainView(a)
+				caddyFixed(t, "the start on "+n, &o, &na)
+				na.Generation = o.Generation
+				if same, err := sameAssignment(&o, &na); err != nil || !same {
+					t.Errorf("the start raised %s's generation from %d to %d", n, before[n], a.Generation)
 				}
 			}
 			b.applyAll(t, "upgrade", "sg-otel")

@@ -35,6 +35,15 @@ const (
 // are overwritten with the client IP.
 var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client-IP"}
 
+// cloudflareHeaders are what Cloudflare tells an upstream of a request:
+// the visitor's country, its scheme, and Cloudflare Access's identity of
+// the person (an app may sign a person in by them). Only cloudflared
+// passes them on; from any other peer (another app's container through
+// sg-caddy's address on its network, or the host) they are forged and
+// deleted, as CF-Connecting-IP is.
+var cloudflareHeaders = []string{"Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion",
+	"Cf-Ipcountry", "Cf-Visitor", "Cf-Ray", "Cf-Connecting-Ipv6", "Cf-Worker"}
+
 // CaddyConfig is sg-caddy's JSON config. It pins:
 //   - one server listening on :80 (TLS ends at Cloudflare), with a host
 //     matcher per route and a 404 for any other host;
@@ -49,8 +58,9 @@ var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client
 //     (ConnectorAddresses), is a trusted proxy; not the rest of sg-edge, whose
 //     gateway carries traffic from the host. From cloudflared, the client IP
 //     is CF-Connecting-IP, which passes to the upstream unchanged. From any
-//     other peer CF-Connecting-IP is deleted and the client IP is the peer
-//     address. X-Forwarded-For and X-Real-IP are set to exactly that client
+//     other peer CF-Connecting-IP and the other headers Cloudflare sets
+//     (cloudflareHeaders, Access's identity among them) are deleted and the
+//     client IP is the peer address. X-Forwarded-For and X-Real-IP are set to exactly that client
 //     IP: one entry, never cloudflared's address, a duplicate or a forged
 //     value. The other client-address headers upstreams might trust
 //     (untrustedClientIPHeaders) are deleted from every request, whatever
@@ -78,7 +88,7 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 	caddyRoutes := []any{map[string]any{
 		"match": []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": trusted}}}}},
 		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{
-			"delete": []string{"CF-Connecting-IP"},
+			"delete": append([]string{"CF-Connecting-IP"}, cloudflareHeaders...),
 		}}},
 	}}
 	for _, r := range routes {
@@ -165,10 +175,7 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 	quiet := map[string]any{"encoder": map[string]any{
 		"format": "filter",
 		"wrap":   map[string]any{"format": "json"},
-		"fields": map[string]any{
-			"request>uri":             map[string]any{"filter": "delete"},
-			"request>headers>Referer": map[string]any{"filter": "delete"},
-		},
+		"fields": quietFields(),
 	}}
 	logs := map[string]any{"default": quiet}
 	if len(loud) > 0 {
@@ -209,4 +216,16 @@ func hostPort(s string) bool {
 	host, port, err := net.SplitHostPort(s)
 	p, perr := strconv.Atoi(port)
 	return err == nil && host != "" && perr == nil && p >= 1 && p <= 65535
+}
+
+// quietFields are what an access log that keeps no paths deletes: the
+// request's URI (its path and query), its Referer, and the answer's
+// Location, which carries a redirect's query (an OAuth code, or the URI the
+// http-to-https redirect puts back).
+func quietFields() map[string]any {
+	return map[string]any{
+		"request>uri":             map[string]any{"filter": "delete"},
+		"request>headers>Referer": map[string]any{"filter": "delete"},
+		"resp_headers>Location":   map[string]any{"filter": "delete"},
+	}
 }

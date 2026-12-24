@@ -92,7 +92,7 @@ func (c *consentFixture) clientFrom(t *testing.T, addr string) *http.Client {
 // postWith posts form to path with client and the session's CSRF token.
 func (c *consentFixture) postWith(t *testing.T, client *http.Client, cookie, path string, form url.Values) (*http.Response, string) {
 	t.Helper()
-	form.Set("csrf", session.CSRFToken(cookie))
+	form.Set("csrf", session.CSRFToken(cookie, fixtureOrg))
 	req, _ := http.NewRequest(http.MethodPost, c.pub.URL+path, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", c.origin())
@@ -667,7 +667,7 @@ func TestConsentCSRF(t *testing.T) {
 			t.Errorf("POST %s with a wrong token: %d", path, res.StatusCode)
 		}
 		for _, origin := range []string{"null", "", "https://app.example.net", "http://" + c.host} {
-			if res := send(origin, session.CSRFToken(c.cookie)); res.StatusCode != http.StatusForbidden || res.Header.Get("Location") != "" {
+			if res := send(origin, session.CSRFToken(c.cookie, fixtureOrg)); res.StatusCode != http.StatusForbidden || res.Header.Get("Location") != "" {
 				t.Errorf("POST %s with Origin %q: %d %q", path, origin, res.StatusCode, res.Header.Get("Location"))
 			}
 		}

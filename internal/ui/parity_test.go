@@ -18,7 +18,6 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/cli"
-	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
 // parityRow ties one state-changing UI route to the one service method it
@@ -561,7 +560,7 @@ func (f *uiFixture) auditCount(t *testing.T) int {
 func TestCSRFSweep(t *testing.T) {
 	f := newUIFixture(t)
 	c := f.signIn(t)
-	token := session.CSRFToken(f.cookie)
+	token := f.csrf()
 	before := f.auditCount(t)
 
 	for _, r := range mutationRoutes(t, f.ui) {

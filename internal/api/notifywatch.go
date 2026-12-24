@@ -494,8 +494,7 @@ func (s *Service) watchBackups(ctx context.Context, now time.Time) error {
 // watchBackupJob checks one backup job of org: its app's data name,
 // resource, schedule and targets' names.
 func (s *Service) watchBackupJob(ctx context.Context, org, dataName, resource, schedule string, targets []string, now time.Time) error {
-	period, ok := schedulePeriod(schedule, now)
-	if !ok {
+	if _, ok := schedulePeriod(schedule, now); !ok {
 		return nil // a schedule the agent cannot run either
 	}
 	sc := s.watchScope(org)
@@ -529,7 +528,7 @@ func (s *Service) watchBackupJob(ctx context.Context, org, dataName, resource, s
 				continue
 			}
 		}
-		if !now.After(last.Add(period + backupGrace)) {
+		if !now.After(backupDue(schedule, last).Add(backupGrace)) {
 			continue
 		}
 		e := notify.Event{Kind: notify.BackupMissed, Org: org, AppID: id, App: app, Subject: subject, Link: "/backups"}
@@ -554,6 +553,27 @@ func firstSeen(ctx context.Context, sc *store.Scoped, key string, now time.Time)
 		return time.Time{}, err
 	}
 	return now, nil
+}
+
+// backupDue is when a backup of schedule is due after one at last: its
+// period after last (as schedulePeriod measures it there), or its first fire
+// after last, whichever is later. A schedule that skips days (weekdays only)
+// is due at its next fire, not a day after the last.
+func backupDue(schedule string, last time.Time) time.Time {
+	period, ok := schedulePeriod(schedule, last)
+	if !ok {
+		return last
+	}
+	due := last.Add(period)
+	if sched, err := cron.ParseStandard(schedule); err == nil {
+		if ss, ok := sched.(*cron.SpecSchedule); ok && ss.Location == time.Local {
+			ss.Location = time.UTC
+		}
+		if next := sched.Next(last.UTC()); next.After(due) {
+			due = next
+		}
+	}
+	return due
 }
 
 // schedulePeriod is the gap between two consecutive fires of a cron

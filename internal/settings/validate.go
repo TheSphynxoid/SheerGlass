@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/mail"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -313,12 +314,41 @@ func checkTargets(ts []config.TargetConf, strict bool) error {
 			return fmt.Errorf("target %q: price_per_gb_month must not be negative", t.Name)
 		case strict && unencodedPassword(t.Repo):
 			return fmt.Errorf("target %q: the password in its repo URL holds /, ? or # as they are; percent-encode them (%%2F, %%3F, %%23)", t.Name)
+		case strict && unclearRepoURL(t.Repo):
+			return fmt.Errorf("target %q: its repo URL can't be read for one host: percent-encode @, :, /, ? and # in its user name and password, "+
+				"and an @ after its host when it has a password (%%40)", t.Name)
 		case t.RepoPasswordSecret != "":
 			return fmt.Errorf("target %q: repo_password_secret is SheerGlass's own: give the password in the repo URL", t.Name)
 		}
 		seen[t.Name] = true
 	}
 	return nil
+}
+
+// unclearRepoURL reports whether repo's URL (after ://) is one that a save
+// refuses for what it would show: a URL that doesn't parse (such as a user
+// name with an @ and a password with a /), or one with a password and an @
+// after its host, which could be read for another host than the one backups
+// go to (MaskRepo).
+func unclearRepoURL(repo string) bool {
+	i := strings.Index(repo, "://")
+	if i < 0 {
+		return false
+	}
+	raw := repo
+	if c := strings.LastIndex(repo[:i], ":"); c >= 0 {
+		raw = repo[c+1:]
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	if _, pw := u.User.Password(); !pw {
+		return false
+	}
+	rest := repo[i+3:]
+	cut := strings.IndexAny(rest, "/?#")
+	return cut >= 0 && strings.Contains(rest[cut:], "@")
 }
 
 func validSelfTarget(s string) error {

@@ -77,20 +77,26 @@ func (s *Service) raiseDeploy(ctx context.Context, tx *store.Store, sc *store.Sc
 	s.raiseApp(ctx, tx, sc, d.App, e)
 }
 
+// checkSubject marks the subject of a restore check's events: a check that
+// failed is closed by a check that passes, never by a backup.
+const checkSubject = " (restore check)"
+
 // raiseBackup raises the event of r, a backup run of org recorded in tx:
 // backup.failed for a failed run of any kind, backup.recovered for a
-// backup that succeeded (the throttle sends it only after an alert), none
-// for a check that passed. The subject is <resource>@<target>, as
-// backup.missed's, so a recovery closes either. The control plane's own
-// run (self) is the box's, to its operators, never an app's. r.Error is
-// redacted already.
+// backup or a check that succeeded (the throttle sends it only after an
+// alert), none for another kind that succeeded. The subject is
+// <resource>@<target>, as backup.missed's, so a backup's recovery closes
+// either; a check's adds checkSubject, so only a check closes it. The
+// control plane's own run (self) is the box's, to its operators, never an
+// app's. r.Error is redacted already.
 func (s *Service) raiseBackup(ctx context.Context, tx *store.Store, org string, r BackupResult, self bool) {
 	e := notify.Event{Subject: r.Resource + "@" + r.Target, Link: "/backups"}
 	defer dropOnPanic(&e.Kind)
+	check := r.Kind == backup.KindCheck || r.Kind == backup.KindCheckFull
 	switch {
 	case !r.OK:
 		e.Kind = notify.BackupFailed
-	case r.Kind == backup.KindBackup:
+	case r.Kind == backup.KindBackup || check:
 		e.Kind, e.Clears = notify.BackupRecovered, notify.Critical
 	default:
 		return
@@ -100,6 +106,11 @@ func (s *Service) raiseBackup(ctx context.Context, tx *store.Store, org string, 
 	}
 	if self {
 		e.Box, e.Subject = true, "control plane@"+r.Target
+	}
+	if check {
+		e.Subject += checkSubject
+	}
+	if self {
 		s.raise(ctx, tx, e)
 		return
 	}

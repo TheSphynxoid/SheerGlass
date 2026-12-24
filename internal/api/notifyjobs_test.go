@@ -318,7 +318,7 @@ func TestSupersededRaisesNothing(t *testing.T) {
 
 // A failed backup raises backup.failed, a later success backup.recovered,
 // both of resource@target and the app's id, and both reach the owner's
-// inbox. A passing check raises nothing.
+// inbox. A passing check recovers nothing of the backups.
 func TestBackupFailThenRecover(t *testing.T) {
 	f := newBackupFixture(t, b2Conf)
 	ctx := context.Background()
@@ -358,8 +358,13 @@ func TestBackupFailThenRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	post(backup.KindCheck, true, "")
-	if es := outbox(t, f, org, false); len(es) != 0 {
-		t.Errorf("a passing check raised %+v", es)
+	for _, e := range outbox(t, f, org, false) {
+		if e.Subject == "db@local" {
+			t.Errorf("a passing check raised %+v", e)
+		}
+	}
+	if err := svc.NotifyDeliver(ctx, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	post(backup.KindBackup, true, "")
 	es = outbox(t, f, org, false)
@@ -448,5 +453,52 @@ func TestLostScheduledRunRaised(t *testing.T) {
 	es := ofKind(outbox(t, f, org, false), "job.failed")
 	if len(es) != 1 || es[0].Subject != "nightly" || es[0].Link != "/apps/galerie/runs/rn-00000000000000d1" {
 		t.Errorf("job.failed = %+v", es)
+	}
+}
+
+// A restore check that failed is closed by a check that passes, never by a
+// backup that succeeds: the backup says nothing of whether it can be restored.
+func TestFailedCheckRecoversOnlyByACheck(t *testing.T) {
+	f := newBackupFixture(t, b2Conf)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	owner := putMember(t, f.st, org, "ada", RoleOwner, false)
+	svc := f.srv.Service()
+	post := func(kind string, ok bool) {
+		t.Helper()
+		why := ""
+		if !ok {
+			why = "restic check: exit status 1"
+		}
+		if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+			Kind: kind, OK: ok, Error: why, At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.NotifyDeliver(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbox := func() []string {
+		t.Helper()
+		es, err := allApps(f.st, org).Inbox(ctx, owner.ID, store.InboxFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for i := len(es) - 1; i >= 0; i-- {
+			out = append(out, es[i].Event.Kind+":"+es[i].Event.Subject)
+		}
+		return out
+	}
+	post(backup.KindCheck, false)
+	post(backup.KindBackup, true)
+	if got, want := inbox(), []string{"backup.failed:db@local (restore check)"}; !eq(got, want) {
+		t.Errorf("after a good backup: inbox = %v, want %v", got, want)
+	}
+	post(backup.KindCheckFull, true)
+	if got, want := inbox(), []string{"backup.failed:db@local (restore check)", "backup.recovered:db@local (restore check)"}; !eq(got, want) {
+		t.Errorf("after a good check: inbox = %v, want %v", got, want)
 	}
 }

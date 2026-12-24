@@ -135,7 +135,7 @@ func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
 			t.Errorf("config lacks %s:\n%s", want, conf)
 		}
 	}
-	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "Forwarded", "X-Client-IP"} {
+	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "Forwarded", "X-Client-IP", "Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion"} {
 		if !strings.Contains(conf, `"`+h+`"`) {
 			t.Errorf("config does not delete %s", h)
 		}
@@ -147,6 +147,9 @@ func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
 	full := string(c.Files[0].Content)
 	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers>Referer"`) {
 		t.Error("logs keep URIs or Referer")
+	}
+	if !strings.Contains(full, `"resp_headers>Location"`) {
+		t.Error("logs keep the Location header")
 	}
 }
 
@@ -276,8 +279,8 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 func conf0() config.IngressConf { return conf }
 
 const (
-	goldenDirectHTTP01 = "e5e4814c26bad595284626074d00f24fff581f5cf422f15f0b339ed80622623a"
-	goldenDirectDNS01  = "6869a5433aa8e33d971b0969dc445ff003ea13fed8caddae92fc40489debf17d"
+	goldenDirectHTTP01 = "6a2e3fd7b2fbf4b75c7a864762f652f9234a8bf5efd4526d48a6b5520b7e1f7a"
+	goldenDirectDNS01  = "c6b7d70d624bdc60cd8480edebfe1f23899812469a7d386a70578071678d0fb4"
 )
 
 func hashOf(b []byte) string {

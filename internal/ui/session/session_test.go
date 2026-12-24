@@ -349,9 +349,12 @@ func TestSetOrg(t *testing.T) {
 }
 
 func TestCSRFToken(t *testing.T) {
-	a, b := CSRFToken("cookie-a"), CSRFToken("cookie-b")
-	if a == "" || a == b || a != CSRFToken("cookie-a") {
+	a, b := CSRFToken("cookie-a", "o1"), CSRFToken("cookie-b", "o1")
+	if a == "" || a == b || a != CSRFToken("cookie-a", "o1") {
 		t.Errorf("CSRFToken not a deterministic per-cookie value")
+	}
+	if a == CSRFToken("cookie-a", "o2") || CSRFToken("cookie-a", "") == CSRFToken("cookie-a", "o2") {
+		t.Errorf("CSRFToken is the same in two organisations")
 	}
 	if a == "cookie-a" || len(a) != 43 {
 		t.Errorf("CSRFToken length %d, want 43 (base64url sha256)", len(a))

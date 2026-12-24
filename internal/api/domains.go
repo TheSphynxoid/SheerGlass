@@ -269,6 +269,11 @@ func (s *Service) planDomain(ctx context.Context, a Actor, app, service, host st
 				"(add the zone to cloudflare.zones, or use a host under one of them)",
 				to, strings.Join(snap.Cloudflare.ZoneNames(), ", "))
 		}
+		// The panel's own host is refused here, before anything is stored,
+		// as the redeploy would refuse it.
+		if msg := publicHostTaken(snap, to, app); msg != "" {
+			return ch, serviceErr(KindInvalid, "%s", msg)
+		}
 		for sn, other := range sp.Services {
 			if sn == service || other.Expose == nil {
 				continue
@@ -420,6 +425,10 @@ func (s *Service) ResetDomain(ctx context.Context, a Actor, app, service string,
 	return s.changeDomain(ctx, a, app, service, "", deleteOld)
 }
 
+// revertTimeout bounds putting back the override a refused redeploy
+// leaves, which is done whether or not its caller is still there.
+const revertTimeout = 30 * time.Second
+
 // changeDomain is SetDomain (host set) and ResetDomain (host "").
 func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host string, deleteOld bool) (DomainChangeResponse, error) {
 	ctx = a.with(ctx)
@@ -446,8 +455,16 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 		return DomainChangeResponse{}, serviceErr(KindNotFound, "app %q not found", app)
 	}
 	// put stores value at path ("" removes the override) and audits it.
+	// The revert of a refused redeploy is made even when the caller has
+	// gone meanwhile: a change given up half-way would otherwise stay.
 	put := func(value string, data map[string]any) error {
 		s.heldHook(heldTx, app)
+		ctx := ctx
+		if data["reverted"] != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
+			defer cancel()
+		}
 		return s.st.Tx(ctx, func(tx *store.Store) error {
 			// An app being renamed or moved takes no domain change. The
 			// revert of one its redeploy refused is let through, but only

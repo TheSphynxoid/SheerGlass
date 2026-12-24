@@ -49,6 +49,41 @@ release you know. The whole story of a release is in
   warning, `sheerglass status` tells operators (`master-key-changed`), and an
   upgrade says so: run `sudo sheerglassd check-recovery-key` with the recovery
   key you hold.
+- A domain change onto the public entry's hostname is refused in its plan,
+  before anything is stored, and a domain change whose redeploy is refused
+  puts the previous domain back also when the caller has gone.
+- A web page writes only to the organisation it was shown for: after the
+  session moved to another organisation (in another tab), its forms answer
+  403; reload the page. A script that posts to the web UI sends the
+  `csrf-token` of a page shown since.
+- The session that follows one whose organisation was deleted or left ends 7
+  days after the sign-in, and keeps that session's count of wrong codes.
+- From a web session past its 15-minute proof, making a token with the
+  `write` scope, and running a command in a service whose env holds secrets
+  (no secret ticked), ask for a code as reading a secret does.
+- `backup.recovered` after a failed restore check comes only from a check
+  that passes; a check's `backup.failed` and its recovery have the subject
+  `<resource>@<target> (restore check)`.
+- `backup.missed` of a schedule that skips days (weekdays only) waits for its
+  next fire: no alert at the weekend.
+- A node's audit witness alerts again when it names other entries of a log a
+  day or more after its last alert.
+- A save of `backup.targets` refuses a repo URL with a password and an `@`
+  after its host, and one that can't be parsed (an `@` in the user name not
+  written `%40`); one stored before is read as before and named to save
+  again. Stored targets are read so also when another target's password is in
+  the vault (the server no longer fails to start on them).
+- A backup run a node dates ahead of the server's clock (more than 5 minutes)
+  is stored at the server's time. A notification or a scheduled job whose last
+  time is ahead of the clock, after the clock was put back, is no longer held
+  until then.
+- Caddy's access log (but the paths log of `expose.log_paths`) drops the
+  `Location` of answers, and Caddy deletes Cloudflare's headers
+  (`Cf-Access-*`, `Cf-Ipcountry`, ...) from requests that don't come from
+  `sg-cloudflared` (or, in direct mode, from all): it reloads once, no
+  container is recreated.
+- An invite is stored only while the session or token that asked for it
+  still exists.
 
 ## v0.20.1
 

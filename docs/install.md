@@ -755,7 +755,9 @@ code), choose a name and a password, add the secret shown (as a QR code and
 as text, once) to an authenticator app, and confirm with a code from it.
 Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
-use, or 7 days after sign-in, whichever comes first. In the **Account**
+use, or 7 days after sign-in, whichever comes first; the session that
+follows one whose organisation you deleted or left keeps both that end and the
+count of codes tried in it. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation, denies the access you approved for an
 agent that has not taken it yet (and a sign-in under way at that moment gets
@@ -774,10 +776,13 @@ proof covers, in the web UI:
 - showing a secret's value, and downloading an app's secrets as a `.env` file
   (its Env page);
 - querying a database (its Resources page), and copying files out of a volume;
-- a run given secrets (Run a command, with a secret ticked), and reading the
+- a run given secrets (Run a command, with a secret ticked) or of a service
+  whose env holds secrets, and reading the
   output of a run whose env holds secrets or of a database query;
 - making a token, an integration token or an agent's access whose scopes
-  include `secrets` or `admin`, which could read the values on their own;
+  include `secrets` or `admin`, which could read the values on their own, and
+  a token or an integration token with `write`, which could get a webhook's
+  signing secret;
 - an invite, or a role given to a member, that reads secrets (owner or admin);
 - an operator's: a join token (a plain one, and above all one that replaces a
   node), an operator invite, making an account an operator, granting a node
@@ -798,9 +803,9 @@ It doesn't cover:
 
 - a token's own use, and so the CLI and the API: a token is a credential of
   its own, and is never asked;
-- what an app's own code does with its secrets: a deploy, a scheduled or
-  started job and a run given none still run with the service's env, so a
-  deployer's command or image can print or send it;
+- what an app's own code does with its secrets: a deploy and a scheduled or
+  started job still run with the service's env, so a deployer's image can
+  print or send it;
 - an app's logs, and the output of a run whose service holds no secret now:
   `logs.read` is a deployer's, who holds no `secrets.read`, so the proof
   could not keep from them what an app prints (keep secrets out of what an
@@ -861,7 +866,9 @@ and the browser moves to it.
 
 With more than one organisation the top bar has a switcher. It lists only
 the organisations you are a member of, an operator's too: operators see
-other organisations through the Platform pages, not by switching. The
+other organisations through the Platform pages, not by switching. A switch
+moves every tab of the browser: a page still open on the organisation you
+left changes nothing any more (403), in either organisation; reload it. The
 sidebar's **Members** page lists the organisation's members, one row per
 role: on the whole organisation or on one app. Owners change an
 organisation role, give a role on the organisation or on apps, remove one
@@ -1015,6 +1022,16 @@ apps' routes stay up. This needs the ingress node's agent to run v0.14.0 or
 later: with an older agent, Caddy is still recreated when an app's network
 comes or goes.
 
+So an app's containers reach Caddy on their own network, and through it any
+app it routes, by that app's domain (a `Host` header), without passing
+Cloudflare: what you set up in front of a domain there (Access, WAF rules,
+rate limits) doesn't stand between two apps on the ingress node. Caddy
+deletes the headers Cloudflare sets (Access's `Cf-Access-Authenticated-User-Email`
+and `Cf-Access-Jwt-Assertion`, `Cf-Ipcountry` and the like) from every
+request that doesn't come from `sg-cloudflared`, so such a request can't
+pass as a person Access signed in; an app behind Access should still check
+the `Cf-Access-Jwt-Assertion` it gets, not the email header alone.
+
 The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
 ingress node's agent can roll containers: a new cloudflared image or tunnel
 token starts a second connector beside the running one, and the old one
@@ -1055,6 +1072,13 @@ turn Cloudflare on:
 sheerglass settings set 'cloudflare.zones=[{"id": "<zone id>", "name": "example.com"}]'
 sheerglass settings set cloudflare.enabled=true
 ```
+
+**Give each box zones of its own.** The tag on a record SheerGlass made says
+that SheerGlass manages it, not which box: a second box (a rebuilt one, a
+staging box) with the same zone takes the first box's tagged records for its
+own, repoints one a deploy or `domain set` names to its tunnel, and lists the
+others as unused for `sheerglass dns delete`. Don't list one zone on two
+boxes; give a second box another zone.
 
 Without Cloudflare, deploys still run but warn that tunnel routes and DNS
 records were not set.
@@ -1671,8 +1695,9 @@ kept it.
    have no signature, and `sheerglass audit --verify` reports it: the signing key
    is in no backup, and what was logged after this one is gone ("The audit log's
    signatures"). Every surviving node that kept a head of a log raises
-   `audit.broken` too, once for each node and log: it saw entries that the
-   restored database doesn't have. The alert names a backup that was put back
+   `audit.broken` too, once for each node and log (again when it names other
+   entries a day or more later): it saw entries that the restored database
+   doesn't have. The alert names a backup that was put back
    first; that is the cause here.
 4. **Re-register the lost nodes** with
    `sudo -u sheerglass sheerglassd join-token --replace <node-name>` and
@@ -1705,6 +1730,15 @@ kept it.
 `sheerglass backup restore` also puts back a resource's own earlier
 snapshot on a box that was not lost, from any of its targets, `local`
 included.
+
+**Access taken away since the backup is back.** The restored database is
+the state of its day: a token revoked, a member removed, a role lowered, a
+password or authenticator changed, an invite revoked or an agent's access
+ended after that day is as it was then. Once the server runs, have each
+person sign out everywhere and change their password if theirs changed
+since, list the tokens (`sheerglass tokens`), members, invites
+(`sheerglass invites`) and agents' access (`sheerglass grants`), and take away again what you had
+taken away.
 
 ## Restoring a backup from before a move
 
@@ -2921,12 +2955,14 @@ the newest entry, so a log that stands still is noticed too.
   every quarter of an hour that each log only grew. A log that doesn't continue
   what the node saw is an ERROR in the node's journal, stays in its file for
   good, and is told to the server, which raises `audit.broken` once for each
-  node and log, and lists it on the Platform audit page. The node's journal and
+  node and log, and again when the node names other entries of that log a day or
+  more after its last alert (a later problem, after a restore that was accepted
+  for one), and lists it on the Platform audit page. The node's journal and
   `sheerglass-agent audit-heads` are the record that nothing on the server's
   side can remove: what the server keeps of it is in memory and in alerts, which
   whoever controls the server can silence. A node that is taken over can claim
   a conflict in the logs of the organisations it is granted, and so raise one
-  alert for each of their logs in each window; it can't reach any other.
+  alert for each of their logs a day; it can't reach any other.
 - **What it can't see:** the part of the log before the first head it saw, and
   what a power cut takes back: a head can be shown just before its entry is safe
   on the server's disk, so after one the log may end a few entries before what you
@@ -3618,7 +3654,11 @@ is a minor release with a migration. What to do and expect, in order:
   (the 30th of February) or fires less than once a year, and a backup
   target's repo URL with a port and an `@` in its path
   (`rest:http://host:8000/alice@example.com/sg`), which a save reads as a
-  password holding a `/` (save it with the `@` written `%40`). Such a stored value
+  password holding a `/` (save it with the `@` written `%40`). From v0.20.2
+  a save also refuses a repo URL with a password and an `@` after its host
+  (`rest:https://u:pw@host/a@b`), and one whose user name holds an `@` that
+  isn't written `%40`: each could be shown with another host than the one
+  backups go to. One stored before is read as before, and named so too. Such a stored value
   is still used, read as
   that release read it, and the server starts; each start logs it, the first
   start that finds it writes `settings.save_again` to the organisation's audit

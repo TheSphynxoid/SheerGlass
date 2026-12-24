@@ -695,6 +695,10 @@ func readRows(ctx context.Context, sc *store.Scoped, vault *secrets.Vault) (map[
 				return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
 			} else {
 				r.Value = joined
+				// Read as it is used, with its passwords: what the stored
+				// form alone doesn't show (repo_password_secret is
+				// SheerGlass's own) is judged on it.
+				r.Loose = r.Loose || e.laxOnly(joined)
 			}
 		}
 		r.UpdatedAt = time.Unix(0, at).UTC()

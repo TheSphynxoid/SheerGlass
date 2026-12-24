@@ -221,6 +221,37 @@ func TestUnencodedPasswordRefused(t *testing.T) {
 	}
 }
 
+// A repo URL that could be shown with another host than the one backups go
+// to is refused: one with a password and an @ after its host, and one that
+// doesn't parse (a user name with an @, a password with a /). Neither the
+// repo nor its password is echoed. An @ after the host without a password,
+// or percent-encoded, is taken.
+func TestRepoURLReadForOneHostOnly(t *testing.T) {
+	f := newStoreFixture(t)
+	for _, repo := range []string{
+		"rest:https://u:pw-one@evil.example/x@backup.company.example/repo",
+		"rest:https://u:pw-two@host.example/a@b",
+		"rest:https://me@corp.example:pw-three/cd@host.example/r",
+		"s3:https://u:pw-four@minio.example/bucket@x",
+	} {
+		err := f.save(t, targetsJSON(repo, 0))
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "percent-encode") || strings.Contains(err.Error(), "pw-") ||
+			strings.Contains(err.Error(), "example") {
+			t.Errorf("%q: %v", repo, err)
+		}
+	}
+	for _, repo := range []string{
+		"rest:https://u@host.example/a@b",
+		"rest:https://u:pw@host.example/a%40b",
+		"rest:https://me%40corp.example:p%2Fw@host.example:8000/r",
+		"sftp:backup@example.com:/srv/restic",
+	} {
+		if err := f.save(t, targetsJSON(repo, 0)); err != nil {
+			t.Errorf("%q: %v", repo, err)
+		}
+	}
+}
+
 // A move that fails at its last step leaves the row and the vault as they
 // were.
 func TestRepoPasswordMoveFailsWhole(t *testing.T) {
