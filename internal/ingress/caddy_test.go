@@ -142,6 +142,30 @@ func uriDeleted(t *testing.T, logs map[string]any, name string) bool {
 	return enc["format"] == "filter" && f["filter"] == "delete"
 }
 
+// A redirect's target stays out of every log that keeps no paths: the
+// consent's redirect carries an OAuth code, and the http-to-https one the
+// request's query.
+func TestNoRedirectTargetInQuietLogs(t *testing.T) {
+	routes := []Route{
+		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},
+		{Domain: "loud.example.test", Upstream: "sg-l-web:80", LogPaths: true},
+	}
+	b, err := CaddyConfig(routes, edge, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := decode(t, b)["logging"].(map[string]any)["logs"].(map[string]any)
+	for name, l := range logs {
+		if name == pathsLog {
+			continue
+		}
+		fields, _ := l.(map[string]any)["encoder"].(map[string]any)["fields"].(map[string]any)
+		if f, _ := fields["resp_headers>Location"].(map[string]any); f["filter"] != "delete" {
+			t.Errorf("log %q keeps the Location header", name)
+		}
+	}
+}
+
 func TestNoURIInLogsByDefault(t *testing.T) {
 	routes := []Route{
 		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},

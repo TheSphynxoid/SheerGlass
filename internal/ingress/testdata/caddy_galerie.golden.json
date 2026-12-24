@@ -111,6 +111,9 @@
             },
             "request>uri": {
               "filter": "delete"
+            },
+            "resp_headers>Location": {
+              "filter": "delete"
             }
           },
           "format": "filter",

@@ -148,6 +148,9 @@ func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
 	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers>Referer"`) {
 		t.Error("logs keep URIs or Referer")
 	}
+	if !strings.Contains(full, `"resp_headers>Location"`) {
+		t.Error("logs keep the Location header")
+	}
 }
 
 func TestDirectPublishesOnly80And443(t *testing.T) {
@@ -276,8 +279,8 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 func conf0() config.IngressConf { return conf }
 
 const (
-	goldenDirectHTTP01 = "e5e4814c26bad595284626074d00f24fff581f5cf422f15f0b339ed80622623a"
-	goldenDirectDNS01  = "6869a5433aa8e33d971b0969dc445ff003ea13fed8caddae92fc40489debf17d"
+	goldenDirectHTTP01 = "85e83d29c4db7b190cadba5a79e36c07a496b59a3aa83f7db8af019d0b4d7fe9"
+	goldenDirectDNS01  = "95e68ebdca9b03abe03e2605eb25fbfb863e497bf859d5e3dd7dba2f4b409747"
 )
 
 func hashOf(b []byte) string {

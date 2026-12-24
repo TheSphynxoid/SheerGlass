@@ -193,10 +193,7 @@ func CaddyPublicConfig(hostname, upstream string, dns01 bool) ([]byte, error) {
 		"logging": map[string]any{"logs": map[string]any{"default": map[string]any{"encoder": map[string]any{
 			"format": "filter",
 			"wrap":   map[string]any{"format": "json"},
-			"fields": map[string]any{
-				"request>uri":             map[string]any{"filter": "delete"},
-				"request>headers>Referer": map[string]any{"filter": "delete"},
-			},
+			"fields": quietFields(),
 		}}}},
 		"apps": apps,
 	}

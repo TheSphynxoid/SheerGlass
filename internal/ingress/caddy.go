@@ -165,10 +165,7 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 	quiet := map[string]any{"encoder": map[string]any{
 		"format": "filter",
 		"wrap":   map[string]any{"format": "json"},
-		"fields": map[string]any{
-			"request>uri":             map[string]any{"filter": "delete"},
-			"request>headers>Referer": map[string]any{"filter": "delete"},
-		},
+		"fields": quietFields(),
 	}}
 	logs := map[string]any{"default": quiet}
 	if len(loud) > 0 {
@@ -209,4 +206,16 @@ func hostPort(s string) bool {
 	host, port, err := net.SplitHostPort(s)
 	p, perr := strconv.Atoi(port)
 	return err == nil && host != "" && perr == nil && p >= 1 && p <= 65535
+}
+
+// quietFields are what an access log that keeps no paths deletes: the
+// request's URI (its path and query), its Referer, and the answer's
+// Location, which carries a redirect's query (an OAuth code, or the URI the
+// http-to-https redirect puts back).
+func quietFields() map[string]any {
+	return map[string]any{
+		"request>uri":             map[string]any{"filter": "delete"},
+		"request>headers>Referer": map[string]any{"filter": "delete"},
+		"resp_headers>Location":   map[string]any{"filter": "delete"},
+	}
 }
