@@ -1064,6 +1064,20 @@ listed.
   - The `from` and `role` of `member.access` and `member.remove` now carry the access line, untested for an app-scoped member; the access line renders empty for a member whose only binding is on an app row that is gone (A2c deletes app rows). Fix: one assertion; handle it in A2c.
   - `TestLogsHandlerCutsAClientThatReadsNothing` flaked three times under the branch's full `internal/api` load (the upload not cut within 15 s); it waits with `testwait` now but its cut still rests on a real socket write deadline, and the cause was not reproduced (0.3 s alone, 30 runs on one CPU). Fix: find the path that holds the upload, or drive the idle cut with the service's wait clock.
 
+- **An organisation's share of a node is counted on its fragments.** A
+  deploy is refused past 32 MiB of its apps' fragments over the
+  organisations granted the node (v0.20.3), which leaves the other half of
+  what a sealed value holds for the box's platform, the backup jobs and what
+  sealing adds. The sealed assignment itself is not measured, and a grant
+  that makes the shares smaller leaves larger parts as they are (only their
+  growth is refused). Fix, if a node comes near: measure the composed
+  assignment, and say at the grant what each part takes.
+- **The control plane's target has no `backup_hosts`.** A node's
+  `agent.yaml` names the host of its own targets' aliases and remotes; the
+  host of `backup.self_target` is told by the server's own ssh and rclone
+  config (v0.20.3), and when they can't, the box's nodes make no pin. Fix, if
+  wanted: a server setting naming that host.
+
 ## Runs and jobs
 
 - **An old run's output follows the service's spec as it is now.** A run
@@ -2339,6 +2353,20 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **An upgrade's outcome that no server took waits for the next upgrade or
   rollback.** The release check every 6 hours runs as root too, and could
   record it sooner. Fix: let `upgrade --check` record what is pending.
+
+## Ingress logs and headers (v0.20.3)
+
+- **Response headers stay in the access logs.** The logs keep no request
+  header but the `User-Agent` (v0.20.3); of the answer's, `Location` is
+  deleted and Caddy masks `Set-Cookie`, but an app's other headers (a token
+  it hands back in one) are written. Fix: keep a short list of response
+  headers as well.
+- **The headers with `_` are deleted by name.** Caddy deletes `Cf_*`,
+  `X_forwarded_*` and the client-address names written with `_`; a header of
+  an app's own written with `_` passes, and an app server that reads it as
+  the one with `-` can still be given it by a client. In the Docker test
+  with Caddy 2.11 such names did not reach the upstream even before the
+  deletion; why was not looked into, so it is not relied on.
 
 ## Node and Docker hardening (v0.21.0)
 

@@ -8,6 +8,37 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.3
+
+- Caddy deletes every header whose name begins with `Cf-` from requests that
+  don't come from `sg-cloudflared` (in direct mode, from all), where it
+  deleted a fixed list, and from every request the names written with `_`
+  for `-` (`Cf_*`, `X_Forwarded_*`, `X_Real_IP`, `True_Client_IP`,
+  `X_Client_IP`). An app that read such a name from another app on the
+  ingress node no longer gets it.
+- Caddy's access logs, the paths log of `expose.log_paths` too, keep no
+  request header but the `User-Agent`, now a field of its own
+  (`user_agent`): `Authorization`, `Cookie`, `Cf-Access-Jwt-Assertion` and an
+  app's key headers are never written. A query or a script that read
+  `request.headers` of those logs finds nothing there. An
+  `ingress.caddy_image` of your own must be Caddy 2.8 or later. Caddy reloads
+  once for these two changes; no container is recreated.
+- A backup repository is shown, audited and held for approval with every
+  credential it carries masked: an `rclone:` connection string's options but
+  `host`, `user`, `port`, `provider`, `region`, `endpoint` and `type`, a URL's
+  query and fragment, a password before an sftp host. A save that sends such
+  a repo back as shown keeps the stored one.
+- A deploy, or a move into an organisation, that would take its apps past
+  their share of a node's assignment (32 MiB over the organisations the node
+  is granted to) is refused (409) before anything is stored, naming both
+  sizes and the node. A deploy that doesn't grow the part goes.
+- A domain change whose redeploy stored its deployment and failed after that
+  keeps the new domain, where it put the old one back.
+- The control plane tells its box nodes the host of `backup.self_target` as
+  its own ssh (`ssh -G`) and rclone config give it. An alias neither can tell
+  is told as unknown, with the reason in the node's journal, and that node
+  makes no pin, where the alias's own name was checked before.
+
 ## v0.20.2
 
 - An agent binds the Docker socket into no container unless its own
