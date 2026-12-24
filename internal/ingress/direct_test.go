@@ -245,11 +245,16 @@ func TestDirectCaddyConfigGolden(t *testing.T) {
 	}
 }
 
-// With a caddy binary on the path, both generated configs validate.
+// With a caddy binary on the path, both generated configs validate. CI's
+// docker job puts the one of the ingress's image there, and sets
+// SG_NEED_CADDY so that this fails rather than skips without it.
 func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 	bin, err := exec.LookPath("caddy")
 	if err != nil {
-		t.Skip("no caddy binary: validation runs on a box (see the task report)")
+		if os.Getenv("SG_NEED_CADDY") != "" {
+			t.Fatalf("SG_NEED_CADDY is set and there is no caddy on the path: %v", err)
+		}
+		t.Skip("no caddy binary on the path: CI's docker job validates with the one of " + config.DefaultCaddyImage)
 	}
 	dir := t.TempDir()
 	write := func(name string, b []byte) string {
