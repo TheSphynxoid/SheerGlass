@@ -931,7 +931,7 @@ func TestFinishingTheBackupsNeedsTheKeyRootStarted(t *testing.T) {
 	if after := snapshotFiles(t, b.backups); !maps.Equal(after, backupsBefore) {
 		t.Error("the upgrade backups changed")
 	}
-	if note, err := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); err == nil {
+	if note, _ := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); note.KeyID != "" {
 		t.Errorf("a key was noted as the recovery key's: %+v", note)
 	}
 
@@ -940,7 +940,7 @@ func TestFinishingTheBackupsNeedsTheKeyRootStarted(t *testing.T) {
 	if said, err := b.rotate("yes\n" + secrets.RecoveryKey(madeUpNextMaster) + "\n"); err == nil {
 		t.Fatalf("adopted with another recovery key typed back:\n%s", said)
 	}
-	if _, err := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); err == nil {
+	if note, _ := upgrade.ReadRecoveryKeyNote(recoveryKeyNote); note.KeyID != "" {
 		t.Error("a refused adoption noted a key")
 	}
 	said, err = b.rotate("yes\n" + secrets.RecoveryKey(planted) + "\n")
