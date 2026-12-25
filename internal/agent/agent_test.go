@@ -61,6 +61,8 @@ type fakeRuntime struct {
 	// held is the containers Apply holds back, with why (Report.Held): it
 	// observes them with that error, as the driver does.
 	held map[string]string
+	// runHolds is what Apply reports as Report.RunHolds.
+	runHolds bool
 	// wake is what Wake returns (runtime.Waker): nil never fires.
 	wake chan struct{}
 }
@@ -121,7 +123,7 @@ func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Rep
 			obs[i].Error = why
 		}
 	}
-	return runtime.Report{Containers: obs, Images: f.uses, NetworkConflicts: f.conflicts, Held: f.held}, nil
+	return runtime.Report{Containers: obs, Images: f.uses, NetworkConflicts: f.conflicts, Held: f.held, RunHolds: f.runHolds}, nil
 }
 
 func (f *fakeRuntime) Exec(context.Context, string, []string, io.Writer) error { return nil }

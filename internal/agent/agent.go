@@ -216,7 +216,7 @@ type Agent struct {
 	runs      *runWorker    // set by Run
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
 	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
-	heldByRun bool          // the last apply of current was refused: a run holds a network
+	heldByRun bool          // the last apply of current was refused, or held an app back: a run holds a network
 	// heldAt is when the current assignment, whose last apply held an app
 	// back, is applied again (zero: none is due); heldDelay the wait it
 	// was given, doubled at each apply that holds one still (heldretry.go).
@@ -561,8 +561,8 @@ func (a *Agent) afterRunEnded(ctx context.Context) {
 }
 
 // reapplyHeld applies the current assignment again if its last apply was
-// refused because a run held a network: the change it holds back lands
-// once the run has ended.
+// refused, or held an app back, because a run held a network: the change it
+// holds back lands once the run has ended.
 func (a *Agent) reapplyHeld(ctx context.Context) {
 	if a.heldByRun && a.current != nil {
 		a.logf("sheerglass-agent: a run ended; applying generation %d again", a.current.Generation)
@@ -726,7 +726,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	states := toStates(rep.Containers, func() scrubber { return scrub })
 	// Kept for the reports after it only while a container has an error.
 	a.keepScrubber(as, scrub, states)
-	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
+	// Refused whole, or one app held back, because a run is on a network to
+	// be made again: applied again once a run ends.
+	a.heldByRun = as == a.current && (rep.RunHolds || (err != nil && errors.Is(err, runtime.ErrRunHoldsNetwork)))
 	// The apps the apply held back: it went on with the others. Each held
 	// container says why, in this report and the next ones, until an apply
 	// of the same assignment holds it no more.

@@ -864,6 +864,35 @@ func TestRunEndReappliesHeldNetwork(t *testing.T) {
 	}
 }
 
+// An apply that held back only the app whose network a run is on (the
+// others were applied) is applied again once the run ends.
+func TestRunEndReappliesTheAppItHeld(t *testing.T) {
+	s := newRunServer(t)
+	rt := newRunRuntime()
+	rt.held = map[string]string{"sg-shop-web": "container sg-shop-web: network sg-shop-default must be recreated (subnet changed) but run rn-42 uses it"}
+	rt.runHolds = true
+	s.assignment = asg(4, "sg-shop-web")
+	s.add(nodeRun("rn-42", "sleep"))
+	a, _ := newRunAgent(t, s, rt)
+	go func() {
+		for len(rt.appliedGens()) < 1 || !s.state("rn-42").started {
+			if !pause(t) {
+				return
+			}
+		}
+		rt.fakeRuntime.mu.Lock()
+		rt.held, rt.runHolds = nil, false
+		rt.fakeRuntime.mu.Unlock()
+		rt.exit("rn-42", 0)
+	}()
+	runFor(t, a, func() bool { return finished(s, "rn-42")() && len(rt.appliedGens()) >= 2 })
+	for _, g := range rt.appliedGens() {
+		if g != 4 {
+			t.Errorf("applied generations %v, want only 4", rt.appliedGens())
+		}
+	}
+}
+
 // Without a held network, a run's end applies nothing.
 func TestRunEndDoesNotReapply(t *testing.T) {
 	s := newRunServer(t)

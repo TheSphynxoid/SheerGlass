@@ -205,6 +205,10 @@ type Report struct {
 	// why: the apply went on with every other app, and left the held one
 	// as it was (none: nil). The reason is the runtime's, as an error's.
 	Held map[string]string
+	// RunHolds says an app is held back because a run container is on a
+	// network of it to be made again (its pin changed): applying the same
+	// assignment once the run ends applies it.
+	RunHolds bool
 }
 
 // NetworkConflict is a network of the assignment, by its name on the node,

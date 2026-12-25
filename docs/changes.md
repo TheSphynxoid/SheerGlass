@@ -18,6 +18,10 @@ release you know. The whole story of a release is in
   it can't have does: every other app on the node, of any organisation, is
   applied, and an app removed is removed. Before, the node applied nothing
   until the app was fixed.
+- A deploy that changes the subnet of an app's network while a run of the
+  app is on it holds back that app alone, as it runs, until the run ends;
+  the node's other apps are applied. Before, the node applied nothing until
+  the run ended.
 - A node's measure of a volume, and its count of a volume after an import
   or a restore, pass over a FIFO or a device that stands where a directory
   was, where they waited on it for good; directories whose names are not

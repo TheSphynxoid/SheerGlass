@@ -946,13 +946,14 @@ listed.
 ## Shared nodes and assigned hosts (v0.16.0)
 
 - **A few checks of a node's apply still refuse the whole assignment.** A
-  run container on a network to be made again (`ErrRunHoldsNetwork`, until
-  the run ends), a name of a container or network held by something
-  SheerGlass does not manage, a network name Docker would read as a mode, a
-  dependency cycle, and the platform's ports and pinned addresses. None is a
-  value an organisation sets (the server builds the names and refuses a
-  cycle), but a run's network is one app's. Fix: hold back the app whose
-  network or name it is, as for a value of its own (v0.20.4).
+  name of a container or network held by something SheerGlass does not
+  manage, a network name Docker would read as a mode, a dependency cycle,
+  and the platform's ports and pinned addresses. No organisation sets
+  these: the server builds the names and refuses a cycle, and only the
+  platform has ports. A container SheerGlass does not manage on a network
+  to be made again refuses it too, and only the host's root can put one
+  there. Fix: hold back the app whose name or network it is, as for a value
+  of its own (v0.20.4), and as for a run on a network to be made again.
 
 - **A pin over what the node uses is refused when the node applies it, not
   when it is deployed.** The server does not know a node's addresses and

@@ -220,8 +220,11 @@ type netPlan struct {
 	unread bool
 	// refused is why the network, new or to be made again with a pin, is
 	// not made (its pin overlaps what the node uses, or that can't be
-	// read): it and the apps whose containers join it are left as they are.
+	// read; a run is on it while it must be made again): it and the apps
+	// whose containers join it are left as they are.
 	refused error
+	// byRun: refused because a run container is on it (runUsers).
+	byRun bool
 }
 
 // Apply makes the managed objects match a. Every check that can refuse the
@@ -295,6 +298,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	d.notePins(plans)
 	rep.NetworkConflicts = planConflicts(plans)
+	rep.RunHolds = slices.ContainsFunc(plans, func(p netPlan) bool { return p.byRun })
 	// The apps held back by a network the node refused (heldApps).
 	hold := heldApps{}
 	for _, p := range plans {
@@ -404,7 +408,20 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 		if p.recreate {
 			if err := d.dropNetwork(ctx, p.existing, managed, event); err != nil {
-				return err
+				if !errors.Is(err, runtime.ErrRunHoldsNetwork) {
+					return err
+				}
+				// A run started on it since the plan: nothing of it was
+				// removed, and its apps are held back as they run.
+				for _, c := range cs {
+					if slices.Contains(c.Networks, p.spec.Name) && !(isPlatform(c) && !isPlatformNet(p.spec)) {
+						hold.add(c, err.Error())
+					}
+				}
+				hold.close(cs)
+				d.keepHeldRoutes(ctx, cs, managed, files, hold, event)
+				rep.RunHolds = true
+				continue
 			}
 			forced[p.spec.Name] = true
 		}
@@ -1187,7 +1204,10 @@ func (d *Driver) planNetworksFor(ctx context.Context, a *model.Assignment, nets 
 				return nil, err
 			}
 			if err := runUsers(spec.Name, users); err != nil {
-				return nil, err
+				// The run is its app's: that app is held back, as it runs,
+				// until the run ends (Report.RunHolds), and the network is
+				// kept as it is. Every other app is applied.
+				p.refused, p.byRun = err, true
 			}
 		}
 		out = append(out, p)
