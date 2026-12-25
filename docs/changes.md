@@ -22,6 +22,10 @@ release you know. The whole story of a release is in
   or a restore, pass over a FIFO or a device that stands where a directory
   was, where they waited on it for good; directories whose names are not
   UTF-8 are counted again.
+- A check of a volume's backup reads a live file no further than the size
+  it saw: a file the app grows or shrinks meanwhile is passed over as
+  changed, where it was read to its new end, and the read ends with the
+  check's time limit.
 
 ## v0.20.3
 

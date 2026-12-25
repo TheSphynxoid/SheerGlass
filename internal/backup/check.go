@@ -398,7 +398,7 @@ func (s *Scheduler) restoreBatch(ctx context.Context, t model.BackupTarget, args
 		if err != nil {
 			return fmt.Errorf("snapshot path %s is outside the volume %s", f.Path, live)
 		}
-		if err := compare(restored, liveRoot, rel, f.Size, f.Mtime); err != nil {
+		if err := compare(ctx, restored, liveRoot, rel, f.Size, f.Mtime); err != nil {
 			return err
 		}
 	}
@@ -443,8 +443,12 @@ func escapePattern(p string) string {
 // volume's root, when the live file is unchanged since the snapshot (same
 // size and mtime); a changed or removed live file is skipped, and so is
 // anything but a regular file there (a link, a FIFO, a device): it is
-// never opened.
-func compare(restored string, live *os.Root, rel string, size int64, mtime time.Time) error {
+// never opened. Each file is read no further than size and a byte, the
+// size the stat showed: a live file the app grows or shrinks while it is
+// hashed is skipped as changed meanwhile, not read to its new end. Both
+// reads end with ctx, the job's (bounded): the scheduler is never held
+// past the job's time.
+func compare(ctx context.Context, restored string, live *os.Root, rel string, size int64, mtime time.Time) error {
 	lf, fi, err := volumeread.OpenRegular(live, rel)
 	if err != nil {
 		return nil // removed, not a regular file, or unreadable: not comparable
@@ -453,13 +457,22 @@ func compare(restored string, live *os.Root, rel string, size int64, mtime time.
 	if fi.Size() != size || !fi.ModTime().Equal(mtime) {
 		return nil
 	}
-	a, err := hashFile(restored)
+	a, n, err := hashFile(ctx, restored, size)
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
 	if err != nil {
 		return fmt.Errorf("read restored %s: %w", rel, err)
 	}
-	b, err := hashReader(lf)
-	if err != nil {
-		return nil // unreadable since: not comparable
+	if n != size {
+		return fmt.Errorf("restored %s has %d bytes, the snapshot recorded %d", rel, n, size)
+	}
+	b, n, err := hashUpTo(ctx, lf, size)
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if err != nil || n != size {
+		return nil // unreadable, or grown or shrunk since its stat: not comparable
 	}
 	if a != b {
 		return fmt.Errorf("restored %s differs from the live file", filepath.Join(live.Name(), rel))
@@ -467,23 +480,41 @@ func compare(restored string, live *os.Root, rel string, size int64, mtime time.
 	return nil
 }
 
-func hashFile(path string) ([sha256.Size]byte, error) {
+// hashFile is hashUpTo of the file at path.
+func hashFile(ctx context.Context, path string, size int64) ([sha256.Size]byte, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return [sha256.Size]byte{}, err
+		return [sha256.Size]byte{}, 0, err
 	}
 	defer f.Close()
-	return hashReader(f)
+	return hashUpTo(ctx, f, size)
 }
 
-func hashReader(r io.Reader) ([sha256.Size]byte, error) {
+// hashUpTo hashes what r holds, read no further than size and one byte
+// more, and says how much it read: more than size is a file that grew.
+// It stops with ctx's error once ctx ends.
+func hashUpTo(ctx context.Context, r io.Reader, size int64) ([sha256.Size]byte, int64, error) {
 	var sum [sha256.Size]byte
 	h := sha256.New()
-	if _, err := io.Copy(h, r); err != nil {
-		return sum, err
+	n, err := io.Copy(h, io.LimitReader(ctxReader{ctx, r}, size+1))
+	if err != nil {
+		return sum, n, err
 	}
 	copy(sum[:], h.Sum(nil))
-	return sum, nil
+	return sum, n, nil
+}
+
+// ctxReader is r, each read of which fails once ctx has ended.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // inside reports whether p lies strictly inside dir once cleaned.

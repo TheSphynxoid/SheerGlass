@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -37,7 +38,7 @@ func TestCompareNeverOpensAFIFO(t *testing.T) {
 	}
 	defer root.Close()
 	done := make(chan error, 1)
-	go func() { done <- compare(restored, root, "live", 0, mtime) }()
+	go func() { done <- compare(context.Background(), restored, root, "live", 0, mtime) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -83,7 +84,7 @@ func TestCompareNeverFollowsALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := compare(restored, root, "live", fi.Size(), fi.ModTime()); err != nil {
+	if err := compare(context.Background(), restored, root, "live", fi.Size(), fi.ModTime()); err != nil {
 		t.Errorf("compare followed a link out of the volume: %v", err)
 	}
 	// A regular file that differs is still caught.
@@ -96,7 +97,7 @@ func TestCompareNeverFollowsALink(t *testing.T) {
 	if fi, err = os.Stat(filepath.Join(vol, "live")); err != nil {
 		t.Fatal(err)
 	}
-	if err := compare(restored, root, "live", fi.Size(), fi.ModTime()); err == nil {
+	if err := compare(context.Background(), restored, root, "live", fi.Size(), fi.ModTime()); err == nil {
 		t.Error("compare missed a live file that differs")
 	}
 }
