@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/TheSphynxoid/sheerglass/internal/volumeread"
 )
 
 // Levels of a volume's use of its cap.
@@ -43,9 +45,10 @@ var usageHook func(name string, d fs.DirEntry)
 // a missing path uses nothing. It stops with ctx's error when ctx ends.
 //
 // The walk stays inside path (an os.Root), as the volume's containers can
-// change it while root walks: a directory swapped for a link meanwhile
-// leads nowhere outside, and an entry that is gone or can't be reached
-// without leaving path when the walk comes to it is not counted.
+// change it while root walks (volumeread.Walk): a directory swapped for a
+// link, a FIFO or a device meanwhile is never opened and leads nowhere, and
+// an entry that is gone or can't be reached without leaving path when the
+// walk comes to it is not counted.
 func Usage(ctx context.Context, path string) (int64, error) {
 	root, err := os.OpenRoot(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -56,23 +59,14 @@ func Usage(ctx context.Context, path string) (int64, error) {
 	}
 	defer root.Close()
 	var total int64
-	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if err != nil {
-			if p == "." {
-				return err
-			}
-			return nil // changed meanwhile: a directory's entries then go uncounted
-		}
+	err = volumeread.Walk(ctx, root, func(p string, d fs.DirEntry) error {
 		if usageHook != nil {
 			usageHook(filepath.Base(p), d)
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		fi, err := root.Lstat(p)
+		fi, err := root.Lstat(filepath.FromSlash(p))
 		if err != nil || !fi.Mode().IsRegular() { // removed or replaced meanwhile
 			return nil
 		}

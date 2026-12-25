@@ -612,6 +612,16 @@
       "affected": [{"from": "v0.15.0", "to": "v0.20.3"}],
       "fixed": ["v0.20.4"],
       "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-062",
+      "severity": "medium",
+      "title": "A FIFO in a volume could stop a node's volume meter and backups",
+      "allows": "Code in an app's container could put a FIFO where a directory of its volume had just been listed. The node's measure of every volume then stopped until the agent restarted, so caps went unchecked, and after an import or restore into that volume no backup, check, import or restore of any organisation on the node ran again.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, restart the agent of a node whose volume use no longer changes or whose backups stop.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
     }
   ]
 }

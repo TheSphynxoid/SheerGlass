@@ -18,6 +18,10 @@ release you know. The whole story of a release is in
   it can't have does: every other app on the node, of any organisation, is
   applied, and an app removed is removed. Before, the node applied nothing
   until the app was fixed.
+- A node's measure of a volume, and its count of a volume after an import
+  or a restore, pass over a FIFO or a device that stands where a directory
+  was, where they waited on it for good; directories whose names are not
+  UTF-8 are counted again.
 
 ## v0.20.3
 

@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,9 +25,10 @@ import (
 // symlink a container swaps in for a directory meanwhile is given to
 // uid:gid itself and never followed, and nothing outside the volume
 // changes owner. An entry removed meanwhile is skipped. Hard links are no
-// way out: a container cannot link across the volume's mount.
-func ownTree(dir string, uid, gid int) error {
-	return ownTreeWith(dir, uid, gid, fchownFd)
+// way out: a container cannot link across the volume's mount. It ends with
+// ctx, the job's (bounded).
+func ownTree(ctx context.Context, dir string, uid, gid int) error {
+	return ownTreeWith(ctx, dir, uid, gid, fchownFd)
 }
 
 // fchownFd gives the inode the O_PATH descriptor fd holds to uid:gid,
@@ -42,20 +44,20 @@ var ownTreeHook func(path string)
 
 // ownTreeWith is ownTree with chown in place of fchownFd: tests record
 // which inodes it is given without needing root.
-func ownTreeWith(dir string, uid, gid int, chown func(fd, uid, gid int) error) error {
+func ownTreeWith(ctx context.Context, dir string, uid, gid int, chown func(fd, uid, gid int) error) error {
 	fd, err := unix.Open(dir, unix.O_PATH|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return &fs.PathError{Op: "open", Path: dir, Err: err}
 	}
 	defer unix.Close(fd)
-	return ownDir(fd, dir, uid, gid, chown)
+	return ownDir(ctx, fd, dir, uid, gid, chown)
 }
 
 // ownDir gives the directory held by O_PATH descriptor fd (at path p, for
 // errors) and everything under it to uid:gid. Its names are read through
 // fd and the listing closed before they are visited, so a deep tree holds
 // one descriptor per level.
-func ownDir(fd int, p string, uid, gid int, chown func(fd, uid, gid int) error) error {
+func ownDir(ctx context.Context, fd int, p string, uid, gid int, chown func(fd, uid, gid int) error) error {
 	if err := chown(fd, uid, gid); err != nil {
 		return fmt.Errorf("chown %s: %w", p, err)
 	}
@@ -64,7 +66,10 @@ func ownDir(fd int, p string, uid, gid int, chown func(fd, uid, gid int) error) 
 		return err
 	}
 	for _, name := range names {
-		if err := ownEntry(fd, name, filepath.Join(p, name), uid, gid, chown); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := ownEntry(ctx, fd, name, filepath.Join(p, name), uid, gid, chown); err != nil {
 			return err
 		}
 	}
@@ -73,7 +78,7 @@ func ownDir(fd int, p string, uid, gid int, chown func(fd, uid, gid int) error) 
 
 // ownEntry gives entry name of the directory held by parent (at path p)
 // to uid:gid, and everything under it when it is a directory.
-func ownEntry(parent int, name, p string, uid, gid int, chown func(fd, uid, gid int) error) error {
+func ownEntry(ctx context.Context, parent int, name, p string, uid, gid int, chown func(fd, uid, gid int) error) error {
 	if ownTreeHook != nil {
 		ownTreeHook(p)
 	}
@@ -90,7 +95,7 @@ func ownEntry(parent int, name, p string, uid, gid int, chown func(fd, uid, gid 
 		return &fs.PathError{Op: "stat", Path: p, Err: err}
 	}
 	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
-		return ownDir(fd, p, uid, gid, chown)
+		return ownDir(ctx, fd, p, uid, gid, chown)
 	}
 	if err := chown(fd, uid, gid); err != nil {
 		return fmt.Errorf("chown %s: %w", p, err)

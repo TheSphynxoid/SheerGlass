@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -113,7 +114,7 @@ func TestOwnTreeGivesEveryEntryAndFollowsNoSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := newInodeRecorder()
-	if err := ownTreeWith(vol, 10001, 10001, rec.chown); err != nil {
+	if err := ownTreeWith(context.Background(), vol, 10001, 10001, rec.chown); err != nil {
 		t.Fatal(err)
 	}
 	for k, p := range inodesUnder(t, vol) {
@@ -138,7 +139,7 @@ func TestOwnTreeRaceSymlinkSwappedForADirectory(t *testing.T) {
 		}
 	})
 	rec := newInodeRecorder()
-	if err := ownTreeWith(vol, 10001, 10001, rec.chown); err != nil {
+	if err := ownTreeWith(context.Background(), vol, 10001, 10001, rec.chown); err != nil {
 		t.Fatal(err)
 	}
 	noHostInode(t, rec, inodesUnder(t, host))
@@ -167,7 +168,7 @@ func TestOwnTreeRaceSymlinkSwappedForTheParent(t *testing.T) {
 		}
 	})
 	rec := newInodeRecorder()
-	if err := ownTreeWith(vol, 10001, 10001, rec.chown); err != nil {
+	if err := ownTreeWith(context.Background(), vol, 10001, 10001, rec.chown); err != nil {
 		t.Fatal(err)
 	}
 	noHostInode(t, rec, inodesUnder(t, host))
@@ -219,7 +220,7 @@ func TestOwnTreeRaceConcurrentSwapper(t *testing.T) {
 	}()
 	rec := newInodeRecorder()
 	for range 500 {
-		if err := ownTreeWith(vol, 10001, 10001, rec.chown); err != nil {
+		if err := ownTreeWith(context.Background(), vol, 10001, 10001, rec.chown); err != nil {
 			t.Error(err)
 			break
 		}
@@ -246,7 +247,7 @@ func TestOwnTreeAsRoot(t *testing.T) {
 			swapForSymlink(t, a, host)
 		}
 	})
-	if err := (&Scheduler{}).chownTree(vol, 10001, 10002); err != nil {
+	if err := (&Scheduler{}).chownTree(context.Background(), vol, 10001, 10002); err != nil {
 		t.Fatal(err)
 	}
 	owner := func(p string) (uint32, uint32) {

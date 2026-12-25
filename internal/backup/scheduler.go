@@ -115,7 +115,7 @@ type Scheduler struct {
 	// (logged).
 	Export       Exporter
 	Rsync        Runner
-	OwnTree      func(dir string, uid, gid int) error
+	OwnTree      func(ctx context.Context, dir string, uid, gid int) error
 	ReportImport func(ctx context.Context, r ImportResult) error
 	// ImportRoots are the host directories volume imports may read
 	// (agent.yaml import_roots); none refuses volume imports.

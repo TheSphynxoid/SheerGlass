@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime/readonly"
+	"github.com/TheSphynxoid/sheerglass/internal/volumeread"
 )
 
 // Imports copy data that a hand-run deployment holds into a managed
@@ -424,7 +425,7 @@ func (s *Scheduler) copyIntoVolume(ctx context.Context, j model.BackupJob, dir, 
 		return err
 	}
 	if j.Owner != "" {
-		if err := s.chownTree(dir, uid, gid); err != nil {
+		if err := s.chownTree(ctx, dir, uid, gid); err != nil {
 			return err
 		}
 	}
@@ -553,37 +554,32 @@ func within(dir, p string) bool {
 
 // chownTree gives dir and everything under it to uid:gid (OwnTree, or
 // ownTree, which never follows a symlink a container swaps in).
-func (s *Scheduler) chownTree(dir string, uid, gid int) error {
+func (s *Scheduler) chownTree(ctx context.Context, dir string, uid, gid int) error {
 	own := s.OwnTree
 	if own == nil {
 		own = ownTree
 	}
-	return own(dir, uid, gid)
+	return own(ctx, dir, uid, gid)
 }
 
 // tree counts the entries under dir that are not directories and sums the
 // apparent size of its regular files; symlinks are not followed. It reads
-// through dir's root (os.Root): a link a container swaps in for a directory
-// meanwhile never leads it out of dir.
+// through dir's root (os.Root, volumeread.Walk): a link, a FIFO or a device
+// a container swaps in for a directory meanwhile is never opened, nor leads
+// it out of dir. It ends with ctx, the job's (bounded).
 func tree(ctx context.Context, dir string) (files, size int64, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return 0, 0, fmt.Errorf("measure %s: %w", dir, err)
 	}
 	defer root.Close()
-	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if err != nil {
-			return err
-		}
+	err = volumeread.Walk(ctx, root, func(p string, d fs.DirEntry) error {
 		if d.IsDir() {
 			return nil
 		}
 		files++
 		if d.Type().IsRegular() {
-			fi, err := root.Lstat(p)
+			fi, err := root.Lstat(filepath.FromSlash(p))
 			if err != nil {
 				return err
 			}

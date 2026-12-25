@@ -194,7 +194,7 @@ func newImportHarness(t *testing.T) *importHarness {
 	h.s.ImportRoots = []string{filepath.Dir(h.root)}
 	// The fake records every path under the directory it is given; the
 	// real ownTree is tested in owntree_linux_test.go.
-	h.s.OwnTree = func(dir string, uid, gid int) error {
+	h.s.OwnTree = func(_ context.Context, dir string, uid, gid int) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
