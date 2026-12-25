@@ -8,10 +8,12 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
-## v0.20.4
+## v0.20.5
 
-- v0.20.3 was tagged and not released: v0.20.4 carries everything under
-  v0.20.3 below. Upgrade from v0.20.2 to v0.20.4 directly.
+- v0.20.3 and v0.20.4 were tagged and not released: v0.20.5 carries
+  everything under them below. Upgrade from v0.20.2 to v0.20.5 directly.
+
+## v0.20.4
 - A value of one app's that a node refuses (a volume's owner or directory, a
   NUL byte in an env value or a secret, a mount, log setting or file of one
   of its containers) holds back that app alone, with the reason, as an image
