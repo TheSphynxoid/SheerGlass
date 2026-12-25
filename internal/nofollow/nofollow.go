@@ -1,8 +1,11 @@
 // Package nofollow runs a host program on a volume's directory, as root,
 // where no symbolic link inside that directory is followed: the program runs
 // in a mount namespace of its own, in which the directory is mounted on
-// itself with nosymfollow (MS_NOSYMFOLLOW, Linux 5.10 or later), read-only
-// unless it writes there. Paths stay as they are, so restic's snapshots name
+// itself, with every mount inside it (a disk, a tmpfs, a directory bound
+// there, as the app's containers see them), and each of those mounts has
+// nosymfollow (MS_NOSYMFOLLOW, Linux 5.10 or later), read-only unless it
+// writes there. One that can't be given it fails the command before the
+// program runs. Paths stay as they are, so restic's snapshots name
 // the same paths, and links are still read and made as links; but a link that
 // the app's container puts on the way to a file (by swapping a directory for
 // it while the program walks the volume) leads nowhere, where it would lead

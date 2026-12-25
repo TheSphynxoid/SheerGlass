@@ -23,9 +23,11 @@ release you know. The whole story of a release is in
 
 - A node's backup of a volume, and the copy of an import or a restore into
   one, runs where no link inside the volume is followed: a private mount of
-  the volume with `nosymfollow` (read-only for a backup). Snapshots, paths
-  and links in the volume are as before. It needs Linux 5.10 or later on the
-  node: on an older kernel each is refused, with the reason (a backup's
+  the volume, and of whatever is mounted inside it, with `nosymfollow`
+  (read-only for a backup). Snapshots, paths, links in the volume and the
+  files of a disk mounted inside it are as before. It needs Linux 5.10 or
+  later on the node: on an older kernel, or when a mount inside the volume
+  can't be mounted so, each is refused, with the reason (a backup's
   failure raises `backup.failed`), until the kernel is upgraded or the
   node's `agent.yaml` sets `backup_allow_symlink_follow: true`, which runs
   them as before at the risk "Links in a volume" in install.md describes.

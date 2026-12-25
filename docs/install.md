@@ -3807,12 +3807,16 @@ namespace of its own, where the volume is mounted on itself with
 `nosymfollow`, `nosuid`, `nodev` and `noexec`, and read-only for a backup.
 Paths stay as they are, so snapshots name the same paths as before and the
 next backup reads only what changed; links in the volume are still backed up
-and restored as links; but none is followed on the way to a file. The mount
-is the command's alone: nothing else on the node sees it.
+and restored as links; but none is followed on the way to a file. What is
+mounted inside the volume (another disk, a tmpfs, a directory bound there) is
+mounted so too, and is backed up, imported into and restored as the app's
+containers see it. The mounts are the command's alone: nothing else on the
+node sees them.
 
-This needs Linux 5.10 or later. On an older kernel, or where the agent can't
-make a mount namespace, the node refuses every backup, import and restore of
-a volume, with that reason: a backup's failure raises `backup.failed`. Upgrade
+This needs Linux 5.10 or later. On an older kernel, where the agent can't
+make a mount namespace, or where a mount inside the volume can't be mounted
+so, the node refuses every backup, import and restore of the volume, with
+that reason: a backup's failure raises `backup.failed`. Upgrade
 the kernel. To run them there all the same, as before v0.20.3, at the risk
 above, set in that node's `/etc/sheerglass/agent.yaml`
 

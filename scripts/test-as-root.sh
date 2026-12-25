@@ -2,9 +2,10 @@
 # Runs the tests that need root on Linux, which skip as any other user: what
 # root's commands leave in the state folder (bind-key, rotate-keys, the state
 # access of scrub and clear-setting), the restore's change of owner of a
-# tree, the backup's and the import's guard against links in a volume, the
-# upgrade's work copy in memory, the agent's no-dump mark, and the release
-# token's owner warning as root sees it. From the repository's root:
+# tree, the backup's and the import's guard against links in a volume (and
+# on what is mounted inside one), the upgrade's work copy in memory, the
+# agent's no-dump mark, and the release token's owner warning as root sees
+# it. From the repository's root:
 #   sh scripts/test-as-root.sh
 # Each package's test binary is built as the caller (no file of root's in
 # the build cache), then run as root from the package's folder: with sudo,
@@ -20,9 +21,10 @@ sudo=
 
 # PACKAGE TEST... , one package a line.
 list='./cmd/sheerglassd TestRootLeavesTheDatabaseFilesTheServers TestMasterRotationKeepsTheServersOwner TestRootLeavesTheStateFolderTheServers TestNoteIsTheServersAsItIsWritten TestGiveBackOnlyItsOwnNames
-./internal/backup TestOwnTreeAsRoot TestVolumeToolsNeverFollowALinkInTheVolume
+./internal/backup TestOwnTreeAsRoot TestVolumeToolsNeverFollowALinkInTheVolume TestVolumeToolsSeeWhatIsMountedInsideTheVolume
 ./internal/upgrade TestWorkCopyInMemory TestMemoryRunsLow
 ./internal/nodump TestProcessNotDumpable
+./internal/nofollow TestGuardTreeRemountsEachMountWithoutMountSetattr
 ./internal/config TestReadReleaseTokenWarnsOfALooseFile'
 
 root=$(pwd)
