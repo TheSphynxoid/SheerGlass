@@ -343,9 +343,11 @@ func TestUntagKeepsARepositoryBeingPulled(t *testing.T) {
 // organisation's use of the image is checked in a job of its own.
 func TestOneOrgsGivenUpCheckBacksOffOnlyItsApps(t *testing.T) {
 	const ref = "registry.lan/shop:1"
+	var acmeAsked atomic.Bool
 	f := &fakeEngine{images: true}
 	f.distribution = func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(decodeHeaderUser(r), "user-acme") {
+			acmeAsked.Store(true)
 			<-r.Context().Done()
 			return
 		}
@@ -359,7 +361,29 @@ func TestOneOrgsGivenUpCheckBacksOffOnlyItsApps(t *testing.T) {
 		return &model.RegistryAuth{Host: "registry.lan", Username: "user-" + org, Password: "p"}, false, nil
 	}
 	cs := []model.Container{imageOf("a", "acme", ref, "d1"), imageOf("b", "erin", ref, "d1")}
-	images, failed, _ := settle(t, d, clk, cs)
+	// As settle, but the clock moves only once acme is asked, after erin's
+	// check: erin's registry answers at once, so that check ends in real
+	// time, and no time the fake clock skips can end it unanswered.
+	var images ensuredImages
+	var failed map[string]error
+	for {
+		var waits map[string]string
+		images, failed, waits = d.imagesFor(context.Background(), cs)
+		if len(waits) == 0 {
+			break
+		}
+		for woke := false; !woke; {
+			testwait.For(t, "a job ends or waits", func() bool {
+				return len(d.jobs().wake) > 0 || (acmeAsked.Load() && clk.Waiting() > 0)
+			})
+			select {
+			case <-d.Wake():
+				woke = true
+			default:
+				clk.Advance(pullCheckEvery)
+			}
+		}
+	}
 	if !errors.Is(failed["a"], errNoAnswer) || failed["b"] != nil || !images.ok[imageOrg{ref, "erin"}] {
 		t.Fatalf("failed %v, ok %v", failed, images.ok)
 	}
