@@ -24,6 +24,12 @@ release you know. The whole story of a release is in
   was; its next deploy (a redeploy, a domain change, a secret's) is refused
   naming what to change: the spec's key, or the variable and where its
   value comes from (a secret, an override). Change it and deploy again.
+- A domain change whose redeploy is refused puts the previous domain back
+  only if it passes the checks a new domain does: when another app took it
+  while the change was under way, the new domain stays, and the error says
+  so (it ends `... answers on <new host> now, until its domain is changed`).
+  Two apps no longer end up on one host, which stopped every deploy to the
+  ingress node with `is routed twice`.
 
 ## v0.20.3
 

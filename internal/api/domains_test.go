@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -585,4 +586,49 @@ func TestSetDomainKeptWhenItsDeploymentWasStored(t *testing.T) {
 	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != "two.example.net" {
 		t.Errorf("overrides = %+v, want two.example.net back", o)
 	}
+}
+
+// A domain change whose redeploy is refused puts the old host back only if
+// no other app took it meanwhile, by the checks a new domain gets: two apps
+// never claim one host, so the ingress node composes on for every app. When
+// the old host was taken, the new domain stays, and the answer says so.
+func TestDomainRevertNeverPutsBackATakenHost(t *testing.T) {
+	f, _ := cfFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var fired atomic.Bool
+	takeOld := func() {
+		if fired.Swap(true) {
+			return
+		}
+		// While galerie moves to two.example.net, its old host looks free.
+		deployAs(t, f, org, "shop", exposedSpec("shop", "galerie.example.net"), nil)
+		cancel()
+	}
+	svc.beforeDeployTx.Store(&takeOld)
+	defer svc.beforeDeployTx.Store(nil)
+	a := Actor{Org: org, Name: "owner", Account: "acc", Access: testAccess(org, "acc", RoleOwner)}
+	_, err := svc.SetDomain(cancelled, a, "galerie", "caddy", "two.example.net", false)
+	if err == nil || !strings.Contains(err.Error(), "galerie.example.net") || !strings.Contains(err.Error(), "two.example.net") {
+		t.Fatalf("set = %v, want a refusal saying the domain stays two.example.net", err)
+	}
+	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != "two.example.net" {
+		t.Errorf("overrides = %+v, want two.example.net kept: its old host is shop's now", o)
+	}
+	ing := f.nodeID
+	routes, err := nodeRoutes(ctx, f.st, allApps(f.st, org), ing, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, r := range routes {
+		if other, ok := seen[r.route.Domain]; ok {
+			t.Errorf("%s is claimed by %s and %s", r.route.Domain, other, r.app)
+		}
+		seen[r.route.Domain] = r.app
+	}
+	// The node's assignment composes: another app deploys.
+	deployAs(t, f, org, "third", exposedSpec("third", "third.example.net"), nil)
 }

@@ -844,7 +844,10 @@ sheerglass domain reset galerie caddy --yes             # back to the domain in 
   is stored. If the redeploy is refused, the previous domain is put back,
   also when the caller has gone meanwhile; but not once the redeploy stored
   its deployment: that one carries the new domain, which then stays, even
-  when the command reports an error after it. Check with `app <name>`.
+  when the command reports an error after it. Nor when another app took the
+  previous domain meanwhile (it looked free while the change was under way):
+  the new domain stays then, and the error says so; two apps never claim one
+  host. Check with `app <name>`.
 - **A new host with a record SheerGlass does not manage is refused** (409),
   in the plan and in the change, before anything is stored: such as a
   hand-made A or CNAME record. Moving there would take the route off the old
