@@ -5,7 +5,6 @@ package volume
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -29,7 +28,7 @@ func TestUsageNeverOpensAFIFOSwappedForADirectory(t *testing.T) {
 	}
 	fifo := filepath.Join(dir, "b")
 	var swapped atomic.Bool
-	usageHook = func(name string, d fs.DirEntry) {
+	usageHook = func(name string, _ bool) {
 		if name != "a" {
 			return
 		}

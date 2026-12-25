@@ -224,3 +224,20 @@ func TestVolumeMeterWalksEveryInterval(t *testing.T) {
 		t.Errorf("walks = %d, want 2", n)
 	}
 }
+
+// A volume with directories too deep to walk is measured as far as the
+// walk went, and the node's log says what was left out.
+func TestVolumeMeterCountsWhatATooDeepWalkReached(t *testing.T) {
+	root := t.TempDir()
+	m, logs := newMeter(t, root, func(ctx context.Context, dir string) (int64, error) {
+		return 4096, fmt.Errorf("volume usage %s: 2 directories lie over 4096 levels deep: %w", dir, volume.ErrTooDeep)
+	})
+	m.want([]model.VolumeSpec{{Name: "sg-a-m", Path: "m"}})
+	m.pass(context.Background())
+	if got := m.usage(); len(got) != 1 || got[0].UsedBytes != 4096 {
+		t.Errorf("usage %+v, want what the walk reached", got)
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "sg-a-m") || !strings.Contains((*logs)[0], "levels deep") {
+		t.Errorf("logs = %q", *logs)
+	}
+}

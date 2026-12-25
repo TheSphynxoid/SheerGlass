@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/TheSphynxoid/sheerglass/internal/volumeread"
 )
@@ -35,9 +34,13 @@ func Level(used, capBytes int64) string {
 	return OK
 }
 
-// usageHook, set by tests, sees each entry Usage walks (its base name)
-// before Usage reads it.
-var usageHook func(name string, d fs.DirEntry)
+// usageHook, set by tests, sees each entry Usage walks (its name, and
+// whether it is a directory) before Usage counts it or walks it.
+var usageHook func(name string, isDir bool)
+
+// ErrTooDeep is wrapped by a Usage that left out directories deeper than
+// volumeread.MaxWalkDepth: its total is what it counted.
+var ErrTooDeep = errors.New("directories too deep to be walked were not counted")
 
 // Usage sums the space used by the regular files under path: allocated
 // blocks where the platform reports them (Linux), so a sparse file counts
@@ -59,22 +62,20 @@ func Usage(ctx context.Context, path string) (int64, error) {
 	}
 	defer root.Close()
 	var total int64
-	err = volumeread.Walk(ctx, root, func(p string, d fs.DirEntry) error {
+	skipped, err := volumeread.Walk(ctx, root, func(e volumeread.WalkEntry) error {
 		if usageHook != nil {
-			usageHook(filepath.Base(p), d)
+			usageHook(e.Name, e.Info.IsDir())
 		}
-		if !d.Type().IsRegular() {
-			return nil
+		if e.Info.Mode().IsRegular() {
+			total += fileBytes(e.Info)
 		}
-		fi, err := root.Lstat(filepath.FromSlash(p))
-		if err != nil || !fi.Mode().IsRegular() { // removed or replaced meanwhile
-			return nil
-		}
-		total += fileBytes(fi)
 		return nil
 	})
 	if err != nil {
 		return 0, fmt.Errorf("volume usage %s: %w", path, err)
+	}
+	if skipped > 0 {
+		return total, fmt.Errorf("volume usage %s: %d directories lie over %d levels deep: %w", path, skipped, volumeread.MaxWalkDepth, ErrTooDeep)
 	}
 	return total, nil
 }

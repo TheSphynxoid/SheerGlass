@@ -184,6 +184,11 @@ func (m *volumeMeter) pass(ctx context.Context) {
 		}
 		used, err := m.measure(vctx, dir)
 		cancel()
+		if errors.Is(err, volume.ErrTooDeep) {
+			// What could be walked is counted; the rest is said.
+			m.logf("sheerglass-agent: volume %s: %v", v.Name, err)
+			err = nil
+		}
 		switch {
 		case err == nil:
 			m.mu.Lock()

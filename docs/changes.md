@@ -25,7 +25,11 @@ release you know. The whole story of a release is in
 - A node's measure of a volume, and its count of a volume after an import
   or a restore, pass over a FIFO or a device that stands where a directory
   was, where they waited on it for good; directories whose names are not
-  UTF-8 are counted again.
+  UTF-8 are counted again. Each directory is reached from the one that
+  listed it, never by its path again, and no deeper than 4096 levels: the
+  measure counts what it reached and the node's journal says how many
+  directories it left out, and an import or a restore into a volume deeper
+  than that fails, as its copy can't be checked.
 - A check of a volume's backup reads a live file no further than the size
   it saw: a file the app grows or shrinks meanwhile is passed over as
   changed, where it was read to its new end, and the read ends with the

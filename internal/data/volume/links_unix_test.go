@@ -5,7 +5,6 @@ package volume
 import (
 	"bytes"
 	"context"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,8 +62,8 @@ func TestUsageStaysInsideTheVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	swapped := false
-	usageHook = func(name string, d fs.DirEntry) {
-		if name == "sub" && d.IsDir() && !swapped {
+	usageHook = func(name string, isDir bool) {
+		if name == "sub" && isDir && !swapped {
 			swapped = true
 			if err := os.Rename(sub, filepath.Join(dir, "gone")); err != nil {
 				t.Error(err)

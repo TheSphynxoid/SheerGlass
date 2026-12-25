@@ -573,22 +573,21 @@ func tree(ctx context.Context, dir string) (files, size int64, err error) {
 		return 0, 0, fmt.Errorf("measure %s: %w", dir, err)
 	}
 	defer root.Close()
-	err = volumeread.Walk(ctx, root, func(p string, d fs.DirEntry) error {
-		if d.IsDir() {
+	skipped, err := volumeread.Walk(ctx, root, func(e volumeread.WalkEntry) error {
+		if e.Info.IsDir() {
 			return nil
 		}
 		files++
-		if d.Type().IsRegular() {
-			fi, err := root.Lstat(filepath.FromSlash(p))
-			if err != nil {
-				return err
-			}
-			size += fi.Size()
+		if e.Info.Mode().IsRegular() {
+			size += e.Info.Size()
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, 0, fmt.Errorf("measure %s: %w", dir, err)
+	}
+	if skipped > 0 {
+		return 0, 0, fmt.Errorf("measure %s: %d directories lie over %d levels deep, so the copy can't be checked", dir, skipped, volumeread.MaxWalkDepth)
 	}
 	return files, size, nil
 }

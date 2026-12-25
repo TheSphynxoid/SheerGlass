@@ -5,7 +5,6 @@ package volumeread
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +38,8 @@ func TestWalkNeverOpensAFIFOSwappedForADirectory(t *testing.T) {
 	var seen []string
 	done := make(chan error, 1)
 	go func() {
-		done <- Walk(context.Background(), root, func(p string, d fs.DirEntry) error {
+		_, err := Walk(context.Background(), root, func(e WalkEntry) error {
+			p := e.Path()
 			seen = append(seen, p)
 			if p == "a" {
 				// "b" was listed as a directory: a FIFO by the time it is opened.
@@ -53,6 +53,7 @@ func TestWalkNeverOpensAFIFOSwappedForADirectory(t *testing.T) {
 			}
 			return nil
 		})
+		done <- err
 	}()
 	opened := false
 	testwait.For(t, "the walk to end, or to open the FIFO", func() bool {
@@ -83,7 +84,7 @@ func TestWalkNeverOpensAFIFOSwappedForADirectory(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := Walk(ctx, root, func(string, fs.DirEntry) error { return nil }); !errors.Is(err, context.Canceled) {
+	if _, err := Walk(ctx, root, func(WalkEntry) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("a walk whose context ended: %v", err)
 	}
 }
