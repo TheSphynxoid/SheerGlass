@@ -20,12 +20,11 @@ func openTop(root *os.Root) (dirHandle, error) {
 	if err != nil {
 		return dirHandle{}, err
 	}
-	fd, err := unix.Dup(int(f.Fd()))
+	fd, err := dupCloexec(int(f.Fd()))
 	f.Close()
 	if err != nil {
 		return dirHandle{}, err
 	}
-	unix.CloseOnExec(fd)
 	return dirHandle{fd}, nil
 }
 
@@ -61,13 +60,18 @@ func (h dirHandle) open(name string) (*dirHandle, fs.FileInfo, error) {
 	}
 	// Kept open as the child's handle: os.File would close it when
 	// collected, so the descriptor is taken from it.
-	dfd, err := unix.Dup(fd)
+	dfd, err := dupCloexec(fd)
 	f.Close()
 	if err != nil {
 		return nil, nil, err
 	}
-	unix.CloseOnExec(dfd)
 	return &dirHandle{dfd}, info, nil
+}
+
+// dupCloexec is a copy of fd that is close-on-exec from the start: a
+// command another goroutine starts meanwhile never inherits it.
+func dupCloexec(fd int) (int, error) {
+	return unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
 }
 
 func (h dirHandle) close() { unix.Close(h.fd) }
