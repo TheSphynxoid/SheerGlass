@@ -15,17 +15,23 @@ func blobSpec(name string, n int) string {
 	return "name: " + name + "\nservices:\n  web:\n    image: nginx:1.27\n    env:\n      BLOB: \"" + strings.Repeat("x", n) + "\"\n"
 }
 
-// partOn is what org's apps take of nodeID's assignment: their fragments'
-// bytes there.
+// partOn is what org's apps take of nodeID's assignment, as the share
+// counts it (partSize).
 func partOn(t *testing.T, f *fixture, orgID, nodeID string) int {
 	t.Helper()
-	rows, err := carriedNodeFragments(context.Background(), f.st, allApps(f.st, orgID), nodeID)
+	ctx := context.Background()
+	all := allApps(f.st, orgID)
+	rows, err := carriedNodeFragments(ctx, f.st, all, nodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
-	for _, r := range rows {
-		n += len(r.fragment)
+	job, err := f.srv.Service().longestJob(ctx, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := orgPart(rows, "", job)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return n
 }
@@ -41,6 +47,11 @@ func TestNoOrganisationTakesMoreThanItsShareOfANode(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	const blob = 32 << 10
+	// acme's part first as large as the default organisation's, so that
+	// one share fits both and one blob more of acme's.
+	if d, a := partOn(t, f, org, f.nodeID), partOn(t, f, acme.ID, f.nodeID); d > a {
+		deployAs(t, f, acme.ID, "pad", blobSpec("pad", d-a), nil)
+	}
 	share := max(partOn(t, f, org, f.nodeID), partOn(t, f, acme.ID, f.nodeID)) + blob + blob/2
 	svc.nodeBudget = 2 * share
 
@@ -91,10 +102,18 @@ func TestMoveWithinTheTargetsShareOfANode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// galerie's part as acme counts it, with acme's backup targets.
+	job, err := r.svc.longestJob(ctx, allApps(r.st, r.acme.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	gal := 0
 	for _, row := range rows {
 		if row.app == "galerie" {
-			gal = len(row.fragment)
+			gal, err = orgPart([]fragmentRow{row}, "", job)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	grants, err := r.st.NodeGrants(ctx, r.nodeID)

@@ -555,6 +555,10 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 	for _, k := range keys {
 		e, _ := Lookup(k)
 		switch {
+		case holdsNUL(values[k]):
+			// Some reach a node (a backup repository, the tunnel's token),
+			// which gives no value with one to a process; none means one.
+			errs = append(errs, fmt.Errorf("settings: %s: the value holds a NUL byte, which no setting takes", k))
 		case e.ReadOnly:
 			errs = append(errs, fmt.Errorf("settings: %s: %w: it is changed by %s, not by a save", k, ErrReadOnly, actionText(e)))
 		case e.Secret && isNull(values[k]):
@@ -646,6 +650,35 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k], Unread: damaged})
 	}
 	return p, nil
+}
+
+// holdsNUL reports whether the JSON value v holds a NUL byte in a string or
+// an object's key, however it is written (\u0000).
+func holdsNUL(v json.RawMessage) bool {
+	if !bytes.Contains(v, []byte(`\u0000`)) && bytes.IndexByte(v, 0) < 0 {
+		return false
+	}
+	var x any
+	if json.Unmarshal(v, &x) != nil {
+		return bytes.IndexByte(v, 0) >= 0 // the validators name the bad shape
+	}
+	var walk func(any) bool
+	walk = func(x any) bool {
+		switch x := x.(type) {
+		case string:
+			return strings.IndexByte(x, 0) >= 0
+		case []any:
+			return slices.ContainsFunc(x, walk)
+		case map[string]any:
+			for k, v := range x {
+				if strings.IndexByte(k, 0) >= 0 || walk(v) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(x)
 }
 
 // readRows returns the stored rows of the handle's organisation. Rows of

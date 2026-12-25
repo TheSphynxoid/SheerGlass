@@ -696,6 +696,9 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 	var view []EnvVar
 	for _, k := range sortedKeys(entries) {
 		e := entries[k]
+		if err := nodeTakes(k, e); err != nil {
+			return model.Container{}, nil, err
+		}
 		c.Env[k] = e.value
 		if e.secret {
 			c.SecretEnv = append(c.SecretEnv, k)
@@ -703,6 +706,32 @@ func (r *resolver) service(sn string) (model.Container, []EnvVar, error) {
 		view = append(view, e.view(k))
 	}
 	return c, view, nil
+}
+
+// nodeTakes refuses the variable k, e as resolved, when a node would refuse
+// it, and with it its whole assignment, every organisation's apps there
+// included: a name it can't set, a value holding a NUL byte, or one longer
+// than a process's environment takes (which also seals past what a node
+// opens). The spec's own values are refused by spec.Validate; this catches
+// what a secret, an override, a resource or the platform gives. It names the
+// variable and where its value comes from, never the value.
+func nodeTakes(k string, e envEntry) error {
+	from := map[string]string{
+		SourceSecret: "a secret", SourceDashboard: "a dashboard override", SourceResource: "a resource's output",
+		SourcePlatform: "the platform", SourceExpose: "the app's domain", SourceFile: "the spec file",
+	}[e.source]
+	if from == "" {
+		from = "its source"
+	}
+	switch {
+	case k == "" || strings.ContainsAny(k, "=\x00"):
+		return fmt.Errorf("env name %q can't be set in a container's environment", k)
+	case strings.IndexByte(e.value, 0) >= 0:
+		return fmt.Errorf("env %s: its value, from %s, holds a NUL byte, which no container's environment can carry: set it again without one", k, from)
+	case spec.EnvTooLong(k, e.value):
+		return fmt.Errorf("env %s: its value, from %s, is longer than one variable of a process's environment may be (%d bytes with its name)", k, from, spec.MaxEnvEntry)
+	}
+	return nil
 }
 
 // env resolves a service's variables: platform < file < dashboard override,

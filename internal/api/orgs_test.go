@@ -709,6 +709,49 @@ func TestInviteNotStoredAfterItsSessionEnded(t *testing.T) {
 	}
 }
 
+// A token whose session ended (an account's recovery ends every session
+// and token of the account) after its checks began, but before its insert,
+// is not stored: the recovery revoked the account's tokens once, and this
+// one would outlive it.
+func TestTokenNotStoredAfterItsSessionEnded(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	ann := memberActor(t, f.st, org, "ann", RoleAdmin)
+	now := time.Now()
+	ann.SessionHash = "session-of-ann"
+	if err := f.st.PutSession(ctx, org, ann.Account, ann.SessionHash, now, now.Add(-time.Hour), now.Add(-time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	recovery := func() {
+		if _, err := f.st.RevokeAccountTokens(ctx, ann.Account); err != nil {
+			t.Error(err)
+		}
+		if _, err := f.st.RevokeAccountSessions(ctx, ann.Account); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeGrantTx.Store(&recovery)
+	t.Cleanup(func() { svc.beforeGrantTx.Store(nil) })
+	for _, req := range []TokenRequest{
+		{Name: "mine", Scopes: []Scope{ScopeAdmin}},
+		{Name: "ci", Scopes: []Scope{ScopeDeploy}, Integration: true},
+	} {
+		if _, err := svc.CreateToken(ctx, ann, req); kindOf(err) != KindForbidden || !strings.Contains(err.Error(), "session has ended") {
+			t.Errorf("token %s from a session ended meanwhile: %v", req.Name, err)
+		}
+	}
+	ts, err := allApps(f.st, org).APITokens(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range ts {
+		if tk.Name == "mine" || tk.Name == "ci" {
+			t.Errorf("token %s was stored", tk.Name)
+		}
+	}
+}
+
 // A token request with no apps carries no apps key, so a box that does not
 // know the field yet still accepts it; one limited to no app at all
 // carries "apps":[] (refused), never an absent key (every app).

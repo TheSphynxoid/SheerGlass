@@ -530,14 +530,20 @@ grant stays its own: a move never makes the whole node wait.
 **Each organisation's share of a node.** A node's assignment is sealed as one
 value, of at most 64 MiB, so the organisations granted a node share what it
 holds: their apps' parts there may together take half of it (32 MiB), the
-rest left for the box's platform and for what sealing adds. Each
-organisation's share is that over how many organisations the node is granted
-to. A deploy (or a move into the organisation) that would take its apps past
-their share of a node is refused before anything is stored, with the sizes
-and the node named; the other organisations deploy as before. A deploy that
-doesn't grow the organisation's part goes, also when a grant since made its
-share smaller. What takes room is mostly env values and files: make them
-smaller, or keep fewer of the organisation's apps on that node.
+rest left for the box's platform. Each organisation's share is that over how
+many organisations the node is granted to. An app's part is what it takes of
+the assignment as it is sealed, at most: its containers with their secret
+values sealed (a short secret takes about 200 bytes), a route for each
+service (8 KiB) and a network's entry (2 KiB), and a backup job for each
+volume and database, with the organisation's targets at their longest (about
+13 KiB with a repo of 1024 bytes and a password of 4 KiB, the most a save or
+a secret takes). A deploy (or a move into the organisation) that would take
+its apps past their share of a node is refused before anything is stored,
+with the sizes and the node named; the other organisations deploy as before.
+A deploy that doesn't grow the organisation's part goes, also when a grant
+since made its share smaller. What takes room is mostly env values, secrets
+and files, services and resources: make them smaller or fewer, or keep fewer
+of the organisation's apps on that node.
 
 **What a node that awaits an organisation's approval still gets of it:** the
 stop of a run of that organisation (its id alone), nothing else: no
@@ -1675,6 +1681,17 @@ After a failed deployment, `service.down` waits 15 minutes for the containers
 it left down, since `deploy.failed` said it, and follows if they still are.
 It then says `Down since deployment <id> failed.`, when SheerGlass knows that
 the container stopped during that deployment and has not run since.
+
+**A value no node takes.** Some values a node can't apply: a volume's owner
+it can't read, an env variable it can't set (an empty name, one with `=`, a
+NUL byte in a name or a value), a mount at a relative path, a value it can't
+open. A node of v0.20.3 or before refused its whole assignment for one, every
+organisation's apps on it with it. The server refuses each first, before anything is stored, so that one organisation's value never
+stops another's deploys on a shared node: `volume.owner` is `uid` or `uid:gid`
+(decimal, below 4294967295), no value of a spec, a secret, an env override or
+a setting holds a NUL byte, an env variable is at most 128 KiB with its name,
+and a secret at most 64 KiB. An app stored before v0.20.4 with such a value
+runs as it was; its next deploy is refused, naming what to change.
 
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
 at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
@@ -5030,7 +5047,7 @@ Example: `30 2 * * *`
 
 Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
 
-Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. The other credentials a repo can carry are shown masked too, in the settings, the audit log and an approval: a URL's query and fragment, a password before an sftp host, and the options of an rclone connection string but host, user, port, provider, region, endpoint and type. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see "Keys for a cloud repository" in docs/install.md).
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password (at most 4 KiB; not a secret a setting keeps); mark the ones off the box with offbox. A repo is at most 1024 bytes. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. The other credentials a repo can carry are shown masked too, in the settings, the audit log and an approval: a URL's query and fragment, a password before an sftp host, and the options of an rclone connection string but host, user, port, provider, region, endpoint and type. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see "Keys for a cloud repository" in docs/install.md).
 
 Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
 

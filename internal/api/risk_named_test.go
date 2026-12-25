@@ -226,6 +226,11 @@ func TestImpossibleRequestIsNotHeld(t *testing.T) {
 		{"POST", "/v1/orgs", map[string]string{"slug": "Not a slug"}, "invalid organisation slug"},
 		{"PUT", "/v1/apps/shop/domains/web", ValueRequest{Value: "new.example.net"}, "has no expose"},
 		{"POST", "/v1/notify/mutes", MuteRequest{Kind: "nothing"}, "unknown notification kind"},
+		// What no node takes, which would stop its node's whole assignment.
+		{"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: with("    env:\n", "    env:\n      NUL: \"v4lue\\0\"\n")}, "holds a NUL byte"},
+		{"PUT", "/v1/apps/shop/env/web.A", ValueRequest{Value: "v4lue\x00"}, "NUL byte"},
+		{"PUT", "/v1/apps/shop/secrets/TOKEN", SecretValueRequest{Value: "v4lue\x00"}, "NUL byte"},
+		{"PUT", "/v1/backups/secrets/NAS_PW", SecretValueRequest{Value: "v4lue\x00"}, "NUL byte"},
 	} {
 		code, _, out := h.call(t, h.agent.Token, c.method, c.path, jsonBody(c.body), nil)
 		if strings.Contains(out, CodeApprovalRequired) || code < 400 || code >= 500 || !strings.Contains(out, c.want) {

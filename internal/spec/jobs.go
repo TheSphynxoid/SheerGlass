@@ -195,6 +195,9 @@ func (a *App) validateJob(name string, j Job, serviceSecrets map[string]map[stri
 		if !EnvNameRe.MatchString(k) {
 			add("job %q: env name %q must match %s", name, k, EnvNameRe)
 		}
+		if EnvTooLong(k, j.Env[k]) {
+			add("job %q: env %s is longer than one variable of a process's environment may be (%d bytes with its name)", name, k, MaxEnvEntry)
+		}
 		// The value is never named: it may be a secret pasted by mistake.
 		if strings.Contains(j.Env[k], "${") {
 			add("job %q: env %q: job env does not interpolate; use secrets: or the service's env", name, k)

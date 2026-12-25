@@ -589,9 +589,9 @@
       "title": "One organisation could fill a shared node so that no deploy there went through",
       "allows": "A node's assignment is sealed as one value, and sealing refuses one over 64 MiB. An organisation that may deploy to a shared node could fill the assignment with large apps, so that no other organisation's deploy to the node, and no recompose of it, went through.",
       "do": "Upgrade to v0.20.4. Until then, grant a node only to organisations you trust with it, and remove large apps from a node whose deploys are refused for the size of its assignment.",
-      "affected": [{"from": "v0.20.2", "to": "v0.20.2"}],
-      "fixed": ["v0.20.3"],
-      "fixed_from": "v0.20.3"
+      "affected": [{"from": "v0.20.2", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
     },
     {
       "id": "SG-2026-060",
@@ -639,6 +639,46 @@
       "title": "A restic killed while it held its lock left the repository locked",
       "allows": "A restic command killed while it held its repository's lock (by the out-of-memory killer, or with the agent or the box) left the lock there. Every later forget, check and prune of that repository then failed, each after waiting an hour, so the backups to it were reported failed until someone removed the lock by hand.",
       "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, run restic unlock on a repository whose commands fail because it is locked.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-066",
+      "severity": "high",
+      "title": "One app's value could stop every deploy to its node",
+      "allows": "The server stored values a node refuses for its whole assignment: a volume owner that is no uid, a NUL byte in an env value, a secret or a setting, a secret too long for the node to open. A member allowed to deploy one app or set its secrets could so stop every deploy, removal and change on the app's node, other organisations' on a shared node included, until the app was fixed or removed.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, give the right to deploy on a shared node only to people you trust with every app there; when a node's every apply fails, fix or remove the app whose value its reason names.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-067",
+      "severity": "medium",
+      "title": "A refused domain change could still stop every deploy to the ingress node",
+      "allows": "When the redeploy of a domain change was refused, or its caller left, the server put the previous domain back without checking it again. Another app could take that domain meanwhile, as it looked free: both apps then claimed it, and no deploy, settings change or rename that touched the ingress node went through, for any app of any organisation on it, until one of the two domains was changed.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, if deploys to the ingress node fail with \"is routed twice\", change the domain of one of the two apps that name that host (sheerglass domain set).",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-068",
+      "severity": "low",
+      "title": "A token asked for while its account was recovered could outlive the recovery",
+      "allows": "Resetting an account's authenticator ends its sessions and tokens once. A token whose creation was under way at that moment was stored after it and kept working: whoever held one of the account's web sessions, a stolen one say, could keep the account's access past its recovery by asking for tokens around it.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, after an account is recovered, have its owner list its tokens (sheerglass tokens) in each organisation and revoke any made around the recovery.",
+      "affected": [{"from": "v0.8.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-069",
+      "severity": "low",
+      "title": "A backup target's repository could be overwritten with its masked form",
+      "allows": "The settings show a backup repository's credentials masked, and a save that sends the mask back keeps the stored repository. Written with JSON's escapes, the mask was stored instead: a member allowed to save the backup settings could so replace a target's credential, the control plane's own target's without being an operator, and stop its backups; an agent's such save looked unchanged to whoever approved it.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, if a target's backups stop reaching its repository, save its repository again with the credential.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
       "fixed": ["v0.20.4"],
       "fixed_from": "v0.20.4"

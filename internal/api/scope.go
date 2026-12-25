@@ -124,8 +124,9 @@ var systemScopeCallers = map[string]string{
 	"Service.hostAppsStrict":   "which app uses a host must see every app, or a DNS delete fails open",
 	"Service.fragmentNodes":    "a backup settings change recomposes every node holding any app's fragment",
 	"Service.planDomain":       "a domain move must not clash with any app's host on the ingress node",
+	"Service.hostInUse":        "a domain change, and the revert of one, must not give the app a host any app serves on the ingress node (it reads only hosts)",
 	"Service.checkBoundaries":  "a pinned subnet must not overlap a network of any app of another organisation granted the same node (it reads only network subnets)",
-	"Service.shareBoundary":    "an organisation's part of a shared node is what all its apps there take, whoever deploys one (it reads only their fragments' sizes)",
+	"Service.shareBoundary":    "an organisation's part of a shared node is what all its apps there take, whoever deploys one (it reads only their fragments' sizes, and its backup targets' lengths)",
 	"Service.hostBoundary":     "a host must not be served by any app of another organisation on the ingress node, and outside the default organisation must be assigned to the deploying one (it reads only hosts)",
 
 	// The scheduler and the node ring act for the spec's author.

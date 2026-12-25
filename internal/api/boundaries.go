@@ -11,10 +11,12 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -105,15 +107,164 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org, app
 }
 
 // nodeShareBudget is what the organisations granted a node may take of its
-// assignment together, in bytes of their apps' fragments there: half of
-// what one sealed value may hold (atrest.MaxPlain), since a node's
-// assignment is sealed whole. The other half is for the box's platform and
-// for what sealing adds (a secret value grows by a third and some bytes).
+// assignment together, in bytes of what their apps put there (partSize):
+// half of what one sealed value may hold (atrest.MaxPlain), since a node's
+// assignment is sealed whole. The other half is for the box's platform.
 const nodeShareBudget = atrest.MaxPlain / 2
+
+// What an app's fragment brings to its node's assignment besides its own
+// bytes, at most (partSize).
+const (
+	// containerExtra: what compose and finishAssignment add to a
+	// container (its app's id, a rolling node's build fields, hashes).
+	containerExtra = 1 << 10
+	// routeExtra: a service's route in the ingress node's Caddy config
+	// (about 2 KiB with long names), in each of the config's two slots.
+	routeExtra = 8 << 10
+	// networkExtra: what the platform adds for an app's network (the
+	// telemetry collector's entry for it).
+	networkExtra = 2 << 10
+	// jobName is a backup job's names at their longest: an app's data
+	// name, a resource's, a target's.
+	jobName = 64
+)
+
+// partSize is a safe upper bound of what f, an app's fragment on a node,
+// takes of the node's assignment as it is sealed, which is what must fit in
+// the node's bound: the fragment with its secret env values sealed (their
+// sealed length, which grows a short value tenfold), what compose and the
+// platform add for its containers, services and networks, and a backup job
+// for each of its resources (job, the organisation's job at its longest,
+// with the paths and names of f's own). A fragment carried from the node's
+// stored assignment is sealed already.
+func partSize(f *model.Assignment, job model.BackupJob) (int, error) {
+	c := *f
+	c.Containers = slices.Clone(f.Containers)
+	n := 0
+	jobOf := func(j model.BackupJob) error {
+		b, err := json.Marshal(j)
+		n += len(b)
+		return err
+	}
+	for i := range c.Containers {
+		ct := &c.Containers[i]
+		if len(ct.Sealed) == 0 && len(ct.SecretEnv) > 0 {
+			env := maps.Clone(ct.Env)
+			var sealed []string
+			for _, k := range slices.Compact(slices.Sorted(slices.Values(ct.SecretEnv))) {
+				if v, ok := env[k]; ok {
+					env[k] = strings.Repeat("s", seal.SealedLen(ct.Name, k, len(v)))
+					sealed = append(sealed, k)
+				}
+			}
+			ct.Env, ct.Sealed = env, sealed
+		}
+		n += containerExtra
+		if ct.Labels[resolve.LabelService] != "" {
+			n += routeExtra
+		}
+		if ct.Labels[resolve.LabelResource] != "" { // a postgres resource's job
+			j := job
+			j.Container = ct.Name
+			if err := jobOf(j); err != nil {
+				return 0, err
+			}
+		}
+	}
+	for _, v := range c.Volumes { // a volume resource's job (and a postgres one's again)
+		j := job
+		j.Path, j.Owner = v.Path, v.Owner
+		if err := jobOf(j); err != nil {
+			return 0, err
+		}
+	}
+	n += networkExtra * len(c.Networks)
+	b, err := json.Marshal(&c)
+	return n + len(b), err
+}
+
+// longestJob is a backup job of all's organisation at its longest, for
+// partSize: its names at jobName, its schedule at spec.MaxBackupSchedule,
+// its local target and an off-box one with the longest repo it has or a
+// save may give it (settings.MaxRepoBytes, of characters JSON writes in
+// six), and each password sealed at the longest it has or may be set to
+// (MaxPlatformSecretValue). A target change after a deploy grows no job
+// past it. A password that can't be read is counted at that bound.
+func (s *Service) longestJob(ctx context.Context, all *store.Scoped) (model.BackupJob, error) {
+	org := all.Org()
+	repo := strings.Repeat("<", settings.MaxRepoBytes)
+	// The local target's password too may be set before it is made.
+	local, offbox := MaxPlatformSecretValue, MaxPlatformSecretValue
+	snap, err := s.snapshot(ctx, org)
+	switch {
+	case err == nil:
+		for _, t := range snap.Backup.Targets {
+			if a, b := jsonLen(t.Repo), jsonLen(repo); a > b {
+				repo = t.Repo
+			}
+		}
+		targets, _, err := s.readTargets(ctx, all, snap, false)
+		if err != nil {
+			return model.BackupJob{}, err
+		}
+		for name, t := range targets {
+			if name == backup.LocalTarget {
+				local = max(local, len(t.Password))
+			} else {
+				offbox = max(offbox, len(t.Password))
+			}
+			if a, b := jsonLen(t.Repo), jsonLen(repo); a > b {
+				repo = t.Repo
+			}
+		}
+	case !unreadable(err):
+		return model.BackupJob{}, err
+	}
+	name := strings.Repeat("n", jobName)
+	sealed := func(target string, n int) string {
+		return strings.Repeat("s", seal.SealedLen(seal.BackupBinding(target), seal.BackupPasswordName, n))
+	}
+	return model.BackupJob{Org: org, App: name, Resource: name, Kind: model.BackupPostgres, User: name, Database: name,
+		Schedule: strings.Repeat("0", spec.MaxBackupSchedule),
+		Targets: []model.BackupTarget{
+			{Name: backup.LocalTarget, Repo: s.localRepo(org), Password: sealed(backup.LocalTarget, local), PasswordSealed: true},
+			{Name: name, Repo: repo, Password: sealed(name, offbox), Offbox: true, PasswordSealed: true},
+		}}, nil
+}
+
+// jsonLen is the length of s as JSON writes it.
+func jsonLen(s string) int {
+	b, _ := json.Marshal(s)
+	return len(b)
+}
+
+// orgPart is what the fragments rows, of one organisation's apps on a node,
+// take of its assignment (partSize, job the organisation's longest),
+// leaving out the app skip.
+func orgPart(rows []fragmentRow, skip string, job model.BackupJob) (int, error) {
+	n := 0
+	for _, r := range rows {
+		if r.app == skip || r.fragment == "" {
+			continue
+		}
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return 0, fmt.Errorf("a fragment of %s: %w", r.app, err)
+		}
+		sz, err := partSize(&f, job)
+		if err != nil {
+			return 0, err
+		}
+		n += sz
+	}
+	return n, nil
+}
 
 // shareBoundary returns why deploying org's app, placed as frags (node id
 // to the app's fragment there), would take more than org's share of a
-// node's assignment, "" when it would not. A share is the budget
+// node's assignment, "" when it would not. What an app takes is partSize:
+// the sealed size of its fragment, its routes and its backup jobs, not its
+// fragment's bytes alone. A share is the budget
 // (nodeShareBudget) over the organisations the node is granted to, so that
 // no organisation can fill a node others deploy to: a node whose assignment
 // can't be sealed takes no deploy and no recompose, for any of them. A
@@ -126,23 +277,31 @@ func (s *Service) shareBoundary(ctx context.Context, tx *store.Store, org, app s
 	if budget <= 0 {
 		budget = nodeShareBudget
 	}
+	if len(frags) == 0 {
+		return "", nil
+	}
 	own := s.systemScope(org).In(tx)
+	job, err := s.longestJob(ctx, own)
+	if err != nil {
+		return "", err
+	}
 	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
-		b, err := json.Marshal(frags[nodeID])
-		if err != nil {
-			return "", err
-		}
 		rows, err := carriedNodeFragments(ctx, tx, own, nodeID)
 		if err != nil {
 			return "", err
 		}
-		before, after := 0, len(b)
-		for _, r := range rows {
-			if r.app != app {
-				after += len(r.fragment)
-			}
-			if r.app != app || !arriving {
-				before += len(r.fragment)
+		mine, err := partSize(frags[nodeID], job)
+		if err != nil {
+			return "", err
+		}
+		others, err := orgPart(rows, app, job)
+		if err != nil {
+			return "", err
+		}
+		before, after := others, others+mine
+		if !arriving {
+			if before, err = orgPart(rows, "", job); err != nil {
+				return "", err
 			}
 		}
 		grants, err := tx.NodeGrants(ctx, nodeID)
@@ -165,7 +324,7 @@ func (s *Service) shareBoundary(ctx context.Context, tx *store.Store, org, app s
 		}
 		return fmt.Sprintf("this deploy would give the organisation's apps %s of node %s's assignment, more than its share there, %s "+
 			"(what the organisations the node is granted to may hold together, over how many they are: %d): "+
-			"make the app smaller (its env values and files), or remove apps of this organisation from the node",
+			"make the app smaller (its env values, secrets and files, its services and resources), or remove apps of this organisation from the node",
 			sizeText(after), name, sizeText(share), max(1, len(grants))), nil
 	}
 	return "", nil

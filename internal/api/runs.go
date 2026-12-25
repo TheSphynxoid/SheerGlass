@@ -381,6 +381,8 @@ func checkRun(app string, sp *spec.App, req RunRequest) (time.Duration, error) {
 			return 0, serviceErr(KindInvalid, "env %s is also asked for as a secret", k)
 		case strings.IndexByte(req.Env[k], 0) >= 0:
 			return 0, serviceErr(KindInvalid, "env %s: the value holds a NUL byte", k)
+		case spec.EnvTooLong(k, req.Env[k]):
+			return 0, serviceErr(KindInvalid, "env %s: the value is longer than one variable of a process's environment may be (%d bytes with its name)", k, spec.MaxEnvEntry)
 		}
 	}
 	for _, n := range req.Secrets {

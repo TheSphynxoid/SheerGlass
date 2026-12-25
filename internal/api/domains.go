@@ -454,10 +454,11 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	if appID == "" {
 		return DomainChangeResponse{}, serviceErr(KindNotFound, "app %q not found", app)
 	}
-	// put stores value at path ("" removes the override) and audits it.
-	// The revert of a refused redeploy is made even when the caller has
-	// gone meanwhile: a change given up half-way would otherwise stay.
-	put := func(value string, data map[string]any) error {
+	// put stores value at path ("" removes the override) and audits it;
+	// host is the domain the service has then (value, or the file's). The
+	// revert of a refused redeploy is made even when the caller has gone
+	// meanwhile: a change given up half-way would otherwise stay.
+	put := func(value, host string, data map[string]any) error {
 		s.heldHook(heldTx, app)
 		ctx := ctx
 		if data["reverted"] != nil {
@@ -477,15 +478,17 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 			if err := check(ctx, sc.In(tx), app, appID); err != nil {
 				return err
 			}
-			if value != "" && data["reverted"] == nil {
-				// Again in the write's transaction, so a host assigned (or
-				// taken by another organisation) since the plan is
-				// refused, ordered against AssignHost.
-				if msg, err := s.hostBoundary(ctx, tx, a.Org, []string{value}); err != nil {
-					return err
-				} else if msg != "" {
-					return serviceErr(KindConflict, "%s", msg)
-				}
+			// Again in the write's transaction, so a host assigned, or
+			// taken by another app, since the plan is refused, ordered
+			// against AssignHost and every deploy. The revert's too: while
+			// the change was under way the old host looked free, and
+			// another app may serve it now.
+			if msg, err := s.hostInUse(ctx, tx, a, app, service, host); err != nil {
+				return err
+			} else if msg != "" && data["reverted"] != nil {
+				return errRevertTaken{msg}
+			} else if msg != "" {
+				return serviceErr(KindConflict, "%s", msg)
 			}
 			action := "override.set"
 			if value == "" {
@@ -506,7 +509,7 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 			return err
 		})
 	}
-	if err := put(host, map[string]any{"from": ch.plan.From}); err != nil {
+	if err := put(host, ch.plan.To, map[string]any{"from": ch.plan.From}); err != nil {
 		return DomainChangeResponse{}, err
 	}
 	// The tunnel's routes are rewritten even when neither side leaves a
@@ -534,7 +537,22 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 		if ch.hadPrev {
 			prev = ch.prev
 		}
-		if rerr := put(prev, map[string]any{"reverted": true, "reason": "the redeploy was refused"}); rerr != nil {
+		var taken errRevertTaken
+		if rerr := put(prev, ch.plan.From, map[string]any{"reverted": true, "reason": "the redeploy was refused"}); errors.As(rerr, &taken) {
+			// The new domain stays: it was checked and held since it was
+			// stored, so it is this app's alone.
+			now := ch.plan.To
+			if now == "" {
+				now = "no domain"
+			}
+			log.Printf("sheerglassd: api: domain change of %s/%s: refused (%v); %s was not put back: %s", app, service, err, ch.plan.From, taken.msg)
+			kind, why := KindConflict, "the redeploy was refused"
+			if se := (*ServiceError)(nil); errors.As(err, &se) {
+				kind, why = se.Kind, se.Message
+			}
+			return DomainChangeResponse{}, serviceErr(kind, "%s; and %s was not put back, since %s: %s/%s answers on %s now, until its domain is changed",
+				why, ch.plan.From, taken.msg, app, service, now)
+		} else if rerr != nil {
 			return DomainChangeResponse{}, errors.Join(err, rerr)
 		}
 		return DomainChangeResponse{}, err
@@ -546,6 +564,94 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 		out.Warnings = append(out.Warnings, warnings...)
 	}
 	return out, nil
+}
+
+// errRevertTaken is the revert of a refused domain change refused for the
+// host it would put back, which another app serves now (hostInUse).
+type errRevertTaken struct{ msg string }
+
+func (e errRevertTaken) Error() string { return e.msg }
+
+// hostInUse returns why host may not be the domain of app's service now, ""
+// when it may (and for no host), read through tx, a domain change's
+// transaction: a host the organisation may not serve or another
+// organisation's app serves (hostBoundary), the public entry's hostname, or
+// a host another service of the app, or another app of the organisation on
+// the ingress node, answers on. These are planDomain's checks of a new
+// host, made again where the change is stored, and where the revert of one
+// its redeploy refused would put the old host back: while the change was
+// under way that host looked free to every other deploy.
+func (s *Service) hostInUse(ctx context.Context, tx *store.Store, a Actor, app, service, host string) (string, error) {
+	host = hostname.Canonical(host)
+	if host == "" {
+		return "", nil
+	}
+	if msg, err := s.hostBoundary(ctx, tx, a.Org, []string{host}); msg != "" || err != nil {
+		return msg, err
+	}
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return "", err
+	}
+	if msg := publicHostTaken(snap, host, app); msg != "" {
+		return msg, nil
+	}
+	all := s.systemScope(a.Org).In(tx)
+	raw, _, err := all.LatestSpec(ctx, app)
+	switch {
+	case err == nil:
+		// The app's other services, each on its override or its spec's
+		// domain. Service's own override is not read: it is the one being
+		// set, and may be set to repair it. Another's that can't be read
+		// keeps the app from deploying until it is set again, and is passed
+		// over here.
+		sp, err := spec.Parse(raw)
+		if err != nil {
+			return "", err
+		}
+		ovr, err := all.Overrides(ctx, app)
+		if err != nil {
+			return "", err
+		}
+		dom := domainOverrides(ovr)
+		for _, sn := range slices.Sorted(maps.Keys(sp.Services)) {
+			e := sp.Services[sn].Expose
+			if sn == service || e == nil {
+				continue
+			}
+			d := e.Domain
+			if o, ok := dom[sn]; ok {
+				if o.Err != nil {
+					continue
+				}
+				d = o.Value
+			}
+			if hostname.Canonical(d) == host {
+				return fmt.Sprintf("domain %s is already exposed by service %q of app %q", host, sn, app), nil
+			}
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		return "", err
+	}
+	nodes, err := tx.Nodes(ctx, a.Org)
+	if err != nil {
+		return "", err
+	}
+	if nodes, err = s.platformNodes(ctx, tx, nodes); err != nil {
+		return "", err
+	}
+	if ingID := ingressNodeID(snap, nodes); ingID != "" {
+		others, err := nodeRoutes(ctx, tx, all, ingID, app)
+		if err != nil {
+			return "", err
+		}
+		for _, o := range others {
+			if hostname.Canonical(o.route.Domain) == host {
+				return s.hostTaken(ctx, tx, a, host, o.app)
+			}
+		}
+	}
+	return "", nil
 }
 
 // deploymentStored reports whether deployment id ("" for none) of sc's

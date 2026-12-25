@@ -43,9 +43,16 @@ var schemaExtras = map[string]map[string]any{
 	"jobs.*.concurrency":          {"enum": []string{ConcurrencyForbid, ConcurrencyReplace, ConcurrencyAllow}},
 	"jobs.*.secrets.*":            {"pattern": secretNameRe.String()},
 	"jobs.*.env":                  {"propertyNames": map[string]any{"pattern": EnvNameRe.String()}},
+	"services.*.mounts":           {"propertyNames": map[string]any{"pattern": "^/"}},
+	"resources.*.backup.schedule": {"maxLength": MaxBackupSchedule},
+	"resources.*.volume.owner":    {"type": []string{"string", "number", "boolean"}, "pattern": ownerPattern},
 	"services.*.limits.cpus":      {"exclusiveMinimum": 0},
 	"services.*.limits.memory_mb": {"exclusiveMinimum": 0},
 }
+
+// ownerPattern is the form of a volume's owner (ParseOwner), as a schema
+// states it: uid or uid:gid, decimal.
+const ownerPattern = `^[0-9]+(:[0-9]+)?$`
 
 // platformNameSchema matches a name in SheerGlass's own namespace
 // (IsPlatformName), which a service or resource may not take.

@@ -604,8 +604,14 @@ minutes, raises `node.apply_stuck`: no pull counts toward it.
 share of a node's assignment (half of 64 MiB over the organisations the node is
 granted to). A deploy, or a move into the organisation, that would take more
 is refused (409) before anything is stored, naming both sizes and the node.
-Make the app's env values and files smaller, or take another of the
-organisation's apps off that node; a deploy that doesn't grow the part goes.
+An app's part counts its secrets sealed (about 200 bytes each), its services'
+routes and a backup job for each volume and database (see "Each
+organisation's share of a node" in docs/install.md). Make the app's env values,
+secrets and files smaller or fewer, or take another of the organisation's apps
+off that node; a deploy that doesn't grow the part goes. A backup target's
+repo is at most 1024 bytes, a secret of `_platform` (a target's password) at
+most 4 KiB, a resource's backup schedule at most 256 bytes, and a target's
+`password_secret` can't name a secret a setting keeps.
 
 **Which image ran.** Each deployment records, per service, the digest its
 node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`
@@ -694,6 +700,14 @@ sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the ow
 sheerglass secret export galerie > galerie.env     # every value, as a .env file: only when the owner asks
 sheerglass secret delete galerie SESSION_SECRET    # for good: says what still uses it, then asks
 ```
+
+**What no node takes.** A secret's value is at most 64 KiB, and neither it, an
+env override nor a setting holds a NUL byte; an env variable is at most 128 KiB
+with its name. A deploy is refused when a variable its containers would get
+breaks that (a secret stored before v0.20.4 included), naming the variable and
+where its value comes from: set it again, then deploy. The spec has its own
+rules for the same (`volume.owner` is `uid` or `uid:gid`, a mount's path is
+absolute): see the schema.
 
 **Reading values.** `secret reveal` and `secret export` need `secrets.read` on
 the app and a person's token; an agent's is held for the person's approval, as
@@ -836,7 +850,10 @@ sheerglass domain reset galerie caddy --yes             # back to the domain in 
   is stored. If the redeploy is refused, the previous domain is put back,
   also when the caller has gone meanwhile; but not once the redeploy stored
   its deployment: that one carries the new domain, which then stays, even
-  when the command reports an error after it. Check with `app <name>`.
+  when the command reports an error after it. Nor when another app took the
+  previous domain meanwhile (it looked free while the change was under way):
+  the new domain stays then, and the error says so; two apps never claim one
+  host. Check with `app <name>`.
 - **A new host with a record SheerGlass does not manage is refused** (409),
   in the plan and in the change, before anything is stored: such as a
   hand-made A or CNAME record. Moving there would take the route off the old
@@ -2579,7 +2596,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
 - `reset-totp` deletes the account's authenticator seed and ends its
   tokens, web sessions, agents' access and open invites in every
   organisation (its operator invites too), and denies the approvals no
-  agent has redeemed yet; the person then runs
+  agent has redeemed yet; a token or an invite asked for with one of those
+  sessions or tokens while it runs is refused (`this session has ended`),
+  not stored; the person then runs
   `login --confirm` (see Signing in).
 - The web UI has the same views under `/platform` (a Platform group in the
   sidebar of an operator's session; an operator of no organisation lands

@@ -39,6 +39,42 @@ release you know. The whole story of a release is in
   a restic killed while it holds its lock (the out-of-memory killer, the
   agent or the box gone) is followed by `restic unlock` on that repository,
   where its lock stayed until someone removed it.
+- The server refuses, before anything is stored, a value a node can't apply
+  (one of v0.20.3 or before refused its whole assignment for it, every
+  organisation's apps on it included): a
+  `volume.owner` that isn't `uid` or `uid:gid` (decimal, below 4294967295),
+  a NUL byte anywhere in a spec, an env name that is empty or holds `=`, a
+  mount at a relative path, an env variable longer than 128 KiB with its
+  name, a NUL byte in a secret, an env override or a setting, and a secret
+  over 64 KiB. Such a value never worked: the node refused it, and with it
+  the whole apply. An app stored with one is not changed and runs as it
+  was; its next deploy (a redeploy, a domain change, a secret's) is refused
+  naming what to change: the spec's key, or the variable and where its
+  value comes from (a secret, an override). Change it and deploy again.
+- A domain change whose redeploy is refused puts the previous domain back
+  only if it passes the checks a new domain does: when another app took it
+  while the change was under way, the new domain stays, and the error says
+  so (it ends `... answers on <new host> now, until its domain is changed`).
+  Two apps no longer end up on one host, which stopped every deploy to the
+  ingress node with `is routed twice`.
+- A token asked for with a session or a token that ends meanwhile (an
+  account's recovery, `platform accounts reset-totp`, ends them all) is
+  refused with `this session has ended` (or `this token has ended`), and
+  not stored, as an invite already was.
+- What an organisation's apps take of a shared node is counted as the node's
+  sealed assignment holds it, not as their fragments' bytes: secret values
+  sealed (about 200 bytes for a short one), a route for each service, and a
+  backup job for each volume and database with the organisation's targets at
+  their longest. A deploy that would take the organisation past its share is
+  refused as before; an organisation already over its share by this count
+  deploys on as long as a deploy doesn't grow its part. A save of
+  `backup.targets` with a repo over 1024 bytes, or a `password_secret` that
+  names a secret a setting keeps, is refused, and so is a secret of
+  `_platform` over 4 KiB (a target's password) and a resource's backup
+  schedule over 256 bytes.
+- A save of `backup.targets` whose repo is the masked one keeps the stored
+  repo however its JSON writes the mask, its bullets as `\u2022` escapes
+  included, where such a save stored the mask in place of the credential.
 
 ## v0.20.3
 
