@@ -49,7 +49,7 @@ func TestControlPlaneTargetAliasIsResolvedOrToldUnknown(t *testing.T) {
 		host       string                                            // "" for unknown
 	}{
 		{"ssh alias resolved", "sftp:nas:/srv/restic", func(name string, args ...string) ([]byte, error) {
-			if name != "ssh" || len(args) != 2 || args[0] != "-G" || args[1] != "nas" {
+			if name != "ssh" || strings.Join(args, " ") != "-G -- nas" {
 				return nil, errors.New("unexpected tool")
 			}
 			return []byte("user bk\nhostname 192.0.2.44\nport 22\n"), nil
