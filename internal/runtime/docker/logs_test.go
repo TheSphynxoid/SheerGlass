@@ -95,10 +95,11 @@ func TestHostBindOnlyForPlatformContainersOfNamedImages(t *testing.T) {
 		Labels: e.labels(resolve.LabelService, "otel"),
 		Mounts: []model.Mount{{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock", ReadOnly: true}},
 	}
-	// An app container may not bind a host path: refused before changes.
-	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err == nil ||
-		!strings.Contains(err.Error(), "platform containers") {
-		t.Fatalf("app container with a host bind: err = %v", err)
+	// An app container may not bind a host path: its app is held back,
+	// with the reason, before changes.
+	if rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err != nil ||
+		!strings.Contains(rep.Held[c.Name], "platform containers") {
+		t.Fatalf("app container with a host bind: err = %v, held %q", err, rep.Held)
 	}
 	if e.exists(c.Name) {
 		t.Fatal("container created despite the refusal")
@@ -107,9 +108,9 @@ func TestHostBindOnlyForPlatformContainersOfNamedImages(t *testing.T) {
 	// A platform container's image the node does not name in agent.yaml:
 	// refused too.
 	c.Labels[resolve.LabelApp] = resolve.PlatformApp
-	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err == nil ||
-		!strings.Contains(err.Error(), "docker_socket_images") {
-		t.Fatalf("platform container of an image not named: err = %v", err)
+	if rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err != nil ||
+		!strings.Contains(rep.Held[c.Name], "docker_socket_images") {
+		t.Fatalf("platform container of an image not named: err = %v, held %q", err, rep.Held)
 	}
 	if e.exists(c.Name) {
 		t.Fatal("container created despite the refusal")

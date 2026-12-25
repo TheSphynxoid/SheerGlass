@@ -1553,6 +1553,9 @@ a range the node refuses (see "A pinned range the node uses"), or when the
 image of one of its services can't be had: the registry refuses it, it does
 not exist, the pull is given up, or the registry's address lies in the
 range of a network on the node (see "A pinned range the node uses"). It is
+held back too when the node refuses a value of its own: a volume's
+directory or owner, a NUL byte in an env value or a secret it is given, a
+mount, log setting or file of one of its containers. It is
 held back too when one of its containers can't be created or started (a
 command that isn't in the image, a port taken), when a dependency does not
 get ready within 2 minutes, or when a roll's new container never gets

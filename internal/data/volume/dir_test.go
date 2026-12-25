@@ -72,3 +72,20 @@ func TestNoVolumeInsideAnother(t *testing.T) {
 		t.Error("a volume inside a bound one was not refused")
 	}
 }
+
+// Of two volumes of which one lies inside the other, the one a container
+// binds already is kept, and the other is refused; neither bound, both are.
+func TestOverlapsRefusesTheVolumeNotInUse(t *testing.T) {
+	dirs := map[string]string{"legacy": "/v/volumes/o", "crm": "/v/volumes/o/x/r", "apart": "/v/volumes/p/q/r"}
+	got := Overlaps(dirs, []string{"/v/volumes/o/x/r"})
+	if _, ok := got["legacy"]; !ok || len(got) != 1 {
+		t.Errorf("bound crm: refused %v, want legacy alone", got)
+	}
+	got = Overlaps(dirs, nil)
+	if _, ok := got["legacy"]; !ok || got["crm"] == nil || len(got) != 2 {
+		t.Errorf("none bound: refused %v, want legacy and crm", got)
+	}
+	if got := Overlaps(map[string]string{"a": "/v/volumes/o/x/r"}, []string{"/v/volumes/o/x/r"}); len(got) != 0 {
+		t.Errorf("a volume bound by its own container was refused: %v", got)
+	}
+}

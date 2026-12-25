@@ -226,7 +226,9 @@ type netPlan struct {
 
 // Apply makes the managed objects match a. Every check that can refuse the
 // assignment (cycles, unmanaged name clashes, unsafe network recreation,
-// bad volumes, busy ports, missing images) runs before anything changes.
+// busy ports) runs before anything changes. One that refuses a value of a
+// single app's (its volumes, env, mounts, log config, files, image, a
+// network it pins) holds back that app alone (hold.go).
 func (d *Driver) Apply(ctx context.Context, a *model.Assignment) (runtime.Report, error) {
 	var rep runtime.Report
 	d.applyMu.Lock()
@@ -320,11 +322,15 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	cs = platformOffRefused(cs, plans, nets.Items)
-	dirs, err := d.planVolumes(ctx, a.Volumes)
+	// A value of one app's that the node refuses (a volume's directory or
+	// owner, a container's env, mounts, log config or files) holds back
+	// that app alone, with the reason: never another app's change, of its
+	// own organisation or another (ownRefusals).
+	dirs, refusedVols, err := d.planVolumesEach(ctx, a.Volumes)
 	if err != nil {
 		return err
 	}
-	files, err := planFiles(d.DataRoot, cs)
+	files, refusedFiles, err := planFilesEach(d.DataRoot, cs)
 	if err != nil {
 		return err
 	}
@@ -333,29 +339,13 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		wantNet[n.Name] = true
 	}
 	for _, c := range cs {
-		if err := checkEnv(c.Env); err != nil {
-			return &containerErr{c.Name, err}
-		}
-		if err := checkMounts(c, d.SocketImages); err != nil {
-			return err
-		}
-		if err := checkLog(c); err != nil {
-			return err
-		}
-		for _, m := range c.Mounts {
-			if m.HostPath != "" {
-				continue
-			}
-			if _, ok := dirs[m.Volume]; !ok {
-				return &containerErr{c.Name, fmt.Errorf("mounts volume %s, which is not in the assignment", m.Volume)}
-			}
-		}
-		for _, n := range c.Networks {
-			if !wantNet[n] {
-				return &containerErr{c.Name, fmt.Errorf("joins network %s, which is not in the assignment", n)}
-			}
+		if err := ownRefusal(c, a, wantNet, refusedVols, refusedFiles, d.SocketImages); err != nil {
+			hold.add(c, containerWhy(err))
 		}
 	}
+	// A refused volume no container mounts is not made, and holds nothing.
+	// The ports and the addresses pinned are the platform's alone (Caddy's,
+	// the tunnel's): no app sets one.
 	if err := checkPortSpecs(cs); err != nil {
 		return err
 	}
@@ -431,6 +421,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	for _, v := range a.Volumes {
+		if refusedVols[v.Name] != nil {
+			continue // its apps are held back
+		}
 		created, err := d.ensureVolume(dirs[v.Name], v)
 		if err != nil {
 			return err
@@ -714,6 +707,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	d.mu.Lock()
+	for name := range refusedVols {
+		// Held back with its apps: as it was.
+		if dir, ok := d.volumes[name]; ok {
+			dirs[name] = dir
+		}
+	}
 	for name, dir := range d.volumes {
 		if _, ok := dirs[name]; !ok {
 			event("volume %s is no longer assigned; its data is kept at %s", name, dir)
@@ -1317,30 +1316,88 @@ func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) erro
 	return nil
 }
 
-// planVolumes resolves and validates every volume directory and owner
-// before anything is created.
+// planVolumes is planVolumesEach with the first volume refused, in the
+// order of vs, as its error.
 func (d *Driver) planVolumes(ctx context.Context, vs []model.VolumeSpec) (map[string]string, error) {
-	dirs := map[string]string{}
+	dirs, refused, err := d.planVolumesEach(ctx, vs)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range vs {
+		if err := refused[v.Name]; err != nil {
+			return nil, err
+		}
+	}
+	return dirs, nil
+}
+
+// planVolumesEach resolves and validates every volume directory and owner
+// before anything is created: dirs are the volumes that may be made, by
+// name, and refused why each other may not, its own reason (Apply holds
+// back the apps that mount it). Of two that overlap, the one a container
+// binds already is kept (volume.Overlaps). The error is the node's: what
+// its containers bind could not be listed.
+func (d *Driver) planVolumesEach(ctx context.Context, vs []model.VolumeSpec) (dirs map[string]string, refused map[string]error, err error) {
+	dirs, refused = map[string]string{}, map[string]error{}
 	for _, v := range vs {
 		dir, err := volume.Dir(d.DataRoot, v)
 		if err != nil {
-			return nil, err
+			refused[v.Name] = err
+			continue
 		}
 		if v.Owner != "" {
 			if _, _, err := parseOwner(v.Owner); err != nil {
-				return nil, fmt.Errorf("volume %s: %w", v.Name, err)
+				refused[v.Name] = fmt.Errorf("volume %s: %w", v.Name, err)
+				continue
 			}
 		}
 		dirs[v.Name] = dir
 	}
 	bound, err := d.boundVolumeDirs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := volume.Overlap(dirs, bound); err != nil {
-		return nil, err
+	for name, err := range volume.Overlaps(dirs, bound) {
+		refused[name] = err
+		delete(dirs, name)
 	}
-	return dirs, nil
+	return dirs, refused, nil
+}
+
+// ownRefusal is why c's own values are refused (nil when they are not):
+// its env, its mounts and log config, a volume it mounts that is refused
+// (refusedVols) or not in a, a network it joins not in a (wantNet), its
+// files (refusedFiles). Apply holds back c's app for it.
+func ownRefusal(c model.Container, a *model.Assignment, wantNet map[string]bool, refusedVols, refusedFiles map[string]error, socketImages []string) error {
+	if err := checkEnv(c.Env); err != nil {
+		return &containerErr{c.Name, err}
+	}
+	if err := checkMounts(c, socketImages); err != nil {
+		return err
+	}
+	if err := checkLog(c); err != nil {
+		return err
+	}
+	if err := refusedFiles[c.Name]; err != nil {
+		return err
+	}
+	for _, m := range c.Mounts {
+		if m.HostPath != "" {
+			continue
+		}
+		if err := refusedVols[m.Volume]; err != nil {
+			return &containerErr{c.Name, err}
+		}
+		if !slices.ContainsFunc(a.Volumes, func(v model.VolumeSpec) bool { return v.Name == m.Volume }) {
+			return &containerErr{c.Name, fmt.Errorf("mounts volume %s, which is not in the assignment", m.Volume)}
+		}
+	}
+	for _, n := range c.Networks {
+		if !wantNet[n] {
+			return &containerErr{c.Name, fmt.Errorf("joins network %s, which is not in the assignment", n)}
+		}
+	}
+	return nil
 }
 
 // BoundVolumeDirs is boundVolumeDirs, for the backup scheduler: an import

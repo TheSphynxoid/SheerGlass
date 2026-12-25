@@ -101,6 +101,48 @@ func Overlap(dirs map[string]string, bound []string) error {
 	return nil
 }
 
+// Overlaps is Overlap for each volume of dirs: why each that overlaps
+// another, or one of bound, is refused, by name. Of two volumes of which
+// one lies inside the other, one a container binds already (in bound) is
+// not refused for it: the other is, as it would be made where a volume in
+// use lies. Each error names the volume, and at most the other volume of
+// dirs, never a directory.
+func Overlaps(dirs map[string]string, bound []string) map[string]error {
+	out := map[string]error{}
+	refuse := func(name string, err error) {
+		if _, ok := out[name]; !ok {
+			out[name] = err
+		}
+	}
+	isBound := func(dir string) bool {
+		return slices.ContainsFunc(bound, func(o string) bool { return filepath.Clean(o) == filepath.Clean(dir) })
+	}
+	names := make([]string, 0, len(dirs))
+	for n := range dirs {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, a := range names {
+		for _, b := range names {
+			if a == b || !inside(dirs[b], dirs[a]) {
+				continue
+			}
+			if !isBound(dirs[b]) {
+				refuse(b, fmt.Errorf("volume %s: its directory lies inside volume %s's; no volume may lie inside another", b, a))
+			}
+			if !isBound(dirs[a]) {
+				refuse(a, fmt.Errorf("volume %s: its directory holds volume %s's; no volume may lie inside another", a, b))
+			}
+		}
+		for _, o := range bound {
+			if inside(dirs[a], o) || inside(o, dirs[a]) {
+				refuse(a, fmt.Errorf("volume %s: its directory lies inside, or holds, a directory a container on this node binds; no volume may lie inside another", a))
+			}
+		}
+	}
+	return out
+}
+
 // Inside reports whether p lies strictly inside dir (a name that merely
 // begins with ".." is inside).
 func Inside(p, dir string) bool { return inside(p, dir) }

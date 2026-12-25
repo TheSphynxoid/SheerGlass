@@ -208,53 +208,81 @@ func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event
 	}
 }
 
-// planFiles validates every container's name and files before anything
-// changes and returns, for each container with files, its fileSet. A name
-// becomes a directory under <DataRoot>/platform, so one that is empty, .
-// or .., or holds a path separator, is refused whether or not the
-// container has files: the agent does not rely on the server's names.
+// planFiles is planFilesEach with the first container refused, in the
+// order of cs, as its error.
 func planFiles(dataRoot string, cs []model.Container) (map[string]fileSet, error) {
+	out, refused, err := planFilesEach(dataRoot, cs)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		if err := refused[c.Name]; err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// planFilesEach validates every container's name and files before anything
+// changes and returns, for each container with files, its fileSet, and for
+// each refused why (Apply holds back its app). A name becomes a directory
+// under <DataRoot>/platform, so one that is empty, . or .., or holds a path
+// separator, is refused whether or not the container has files: the agent
+// does not rely on the server's names. The error is the node's: a data
+// root that is not absolute.
+func planFilesEach(dataRoot string, cs []model.Container) (map[string]fileSet, map[string]error, error) {
+	refused := map[string]error{}
 	for _, c := range cs {
 		if c.Name == "" || c.Name == "." || c.Name == ".." || strings.ContainsAny(c.Name, `/\`) {
-			return nil, &containerErr{c.Name, fmt.Errorf("container name %q is not a single path element", c.Name)}
+			refused[c.Name] = &containerErr{c.Name, fmt.Errorf("container name %q is not a single path element", c.Name)}
 		}
 	}
 	out := map[string]fileSet{}
 	base := filepath.Clean(filepath.Join(dataRoot, "platform"))
 	for _, c := range cs {
-		if len(c.Files) == 0 {
+		if len(c.Files) == 0 || refused[c.Name] != nil {
 			continue
 		}
 		if !filepath.IsAbs(dataRoot) {
-			return nil, &containerErr{c.Name, fmt.Errorf("data root %q is not an absolute path; set data_root in agent.yaml", dataRoot)}
+			return nil, nil, &containerErr{c.Name, fmt.Errorf("data root %q is not an absolute path; set data_root in agent.yaml", dataRoot)}
 		}
-		dir := filepath.Clean(filepath.Join(base, c.Name))
-		if rel, err := filepath.Rel(base, dir); err != nil || rel != c.Name || strings.ContainsAny(c.Name, `/\`) {
-			return nil, &containerErr{c.Name, fmt.Errorf("files directory is not inside %s", base)}
-		}
-		fset := fileSet{dir: dir}
-		seen := map[string]bool{}
-		for _, f := range c.Files {
-			if !path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path {
-				return nil, &containerErr{c.Name, fmt.Errorf("file %q: path must be absolute and clean", f.Path)}
-			}
-			parent := path.Dir(f.Path)
-			if parent == "/" {
-				return nil, &containerErr{c.Name, fmt.Errorf("file %q: must be in a directory, not /", f.Path)}
-			}
-			if fset.mountAt == "" {
-				fset.mountAt = parent
-			} else if parent != fset.mountAt {
-				return nil, &containerErr{c.Name, fmt.Errorf("files %q and %q: all files must be in one directory", fset.mountAt, f.Path)}
-			}
-			if seen[f.Path] {
-				return nil, &containerErr{c.Name, fmt.Errorf("file %q appears twice", f.Path)}
-			}
-			seen[f.Path] = true
+		fset, err := planFileSet(base, c)
+		if err != nil {
+			refused[c.Name] = err
+			continue
 		}
 		out[c.Name] = fset
 	}
-	return out, nil
+	return out, refused, nil
+}
+
+// planFileSet is c's fileSet under base, or why c's files are refused.
+func planFileSet(base string, c model.Container) (fileSet, error) {
+	dir := filepath.Clean(filepath.Join(base, c.Name))
+	if rel, err := filepath.Rel(base, dir); err != nil || rel != c.Name || strings.ContainsAny(c.Name, `/\`) {
+		return fileSet{}, &containerErr{c.Name, fmt.Errorf("files directory is not inside %s", base)}
+	}
+	fset := fileSet{dir: dir}
+	seen := map[string]bool{}
+	for _, f := range c.Files {
+		if !path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path {
+			return fileSet{}, &containerErr{c.Name, fmt.Errorf("file %q: path must be absolute and clean", f.Path)}
+		}
+		parent := path.Dir(f.Path)
+		if parent == "/" {
+			return fileSet{}, &containerErr{c.Name, fmt.Errorf("file %q: must be in a directory, not /", f.Path)}
+		}
+		if fset.mountAt == "" {
+			fset.mountAt = parent
+		} else if parent != fset.mountAt {
+			return fileSet{}, &containerErr{c.Name, fmt.Errorf("files %q and %q: all files must be in one directory", fset.mountAt, f.Path)}
+		}
+		if seen[f.Path] {
+			return fileSet{}, &containerErr{c.Name, fmt.Errorf("file %q appears twice", f.Path)}
+		}
+		seen[f.Path] = true
+	}
+	return fset, nil
 }
 
 // filesDirMode is the mode of a container's files directory. It is

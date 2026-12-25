@@ -14,9 +14,11 @@ import (
 // An apply holds back an app it can't apply, and applies the others: one
 // app's failure never keeps another's change, of its own organisation or
 // another, off the node. An app is held back when a network its containers
-// join pins a range the node refuses (planNetworksFor), or when the image
-// of one of its containers can't be had (a pull that fails, or makes no
-// progress: pull.go). A held app is left as it is, all of it: no container
+// join pins a range the node refuses (planNetworksFor), when a value of its
+// own is refused (a volume's directory or owner, a container's env, mounts,
+// log config or files: ownRefusal), or when the image of one of its
+// containers can't be had (a pull that fails, or makes no progress:
+// pull.go). A held app is left as it is, all of it: no container
 // of it is created, changed, started or stopped, no network of it, or that
 // its running containers are on, made or made again, and its health checks
 // stay those it ran with. What the apply does to every container before it

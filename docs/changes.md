@@ -12,6 +12,12 @@ release you know. The whole story of a release is in
 
 - v0.20.3 was tagged and not released: v0.20.4 carries everything under
   v0.20.3 below. Upgrade from v0.20.2 to v0.20.4 directly.
+- A value of one app's that a node refuses (a volume's owner or directory, a
+  NUL byte in an env value or a secret, a mount, log setting or file of one
+  of its containers) holds back that app alone, with the reason, as an image
+  it can't have does: every other app on the node, of any organisation, is
+  applied, and an app removed is removed. Before, the node applied nothing
+  until the app was fixed.
 
 ## v0.20.3
 
