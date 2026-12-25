@@ -104,7 +104,9 @@ func (a *App) Validate(sizes []string) error {
 
 	for _, rn := range sortedKeys(a.Resources) {
 		r := a.Resources[rn]
-		if r.Backup != nil && r.Backup.Schedule != "" {
+		if r.Backup != nil && len(r.Backup.Schedule) > MaxBackupSchedule {
+			add("resource %q: backup schedule is %d bytes; a schedule is at most %d", rn, len(r.Backup.Schedule), MaxBackupSchedule)
+		} else if r.Backup != nil && r.Backup.Schedule != "" {
 			if _, err := ParseBackupSchedule(r.Backup.Schedule); err != nil {
 				add("resource %q: backup schedule %q is not a cron expression like %q: %v", rn, r.Backup.Schedule, DefaultBackupCron, err)
 			}
@@ -284,6 +286,10 @@ func (a *App) Validate(sizes []string) error {
 	}
 	return errors.New("spec: " + strings.Join(errs, "; "))
 }
+
+// MaxBackupSchedule is the longest backup schedule a spec may give a
+// resource: each of the node's backup jobs carries it.
+const MaxBackupSchedule = 256
 
 // MaxEnvEntry is the most one variable of a process's environment may hold,
 // its name, the = and the NUL that ends it included: Linux's

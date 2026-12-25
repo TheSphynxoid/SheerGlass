@@ -412,3 +412,20 @@ func TestSealRefusesWeakKeys(t *testing.T) {
 		}
 	}
 }
+
+// SealedLen is the length of what Seal answers, for any value's length.
+func TestSealedLen(t *testing.T) {
+	k, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{0, 1, 2, 3, 47, 48, 1000, 64 << 10} {
+		v, err := Seal(k.Public, "sg-acme-shop-web", "TOKEN", strings.Repeat("v", n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SealedLen("sg-acme-shop-web", "TOKEN", n); got != len(v) {
+			t.Errorf("SealedLen of %d bytes = %d, Seal answers %d", n, got, len(v))
+		}
+	}
+}

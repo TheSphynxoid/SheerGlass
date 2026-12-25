@@ -1655,7 +1655,7 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 // The value is a secret field.
 func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	app, name := req.Path["app"], req.Path["name"]
-	if err := secretValueRefusal(req); err != nil {
+	if err := secretValueRefusal(req, app == backup.PlatformApp); err != nil {
 		return Risk{}, err
 	}
 	r := secretWriteRule(req, code(app), app == backup.PlatformApp,
@@ -1724,13 +1724,17 @@ func (s *Service) secretInUse(ctx context.Context, sc *store.Scoped, app, name s
 	return false, nil
 }
 
-// secretValueRefusal is checkSecretValue of the value a secret write's body
-// gives, which no approval could make go through; nil when it gives none
-// (a copy, or a body the handler refuses).
-func secretValueRefusal(req HeldRequest) error {
+// secretValueRefusal is checkSecretValue (checkPlatformSecretValue for a
+// secret of _platform) of the value a secret write's body gives, which no
+// approval could make go through; nil when it gives none (a copy, or a body
+// the handler refuses).
+func secretValueRefusal(req HeldRequest, platform bool) error {
 	var body SecretValueRequest
 	if !decodeBody(req, &body) || body.Value == "" {
 		return nil
+	}
+	if platform {
+		return checkPlatformSecretValue(body.Value)
 	}
 	return checkSecretValue(body.Value)
 }
@@ -1738,7 +1742,7 @@ func secretValueRefusal(req HeldRequest) error {
 // setBackupSecretRule holds every write of a backup target's password, a
 // value or a copy; the value is a secret field.
 func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	if err := secretValueRefusal(req); err != nil {
+	if err := secretValueRefusal(req, true); err != nil {
 		return Risk{}, err
 	}
 	return secretWriteRule(req, "the backup secret "+code(req.Path["name"]), true, "set the password "+code(req.Path["name"])+" of a backup target"), nil
@@ -1748,7 +1752,7 @@ func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest
 // Agents cannot reach the route (it is the operator's), but a held request
 // must never store the value: it is a secret field, masked and hashed.
 func setPlatformSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	if err := secretValueRefusal(req); err != nil {
+	if err := secretValueRefusal(req, true); err != nil {
 		return Risk{}, err
 	}
 	return Risk{Risky: true, Summary: "set the platform secret " + code(req.Path["name"]), SecretFields: []string{"value"}}, nil

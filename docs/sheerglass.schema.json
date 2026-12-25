@@ -159,6 +159,7 @@
               },
               "schedule": {
                 "description": "When the backup runs, as a cron expression in the box's local time; the default 0 3 * * * is every night at 3 AM.",
+                "maxLength": 256,
                 "type": [
                   "string",
                   "number",

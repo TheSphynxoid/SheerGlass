@@ -188,6 +188,14 @@ func Seal(pub PublicKey, container, name, value string) (string, error) {
 	return Prefix + KeyID(pub) + "." + b64.EncodeToString(ct), nil
 }
 
+// SealedLen is the length of Seal's answer for a value of n bytes bound to
+// container and name: the wire form's prefix, key id and dot, and the
+// ciphertext (the value, the binding and box's overhead) in base64. Its
+// characters are never escaped in JSON.
+func SealedLen(container, name string, n int) int {
+	return len(Prefix) + 2*8 + 1 + b64.EncodedLen(len(container)+len(name)+2+n+box.AnonymousOverhead)
+}
+
 // IsSealed reports whether v has the sealed wire form's prefix. It does not
 // check that v is well formed.
 func IsSealed(v string) bool { return strings.HasPrefix(v, Prefix) }

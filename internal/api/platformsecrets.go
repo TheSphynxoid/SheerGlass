@@ -113,7 +113,7 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 	if value == "" {
 		return "", serviceErr(KindInvalid, "secret value is empty")
 	}
-	if err := checkSecretValue(value); err != nil {
+	if err := checkPlatformSecretValue(value); err != nil {
 		return "", err
 	}
 	if err := refuseSettingsManaged(name); err != nil {
@@ -194,7 +194,7 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 	if value == "" {
 		return "", serviceErr(KindInvalid, "secret value is empty")
 	}
-	if err := checkSecretValue(value); err != nil {
+	if err := checkPlatformSecretValue(value); err != nil {
 		return "", err
 	}
 	if err := refuseSettingsManaged(name); err != nil {

@@ -604,8 +604,14 @@ minutes, raises `node.apply_stuck`: no pull counts toward it.
 share of a node's assignment (half of 64 MiB over the organisations the node is
 granted to). A deploy, or a move into the organisation, that would take more
 is refused (409) before anything is stored, naming both sizes and the node.
-Make the app's env values and files smaller, or take another of the
-organisation's apps off that node; a deploy that doesn't grow the part goes.
+An app's part counts its secrets sealed (about 200 bytes each), its services'
+routes and a backup job for each volume and database (see "Each
+organisation's share of a node" in docs/install.md). Make the app's env values,
+secrets and files smaller or fewer, or take another of the organisation's apps
+off that node; a deploy that doesn't grow the part goes. A backup target's
+repo is at most 1024 bytes, a secret of `_platform` (a target's password) at
+most 4 KiB, a resource's backup schedule at most 256 bytes, and a target's
+`password_secret` can't name a secret a setting keeps.
 
 **Which image ran.** Each deployment records, per service, the digest its
 node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`

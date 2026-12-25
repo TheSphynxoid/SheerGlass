@@ -74,6 +74,26 @@ func checkSecretName(name string) error {
 // its assignment applies none of it, for every organisation on it.
 const MaxSecretValue = 64 << 10
 
+// MaxPlatformSecretValue is the longest value a secret of an
+// organisation's _platform (a backup target's password, the tunnel's token)
+// may be set to. Every backup job of a node carries its targets' passwords,
+// one job a resource, in the node's assignment, which the organisations
+// granted the node share: the server counts each at this length at least
+// (shareBoundary).
+const MaxPlatformSecretValue = 4 << 10
+
+// checkPlatformSecretValue is checkSecretValue of a _platform secret's
+// value, which is also at most MaxPlatformSecretValue.
+func checkPlatformSecretValue(value string) error {
+	if err := checkSecretValue(value); err != nil {
+		return err
+	}
+	if len(value) > MaxPlatformSecretValue {
+		return serviceErr(KindInvalid, "the secret's value is %d bytes: a secret of %s may be at most %d (4 KiB)", len(value), backup.PlatformApp, MaxPlatformSecretValue)
+	}
+	return nil
+}
+
 // checkSecretValue refuses a secret's value that no node could take: one
 // holding a NUL byte (no container's environment carries one), or longer
 // than MaxSecretValue. It never quotes the value.

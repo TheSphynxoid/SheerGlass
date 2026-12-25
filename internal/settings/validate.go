@@ -288,6 +288,26 @@ func cronSyntax(s string) (err error) {
 // validTargets is what a save of backup.targets takes.
 func validTargets(ts []config.TargetConf) error { return checkTargets(ts, true) }
 
+// MaxRepoBytes is the longest repo a save of backup.targets takes. A node's
+// assignment carries an organisation's targets in each of its backup jobs,
+// one a resource, and is sealed whole within a bound that the organisations
+// granted the node share: the server counts each job's repo at this length
+// at least (api's shareBoundary).
+const MaxRepoBytes = 1024
+
+// vaultKeys is the setting that keeps each vault name a secret setting owns
+// (Entry.VaultName), made from the registry by init: checkTargets, which
+// the registry names, cannot read the registry itself as it is made.
+var vaultKeys = map[string]string{}
+
+func init() {
+	for _, e := range registry {
+		if e.VaultName != "" {
+			vaultKeys[e.VaultName] = e.Key
+		}
+	}
+}
+
 // validStoredTargets is what a stored backup.targets is read as (keptIfStored):
 // as v0.19.1 took it, without the check of a repo URL's password, which reads
 // a port and an @ in the path (rest:http://host:8000/a@b/c) as a password
@@ -312,6 +332,10 @@ func checkTargets(ts []config.TargetConf, strict bool) error {
 			return fmt.Errorf("target %q: password_secret %q must be a secret name matching %s", t.Name, t.PasswordSecret, secretNameRe)
 		case t.PricePerGBMonth < 0:
 			return fmt.Errorf("target %q: price_per_gb_month must not be negative", t.Name)
+		case strict && len(t.Repo) > MaxRepoBytes:
+			return fmt.Errorf("target %q: its repo is %d bytes; a repo is at most %d", t.Name, len(t.Repo), MaxRepoBytes)
+		case strict && (vaultKeys[t.PasswordSecret] != "" || IsRepoPasswordName(t.PasswordSecret)):
+			return fmt.Errorf("target %q: password_secret %s is a secret a setting keeps; name a _platform secret of the target's own", t.Name, t.PasswordSecret)
 		case strict && unencodedPassword(t.Repo):
 			return fmt.Errorf("target %q: the password in its repo URL holds /, ? or # as they are; percent-encode them (%%2F, %%3F, %%23)", t.Name)
 		case strict && unclearRepoURL(t.Repo):

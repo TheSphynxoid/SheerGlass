@@ -44,6 +44,7 @@ var schemaExtras = map[string]map[string]any{
 	"jobs.*.secrets.*":            {"pattern": secretNameRe.String()},
 	"jobs.*.env":                  {"propertyNames": map[string]any{"pattern": EnvNameRe.String()}},
 	"services.*.mounts":           {"propertyNames": map[string]any{"pattern": "^/"}},
+	"resources.*.backup.schedule": {"maxLength": MaxBackupSchedule},
 	"resources.*.volume.owner":    {"type": []string{"string", "number", "boolean"}, "pattern": ownerPattern},
 	"services.*.limits.cpus":      {"exclusiveMinimum": 0},
 	"services.*.limits.memory_mb": {"exclusiveMinimum": 0},

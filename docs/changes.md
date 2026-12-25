@@ -34,6 +34,17 @@ release you know. The whole story of a release is in
   account's recovery, `platform accounts reset-totp`, ends them all) is
   refused with `this session has ended` (or `this token has ended`), and
   not stored, as an invite already was.
+- What an organisation's apps take of a shared node is counted as the node's
+  sealed assignment holds it, not as their fragments' bytes: secret values
+  sealed (about 200 bytes for a short one), a route for each service, and a
+  backup job for each volume and database with the organisation's targets at
+  their longest. A deploy that would take the organisation past its share is
+  refused as before; an organisation already over its share by this count
+  deploys on as long as a deploy doesn't grow its part. A save of
+  `backup.targets` with a repo over 1024 bytes, or a `password_secret` that
+  names a secret a setting keeps, is refused, and so is a secret of
+  `_platform` over 4 KiB (a target's password) and a resource's backup
+  schedule over 256 bytes.
 - A save of `backup.targets` whose repo is the masked one keeps the stored
   repo however its JSON writes the mask, its bullets as `\u2022` escapes
   included, where such a save stored the mask in place of the credential.
