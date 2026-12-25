@@ -34,6 +34,9 @@ release you know. The whole story of a release is in
   account's recovery, `platform accounts reset-totp`, ends them all) is
   refused with `this session has ended` (or `this token has ended`), and
   not stored, as an invite already was.
+- A save of `backup.targets` whose repo is the masked one keeps the stored
+  repo however its JSON writes the mask, its bullets as `\u2022` escapes
+  included, where such a save stored the mask in place of the credential.
 
 ## v0.20.3
 

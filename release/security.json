@@ -632,6 +632,16 @@
       "affected": [{"from": "v0.8.0", "to": "v0.20.3"}],
       "fixed": ["v0.20.4"],
       "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-069",
+      "severity": "low",
+      "title": "A backup target's repository could be overwritten with its masked form",
+      "allows": "The settings show a backup repository's credentials masked, and a save that sends the mask back keeps the stored repository. Written with JSON's escapes, the mask was stored instead: a member allowed to save the backup settings could so replace a target's credential, the control plane's own target's without being an operator, and stop its backups; an agent's such save looked unchanged to whoever approved it.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, if a target's backups stop reaching its repository, save its repository again with the credential.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
     }
   ]
 }

@@ -73,3 +73,46 @@ func TestRcloneRepoMaskedInViewAuditAndSave(t *testing.T) {
 		}
 	}
 }
+
+// A save that sends a target's repo back masked keeps the stored repo however
+// the mask is written: its bullets as they are, as JSON's \u2022 escapes, or
+// some of each. A repo that holds the mask and is not the stored one masked is
+// refused: the mask is never stored.
+func TestMaskWrittenAsEscapesKeepsTheRepo(t *testing.T) {
+	for _, repo := range []string{
+		"rest:https://user:" + testRepoPassword + "@backup.example.test/repo",
+		"rest:https://backup.example.test/repo?token=" + testRepoPassword,
+		"rclone::sftp,host=nas.lan,user=bk,pass=" + testRepoPassword + ":/srv/restic",
+		"sftp:bk:" + testRepoPassword + "@nas.lan:/srv/restic",
+	} {
+		f := newStoreFixture(t)
+		ctx := context.Background()
+		if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": targetsJSON(repo, 0.006)}); err != nil {
+			t.Fatal(err)
+		}
+		masked := string(targetsJSON(MaskRepo(repo), 0.007))
+		if !strings.Contains(masked, RepoPasswordMask) {
+			t.Fatalf("%s: the mask is not in %s", repo, masked)
+		}
+		for name, v := range map[string]string{
+			"escaped":      strings.ReplaceAll(masked, "•", `\u2022`),
+			"half escaped": strings.Replace(masked, "•", `\u2022`, 3),
+			"more escaped": strings.ReplaceAll(strings.ReplaceAll(masked, "•", `\u2022`), "/", `\/`),
+		} {
+			if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": json.RawMessage(v)}); err != nil {
+				t.Fatalf("%s, %s: %v", repo, name, err)
+			}
+			snap, err := f.s.Snapshot(ctx, allApps(f.st, "default"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snap.Backup.Targets[0].Repo; got != repo {
+				t.Errorf("%s, %s: the stored repo became %q", repo, name, got)
+			}
+		}
+		other := strings.ReplaceAll(string(targetsJSON("rest:https://user:"+RepoPasswordMask+"@elsewhere.example.test/repo", 0.007)), "•", `\u2022`)
+		if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), map[string]json.RawMessage{"backup.targets": json.RawMessage(other)}); err == nil {
+			t.Errorf("%s: a masked repo of another host was taken", repo)
+		}
+	}
+}

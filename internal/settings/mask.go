@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -289,14 +290,19 @@ func decodeTargets(v json.RawMessage) ([]map[string]any, bool) {
 // back masked, as the settings views show them: a repo that holds
 // RepoPasswordMask takes the stored repo (stored, the current value) of
 // the target with the same name when that repo masks to it. A masked repo
-// with no such stored target is refused: the mask is never stored.
+// with no such stored target is refused: the mask is never stored. The repos
+// are read decoded, as every check after this reads them: a mask written in
+// JSON's escapes (\u2022) is the mask.
 func unmaskTargets(v, stored json.RawMessage) (json.RawMessage, error) {
-	if !bytes.Contains(v, []byte(RepoPasswordMask)) {
-		return v, nil
-	}
 	ts, ok := decodeTargets(v)
 	if !ok {
 		return v, nil // the validators name the bad shape
+	}
+	if !slices.ContainsFunc(ts, func(t map[string]any) bool {
+		repo, _ := t["repo"].(string)
+		return strings.Contains(repo, RepoPasswordMask)
+	}) {
+		return v, nil
 	}
 	repos := map[string]string{}
 	if old, ok := decodeTargets(stored); ok {
