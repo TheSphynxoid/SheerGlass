@@ -275,6 +275,11 @@ listed.
 
 ## Backups
 
+- **The control plane's restic keeps its unlock mark in memory.** Its
+  `Restic` has no state folder, so a server stopped while restic holds the
+  off-box target's lock leaves that lock until someone runs `restic unlock`.
+  Fix: give it the server's state folder.
+
 - **Database dumps rely on restic's compression.** Dumps are taken with
   `pg_dump -Fc -Z0` so restic deduplicates between nights; a repository
   created by restic older than 0.14 (format 1) stores them uncompressed.

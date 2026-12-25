@@ -768,7 +768,10 @@ started, and is killed 30 seconds later if it has not. The next restic command
 on that repository removes stale locks first (`restic unlock`, never
 `--remove-all`), after a restart of the agent too: from v0.20.3 the agent
 keeps the mark in its state folder (`restic-unlock.json`, the repository by
-a keyed name only). A full check asked for (`sheerglass backup check --full`),
+a keyed name only). From v0.20.4 it writes the mark before each restic
+command starts, and takes it away once restic exits by itself (which
+removes its lock), so one killed (the out-of-memory killer, the agent or
+the box gone) is followed by the unlock too. A full check asked for (`sheerglass backup check --full`),
 an import and a restore are stopped after 24 hours, as above. Should a
 large volume's first backup to a slow target need longer, raise the limit
 in that node's `/etc/sheerglass/agent.yaml` (`backup_timeout: 12h`, or

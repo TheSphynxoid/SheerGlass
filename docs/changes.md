@@ -26,6 +26,11 @@ release you know. The whole story of a release is in
   it saw: a file the app grows or shrinks meanwhile is passed over as
   changed, where it was read to its new end, and the read ends with the
   check's time limit.
+- A node writes restic's unlock mark (`state_dir/restic-unlock.json`) before
+  each restic command starts, and takes it away once restic exits by itself:
+  a restic killed while it holds its lock (the out-of-memory killer, the
+  agent or the box gone) is followed by `restic unlock` on that repository,
+  where its lock stayed until someone removed it.
 
 ## v0.20.3
 

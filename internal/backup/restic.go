@@ -268,12 +268,18 @@ type Restic struct {
 	namesOnce sync.Once
 	mu        sync.Mutex
 	ready     map[string]bool // repositories known to exist
-	// cut are repositories (by keyOf) where a command was cut short (its
-	// job ran out of time, the agent stopped): its lock stays there, and the
+	// cut are repositories (by keyOf) where a command runs, or one did not
+	// end well (cut short, killed, failed): its lock may stay there, and the
 	// next command removes the stale locks first (restic unlock). Kept in
-	// UnlockFile when StateDir is set; read from it at the first command.
+	// UnlockFile when StateDir is set, written before each command starts;
+	// read from it at the first command.
 	cut       map[string]bool
 	cutLoaded bool
+	// running counts the commands under way on each repository (by
+	// keyOf), and failed is those where one did not end well since the
+	// last unlock: a mark goes once none runs and none failed.
+	running map[string]int
+	failed  map[string]bool
 	// ephemeral: the repositories' names are of this process only (no
 	// Names given), so none is kept in UnlockFile.
 	ephemeral bool
@@ -469,16 +475,44 @@ func (r *Restic) runOn(ctx context.Context, t model.BackupTarget, vol string, ar
 	name := r.keyOf(t)
 	r.mu.Lock()
 	r.loadCut()
-	cut := r.cut[name]
+	stale := r.failed[name] && r.running[name] == 0
 	r.mu.Unlock()
-	if cut {
+	if stale {
 		// Only stale locks: restic keeps one whose process still runs.
 		if err := r.Runner.Run(ctx, Cmd{Args: []string{"unlock"}, Env: env}); err == nil {
 			r.mu.Lock()
-			delete(r.cut, name)
-			r.saveCut()
+			delete(r.failed, name)
 			r.mu.Unlock()
 		}
+	}
+	// Marked before it starts, in UnlockFile, and the mark taken away only
+	// once it ends well (it exited by itself, which removes its lock, or
+	// never started): a restic cut short or killed while it holds its lock
+	// (the OOM killer, the agent or the box gone) leaves the mark, and the
+	// next command on the repository removes the stale lock first.
+	r.mu.Lock()
+	if r.running == nil {
+		r.running = map[string]int{}
+	}
+	r.running[name]++
+	r.cut[name] = true
+	r.saveCut()
+	r.mu.Unlock()
+	ended := func(ok bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.running[name]--
+		if !ok {
+			r.failed[name] = true
+		}
+		if r.running[name] > 0 {
+			return
+		}
+		delete(r.running, name)
+		if !r.failed[name] {
+			delete(r.cut, name)
+		}
+		r.saveCut()
 	}
 	if extra := r.lockArgs(ctx); len(extra) > 0 {
 		// Options go before a "--": what follows it is positional.
@@ -489,22 +523,23 @@ func (r *Restic) runOn(ctx context.Context, t model.BackupTarget, vol string, ar
 		args = slices.Concat(args[:at], extra, args[at:])
 	}
 	err = r.Runner.Run(ctx, Cmd{Args: args, Env: env, Stdin: stdin, Stdout: stdout, Volume: vol})
+	ended(err == nil || (ctx.Err() == nil && !killed(err)))
 	if err == nil {
 		return nil
-	}
-	if ctx.Err() != nil {
-		r.mu.Lock()
-		if !r.cut[name] {
-			r.cut[name] = true
-			r.saveCut()
-		}
-		r.mu.Unlock()
 	}
 	err = scrub(err, t.Password, repoSecret(repo))
 	if why := r.noKeys(t.Name, repo); why != "" {
 		return &scrubbed{msg: why + " (restic: " + err.Error() + ")", err: errors.Unwrap(err)}
 	}
 	return err
+}
+
+// killed reports whether err is that of a process a signal ended (an
+// *exec.ExitError that did not exit by itself): restic then had no time to
+// remove its lock.
+func killed(err error) bool {
+	var st interface{ Exited() bool }
+	return errors.As(err, &st) && !st.Exited()
 }
 
 // maxUnlockFile bounds what is read of UnlockFile.
@@ -519,6 +554,9 @@ func (r *Restic) loadCut() {
 	r.cutLoaded = true
 	if r.cut == nil {
 		r.cut = map[string]bool{}
+	}
+	if r.failed == nil {
+		r.failed = map[string]bool{}
 	}
 	if r.StateDir == "" || r.ephemeral {
 		return
@@ -537,7 +575,7 @@ func (r *Restic) loadCut() {
 		return
 	}
 	for _, n := range names {
-		r.cut[n] = true
+		r.cut[n], r.failed[n] = true, true // a command of the last run did not end well
 	}
 }
 
