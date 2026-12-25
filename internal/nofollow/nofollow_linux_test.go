@@ -1,6 +1,7 @@
 package nofollow
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -51,16 +52,30 @@ func TestMountTreeIsWhatAPathReaches(t *testing.T) {
 	}
 }
 
-// As root, on a kernel without mount_setattr (stood in for), every mount
-// under the directory is remounted on its own, and each is checked: a
-// tmpfs and a bound directory inside it get nosymfollow, nosuid, nodev,
-// noexec and ro. (scripts/test-as-root.sh)
+// As root, on a kernel whose mount_setattr is missing (before 5.12, ENOSYS)
+// or does not know nosymfollow (5.12 and 5.13, EINVAL), both stood in for,
+// every mount under the directory is remounted on its own, and each is
+// checked: a tmpfs and a bound directory inside it get nosymfollow, nosuid,
+// nodev and noexec, and ro for a read. (scripts/test-as-root.sh)
 func TestGuardTreeRemountsEachMountWithoutMountSetattr(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: run scripts/test-as-root.sh")
 	}
-	mountSetattr = func(int, string, uint, *unix.MountAttr) error { return unix.ENOSYS }
 	t.Cleanup(func() { mountSetattr = unix.MountSetattr })
+	for _, kernel := range []struct {
+		name string
+		err  error
+	}{{"no mount_setattr", unix.ENOSYS}, {"mount_setattr without nosymfollow", unix.EINVAL}} {
+		for _, ro := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, ro %v", kernel.name, ro), func(t *testing.T) {
+				mountSetattr = func(int, string, uint, *unix.MountAttr) error { return kernel.err }
+				guardTreeOnTwoMounts(t, ro)
+			})
+		}
+	}
+}
+
+func guardTreeOnTwoMounts(t *testing.T, ro bool) {
 	base := t.TempDir()
 	dir, disk := filepath.Join(base, "vol"), filepath.Join(base, "disk")
 	sub, bound := filepath.Join(dir, "sub"), filepath.Join(dir, "bound")
@@ -85,7 +100,7 @@ func TestGuardTreeRemountsEachMountWithoutMountSetattr(t *testing.T) {
 				return
 			}
 		}
-		if code, msg := guardTree(dir, true); code != 0 {
+		if code, msg := guardTree(dir, ro); code != 0 {
 			t.Errorf("guardTree: %d %s", code, msg)
 			return
 		}
@@ -95,7 +110,13 @@ func TestGuardTreeRemountsEachMountWithoutMountSetattr(t *testing.T) {
 			return
 		}
 		for _, m := range tree {
-			for _, w := range []string{"nosymfollow", "nosuid", "nodev", "noexec", "ro"} {
+			want := []string{"nosymfollow", "nosuid", "nodev", "noexec"}
+			if ro {
+				want = append(want, "ro")
+			} else {
+				want = append(want, "rw")
+			}
+			for _, w := range want {
 				if !slices.Contains(m.opts, w) {
 					t.Errorf("%s is not %s: %v", m.point, w, m.opts)
 				}
@@ -103,4 +124,83 @@ func TestGuardTreeRemountsEachMountWithoutMountSetattr(t *testing.T) {
 		}
 	}()
 	<-done
+}
+
+// fakeKernel stands in for the mount calls of a kernel: its mounts, by
+// point, the one at the volume first.
+type fakeKernel struct {
+	mounts      []mountEntry
+	setattrErr  error
+	nosymfollow bool // the remount knows MS_NOSYMFOLLOW (5.10 and later)
+	remounts    []string
+}
+
+func (k *fakeKernel) ops() mountOps {
+	return mountOps{
+		setattr: func(string, uint64) error { return k.setattrErr },
+		remount: func(point string, flags uintptr) error {
+			k.remounts = append(k.remounts, point)
+			for i := range k.mounts {
+				if k.mounts[i].point != point {
+					continue
+				}
+				opts := []string{"rw"}
+				if flags&unix.MS_RDONLY != 0 {
+					opts[0] = "ro"
+				}
+				for f, o := range map[uintptr]string{unix.MS_NOSUID: "nosuid", unix.MS_NODEV: "nodev", unix.MS_NOEXEC: "noexec"} {
+					if flags&f != 0 {
+						opts = append(opts, o)
+					}
+				}
+				if flags&unix.MS_NOSYMFOLLOW != 0 && k.nosymfollow {
+					opts = append(opts, "nosymfollow")
+				}
+				k.mounts[i].opts = opts
+			}
+			return nil
+		},
+		tree: func(string) ([]mountEntry, error) {
+			return slices.Clone(k.mounts), nil
+		},
+	}
+}
+
+func volumeMounts() []mountEntry {
+	return []mountEntry{
+		{id: 40, parent: 30, point: "/v", opts: []string{"rw", "relatime"}},
+		{id: 41, parent: 40, point: "/v/up", opts: []string{"rw"}},
+		{id: 42, parent: 40, point: "/v/ref", opts: []string{"ro", "relatime"}},
+	}
+}
+
+// Where mount_setattr is missing (ENOSYS) or does not know nosymfollow
+// (EINVAL, Linux 5.12 and 5.13), each mount is remounted, the volume's
+// first, and one the kernel leaves following links refuses the command.
+func TestGuardTreeFallsBackAndKeepsReadOnly(t *testing.T) {
+	for _, setattrErr := range []error{unix.ENOSYS, unix.EINVAL} {
+		for _, ro := range []bool{false, true} {
+			k := &fakeKernel{mounts: volumeMounts(), setattrErr: setattrErr, nosymfollow: true}
+			if code, msg := guardTreeWith(k.ops(), "/v", ro); code != 0 {
+				t.Errorf("%v, ro %v: %d %s", setattrErr, ro, code, msg)
+				continue
+			}
+			if !slices.Equal(k.remounts, []string{"/v", "/v/up", "/v/ref"}) {
+				t.Errorf("%v: remounted %q", setattrErr, k.remounts)
+			}
+			for _, m := range k.mounts {
+				if ro && !slices.Contains(m.opts, "ro") {
+					t.Errorf("%v, ro %v: %s is %v", setattrErr, ro, m.point, m.opts)
+				}
+			}
+		}
+	}
+	k := &fakeKernel{mounts: volumeMounts(), setattrErr: unix.ENOSYS}
+	if code, _ := guardTreeWith(k.ops(), "/v", true); code != ExitUnsupported {
+		t.Errorf("a kernel without nosymfollow: %d, want unsupported", code)
+	}
+	k = &fakeKernel{mounts: volumeMounts(), setattrErr: unix.EPERM, nosymfollow: true}
+	if code, _ := guardTreeWith(k.ops(), "/v", true); code != ExitSetup || len(k.remounts) != 0 {
+		t.Errorf("another refusal of mount_setattr: %d, remounted %q", code, k.remounts)
+	}
 }

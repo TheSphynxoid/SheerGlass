@@ -96,51 +96,71 @@ func unsupported(dir string) string {
 // guardTree gives the mount at dir, a recursive bind of dir on itself, and
 // every mount under it nosymfollow, nosuid, nodev and noexec, and ro too,
 // then checks each in /proc/self/mountinfo. It sets them all at once with
-// mount_setattr(AT_RECURSIVE) (Linux 5.12), or, on a kernel without it,
-// remounts each mount in turn, parents first. A mount left without one of
-// them fails it (code ExitUnsupported or ExitSetup, and why): nothing runs.
+// mount_setattr(AT_RECURSIVE), or, on a kernel whose mount_setattr is
+// missing (before 5.12: ENOSYS) or does not know nosymfollow (5.12 and 5.13,
+// whose MOUNT_ATTR_* stop before it: EINVAL), remounts each mount in turn,
+// parents first. A mount left without one of them fails it (code ExitUnsupported or
+// ExitSetup, and why): nothing runs.
 func guardTree(dir string, ro bool) (code int, msg string) {
+	return guardTreeWith(realMounts, dir, ro)
+}
+
+// mountOps are the calls guardTree makes; a test stands in a kernel.
+type mountOps struct {
+	setattr func(dir string, set uint64) error
+	remount func(point string, flags uintptr) error
+	tree    func(dir string) ([]mountEntry, error)
+}
+
+var realMounts = mountOps{
+	setattr: func(dir string, set uint64) error {
+		return mountSetattr(unix.AT_FDCWD, dir, unix.AT_RECURSIVE|unix.AT_SYMLINK_NOFOLLOW, &unix.MountAttr{Attr_set: set})
+	},
+	remount: func(point string, flags uintptr) error { return unix.Mount("", point, "", flags, "") },
+	tree:    mountTree,
+}
+
+func guardTreeWith(sys mountOps, dir string, ro bool) (code int, msg string) {
+	before, terr := sys.tree(dir)
+	if terr != nil {
+		return ExitSetup, terr.Error()
+	}
 	set := uint64(unix.MOUNT_ATTR_NOSYMFOLLOW | unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOEXEC)
 	if ro {
 		set |= unix.MOUNT_ATTR_RDONLY
 	}
-	err := mountSetattr(unix.AT_FDCWD, dir, unix.AT_RECURSIVE|unix.AT_SYMLINK_NOFOLLOW, &unix.MountAttr{Attr_set: set})
-	tree, terr := mountTree(dir)
-	if terr != nil {
-		return ExitSetup, terr.Error()
-	}
-	switch {
+	switch err := sys.setattr(dir, set); {
 	case err == nil:
-	case errors.Is(err, unix.ENOSYS):
-		// Before Linux 5.12: each mount on its own, the top one first, so
-		// that no path to a lower one follows a link.
+	case errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL):
+		// Each mount on its own, the top one first, so that no path to a
+		// lower one follows a link.
 		flags := uintptr(unix.MS_REMOUNT | unix.MS_BIND | unix.MS_NOSYMFOLLOW | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
-		if ro {
-			flags |= unix.MS_RDONLY
-		}
-		for i, m := range tree {
-			if err := unix.Mount("", m.point, "", flags, ""); err != nil {
+		for i, m := range before {
+			f := flags
+			if ro {
+				f |= unix.MS_RDONLY
+			}
+			if err := sys.remount(m.point, f); err != nil {
 				if i == 0 && errors.Is(err, unix.EINVAL) {
 					return ExitUnsupported, unsupported(dir)
 				}
 				return ExitSetup, fmt.Sprintf("mount %s without links: %v", m.point, err)
 			}
 		}
-		if tree, terr = mountTree(dir); terr != nil {
-			return ExitSetup, terr.Error()
-		}
-	case errors.Is(err, unix.EINVAL):
-		return ExitUnsupported, unsupported(dir)
 	default:
 		return ExitSetup, fmt.Sprintf("mount %s without links: %v", dir, err)
 	}
+	tree, terr := sys.tree(dir)
+	if terr != nil {
+		return ExitSetup, terr.Error()
+	}
 	// A kernel older than nosymfollow ignores the flag it does not know: ask
 	// what each mount is now.
-	want := []string{"nosymfollow", "nosuid", "nodev", "noexec"}
-	if ro {
-		want = append(want, "ro")
-	}
 	for i, m := range tree {
+		want := []string{"nosymfollow", "nosuid", "nodev", "noexec"}
+		if ro {
+			want = append(want, "ro")
+		}
 		for _, w := range want {
 			if slices.Contains(m.opts, w) {
 				continue
@@ -178,7 +198,9 @@ func mountTree(dir string) ([]mountEntry, error) {
 	if stx.Mask&unix.STATX_MNT_ID == 0 {
 		return nil, fmt.Errorf("read the mount of %s: the kernel does not say which it is", dir)
 	}
-	b, err := os.ReadFile("/proc/self/mountinfo")
+	// The thread's own: a mount namespace is a thread's, and /proc/self is
+	// the process's first thread.
+	b, err := os.ReadFile("/proc/thread-self/mountinfo")
 	if err != nil {
 		return nil, fmt.Errorf("read the mounts: %v", err)
 	}
