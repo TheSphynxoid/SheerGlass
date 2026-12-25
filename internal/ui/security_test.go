@@ -297,9 +297,11 @@ func TestSecurityOnTheOverviews(t *testing.T) {
 
 // The list does not say whether this version is affected, though the check
 // is in order: the time beside the newest release is not called in doubt.
+// Its list's serial is far above the built-in list's, which a newer release
+// raises: a fetched list no newer than the built-in one is not the one shown.
 func TestUpdatesPageBlamesNoWorkingCheck(t *testing.T) {
 	f := flawedFixture(t, "v0.4.5", func(sf *upgrade.SecurityFile) {
-		sf.Notice = json.RawMessage(`{"format":1,"serial":7,"issued":"2026-12-15","fixes":[{"id":"SG-2026-002","severity":"low","title":"t","allows":"a","do":"d",
+		sf.Notice = json.RawMessage(`{"format":1,"serial":1000000,"issued":"2026-12-15","fixes":[{"id":"SG-2026-002","severity":"low","title":"t","allows":"a","do":"d",
 			"affected":[{"from":"v0.3.0","to":"v0.3.1"}],"fixed":["v0.3.2"],"fixed_from":""}]}`)
 	}, "v0.4.5")
 	b := html.UnescapeString(f.page(t, "/settings/updates"))

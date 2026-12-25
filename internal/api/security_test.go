@@ -181,7 +181,7 @@ func TestSecurityState(t *testing.T) {
 		{name: "a build after a fixed release", running: "v0.4.5+3.gabc1234", want: "unknown", reason: "development build", warns: true},
 		{name: "a build of no release", running: "dev", want: "unknown", reason: "development build", warns: true},
 		{name: "the list does not say", running: "v0.4.5", change: func(_ *secFixture, f *upgrade.SecurityFile) {
-			f.Notice = []byte(`{"format":1,"serial":7,"issued":"2026-12-15","fixes":[{"id":"SG-2026-002","severity":"low","title":"t","allows":"a","do":"d",
+			f.Notice = []byte(`{"format":1,"serial":1000000,"issued":"2026-12-15","fixes":[{"id":"SG-2026-002","severity":"low","title":"t","allows":"a","do":"d",
 				"affected":[{"from":"v0.3.0","to":"v0.3.1"}],"fixed":["v0.3.2"],"fixed_from":""}]}`)
 		}, want: "unknown", reason: "does not say", warns: true},
 	} {
