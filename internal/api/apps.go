@@ -67,6 +67,26 @@ func checkSecretName(name string) error {
 	return nil
 }
 
+// MaxSecretValue is the longest value a secret may be set to. A secret
+// becomes a variable of a container's environment, which takes at most
+// spec.MaxEnvEntry of one, and is sealed to the node, which opens a value
+// of at most about three times this: a node that can't open one value of
+// its assignment applies none of it, for every organisation on it.
+const MaxSecretValue = 64 << 10
+
+// checkSecretValue refuses a secret's value that no node could take: one
+// holding a NUL byte (no container's environment carries one), or longer
+// than MaxSecretValue. It never quotes the value.
+func checkSecretValue(value string) error {
+	switch {
+	case strings.IndexByte(value, 0) >= 0:
+		return serviceErr(KindInvalid, "the secret's value holds a NUL byte, which no container's environment can carry: set it without one")
+	case len(value) > MaxSecretValue:
+		return serviceErr(KindInvalid, "the secret's value is %d bytes: it may be at most %d (64 KiB)", len(value), MaxSecretValue)
+	}
+	return nil
+}
+
 // appName reads and checks {app}; it writes a 400 and returns false if bad.
 func appName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	app := r.PathValue("app")
@@ -112,6 +132,21 @@ func envName(name string) (service, env string, err error) {
 		return "", "", serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
 	}
 	return service, env, nil
+}
+
+// checkEnvValue refuses value as the override of name ("<service>.<NAME>")
+// when no node takes it, which would stop its node's whole assignment: one
+// holding a NUL byte, or longer than a process's environment takes. The
+// file's own values are refused so by spec.Validate. It never quotes value.
+func checkEnvValue(name, value string) error {
+	_, env, _ := strings.Cut(name, ".")
+	switch {
+	case strings.IndexByte(value, 0) >= 0:
+		return serviceErr(KindInvalid, "the value of %s holds a NUL byte, which no container's environment can carry: set it without one", name)
+	case spec.EnvTooLong(env, value):
+		return serviceErr(KindInvalid, "the value of %s is longer than one variable of a process's environment may be (%d bytes with its name)", name, spec.MaxEnvEntry)
+	}
+	return nil
 }
 
 // unsetSetting is the refusal of a deploy while a required setting is unset
@@ -1214,6 +1249,9 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	if err != nil {
 		return err
 	}
+	if err := checkEnvValue(name, value); err != nil {
+		return err
+	}
 	sc, err := s.scope(ctx, a, authz.EnvWrite)
 	if err != nil {
 		return err
@@ -1429,6 +1467,9 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 	}
 	if value == "" {
 		return "", serviceErr(KindInvalid, "secret value is empty")
+	}
+	if err := checkSecretValue(value); err != nil {
+		return "", err
 	}
 	if app == backup.PlatformApp {
 		// A name a setting owns is set with settings (the system-setting

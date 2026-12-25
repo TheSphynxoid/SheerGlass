@@ -259,6 +259,9 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 	if len(value) > maxFillValue {
 		return serviceErr(KindInvalid, "secret value is over %d bytes", maxFillValue)
 	}
+	if err := checkSecretValue(value); err != nil {
+		return err
+	}
 	ctx = a.with(ctx)
 	sc, err := s.scope(ctx, a, authz.SecretsWrite)
 	if err != nil {

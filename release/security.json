@@ -602,6 +602,16 @@
       "affected": [{"from": "v0.20.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
+    },
+    {
+      "id": "SG-2026-066",
+      "severity": "high",
+      "title": "One app's value could stop every deploy to its node",
+      "allows": "The server stored values a node refuses for its whole assignment: a volume owner that is no uid, a NUL byte in an env value, a secret or a setting, a secret too long for the node to open. A member allowed to deploy one app or set its secrets could so stop every deploy, removal and change on the app's node, other organisations' on a shared node included, until the app was fixed or removed.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, give the right to deploy on a shared node only to people you trust with every app there; when a node's every apply fails, fix or remove the app whose value its reason names.",
+      "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
     }
   ]
 }

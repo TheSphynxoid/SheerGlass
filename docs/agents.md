@@ -695,6 +695,14 @@ sheerglass secret export galerie > galerie.env     # every value, as a .env file
 sheerglass secret delete galerie SESSION_SECRET    # for good: says what still uses it, then asks
 ```
 
+**What no node takes.** A secret's value is at most 64 KiB, and neither it, an
+env override nor a setting holds a NUL byte; an env variable is at most 128 KiB
+with its name. A deploy is refused when a variable its containers would get
+breaks that (a secret stored before v0.20.4 included), naming the variable and
+where its value comes from: set it again, then deploy. The spec has its own
+rules for the same (`volume.owner` is `uid` or `uid:gid`, a mount's path is
+absolute): see the schema.
+
 **Reading values.** `secret reveal` and `secret export` need `secrets.read` on
 the app and a person's token; an agent's is held for the person's approval, as
 code naming the secret or the app. `secret export` writes `NAME=value` a line,

@@ -12,6 +12,18 @@ release you know. The whole story of a release is in
 
 - v0.20.3 was tagged and not released: v0.20.4 carries everything under
   v0.20.3 below. Upgrade from v0.20.2 to v0.20.4 directly.
+- The server refuses, before anything is stored, a value a node can't apply
+  (one of v0.20.3 or before refused its whole assignment for it, every
+  organisation's apps on it included): a
+  `volume.owner` that isn't `uid` or `uid:gid` (decimal, below 4294967295),
+  a NUL byte anywhere in a spec, an env name that is empty or holds `=`, a
+  mount at a relative path, an env variable longer than 128 KiB with its
+  name, a NUL byte in a secret, an env override or a setting, and a secret
+  over 64 KiB. Such a value never worked: the node refused it, and with it
+  the whole apply. An app stored with one is not changed and runs as it
+  was; its next deploy (a redeploy, a domain change, a secret's) is refused
+  naming what to change: the spec's key, or the variable and where its
+  value comes from (a secret, an override). Change it and deploy again.
 
 ## v0.20.3
 

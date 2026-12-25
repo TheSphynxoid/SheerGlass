@@ -1666,6 +1666,17 @@ it left down, since `deploy.failed` said it, and follows if they still are.
 It then says `Down since deployment <id> failed.`, when SheerGlass knows that
 the container stopped during that deployment and has not run since.
 
+**A value no node takes.** Some values a node can't apply: a volume's owner
+it can't read, an env variable it can't set (an empty name, one with `=`, a
+NUL byte in a name or a value), a mount at a relative path, a value it can't
+open. A node of v0.20.3 or before refused its whole assignment for one, every
+organisation's apps on it with it. The server refuses each first, before anything is stored, so that one organisation's value never
+stops another's deploys on a shared node: `volume.owner` is `uid` or `uid:gid`
+(decimal, below 4294967295), no value of a spec, a secret, an env override or
+a setting holds a NUL byte, an env variable is at most 128 KiB with its name,
+and a secret at most 64 KiB. An app stored before v0.20.4 with such a value
+runs as it was; its next deploy is refused, naming what to change.
+
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
 at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
 it remove old images, and then again at most hourly while it stays so.

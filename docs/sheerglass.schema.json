@@ -182,6 +182,7 @@
             "properties": {
               "owner": {
                 "description": "The user and group, as uid:gid, that own the files in the volume.",
+                "pattern": "^[0-9]+(:[0-9]+)?$",
                 "type": [
                   "string",
                   "number",
@@ -399,6 +400,9 @@
               ]
             },
             "description": "Where the app's volumes appear inside the service, by folder path.",
+            "propertyNames": {
+              "pattern": "^/"
+            },
             "type": "object"
           },
           "network": {

@@ -3,9 +3,11 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -110,6 +112,11 @@ func (a *App) Validate(sizes []string) error {
 		if (r.Postgres != "") == (r.Volume != nil) {
 			add("resource %q must have exactly one of postgres or volume", rn)
 		}
+		if r.Volume != nil && r.Volume.Owner != "" {
+			if _, _, err := ParseOwner(r.Volume.Owner); err != nil {
+				add("resource %q: volume owner %q %v", rn, r.Volume.Owner, err)
+			}
+		}
 	}
 
 	// Each list of secrets as a set: looked up for every env name, a list
@@ -195,6 +202,9 @@ func (a *App) Validate(sizes []string) error {
 		}
 		for _, p := range sortedKeys(s.Mounts) {
 			rn := s.Mounts[p]
+			if !strings.HasPrefix(p, "/") {
+				add("service %q: mount path %q is not absolute: a volume is mounted at a folder like /data", sn, p)
+			}
 			if r, ok := a.Resources[rn]; !ok {
 				add("service %q mounts unknown resource %q", sn, rn)
 			} else if r.Volume == nil {
@@ -202,6 +212,12 @@ func (a *App) Validate(sizes []string) error {
 			}
 		}
 		for _, k := range sortedKeys(s.Env) {
+			if why := envNameRefused(k); why != "" {
+				add("service %q: env name %q %s", sn, k, why)
+			}
+			if EnvTooLong(k, s.Env[k]) {
+				add("service %q: env %s is longer than one variable of a process's environment may be (%d bytes with its name)", sn, k, MaxEnvEntry)
+			}
 			if secretSets[sn][k] {
 				add("service %q: %s is listed in secrets and in env; secrets are set with `sheerglass secret set`, not in the file", sn, k)
 			}
@@ -256,6 +272,10 @@ func (a *App) Validate(sizes []string) error {
 		add("dependency cycle: %s", strings.Join(c, " -> "))
 	}
 
+	for _, p := range nulPaths(reflect.ValueOf(a).Elem(), "") {
+		add("%s holds a NUL byte, which no value or name of a spec may: a node can't give it to a container", p)
+	}
+
 	if len(errs) == 0 {
 		return nil
 	}
@@ -263,6 +283,93 @@ func (a *App) Validate(sizes []string) error {
 		errs = append(errs, fmt.Sprintf("and %d more", more))
 	}
 	return errors.New("spec: " + strings.Join(errs, "; "))
+}
+
+// MaxEnvEntry is the most one variable of a process's environment may hold,
+// its name, the = and the NUL that ends it included: Linux's
+// MAX_ARG_STRLEN. A container given a longer one does not start, and a
+// value that long would be sealed past what a node opens.
+const MaxEnvEntry = 128 << 10
+
+// EnvTooLong reports whether the variable name=value is longer than a
+// process's environment takes (MaxEnvEntry).
+func EnvTooLong(name, value string) bool { return len(name)+len(value)+2 > MaxEnvEntry }
+
+// envNameRefused is why a node refuses k as an env variable's name, "" when
+// it takes it: a name the engine could not set, or would read as another.
+// A NUL byte is refused with every other value (nulPaths).
+func envNameRefused(k string) string {
+	switch {
+	case k == "":
+		return "is empty"
+	case strings.Contains(k, "="):
+		return "holds =, which ends a variable's name"
+	}
+	return ""
+}
+
+// ParseOwner reads a volume's owner as a node does: "uid" (its group the
+// same number) or "uid:gid", decimal, each below 4294967295 (which chown
+// reads as no change).
+func ParseOwner(s string) (uid, gid uint32, err error) {
+	us, gs, ok := strings.Cut(s, ":")
+	if !ok {
+		gs = us
+	}
+	num := func(p string) (uint32, bool) {
+		if p == "" || strings.Trim(p, "0123456789") != "" {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(p, 10, 32)
+		return uint32(n), err == nil && n < 1<<32-1
+	}
+	u, uok := num(us)
+	g, gok := num(gs)
+	if !uok || !gok {
+		return 0, 0, errors.New("must be uid or uid:gid, decimal numbers like 1000 or 10001:10001")
+	}
+	return u, g, nil
+}
+
+// nulPaths lists where v, a spec or a part of it at path p, holds a NUL
+// byte, in a value or in a map's key. A node gives no value with one to a
+// container: the engine and the kernel end a string at it.
+func nulPaths(v reflect.Value, p string) []string {
+	var out []string
+	switch v.Kind() {
+	case reflect.String:
+		if strings.IndexByte(v.String(), 0) >= 0 {
+			out = append(out, p)
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			out = append(out, nulPaths(v.Elem(), p)...)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := range t.NumField() {
+			tag := strings.Split(t.Field(i).Tag.Get("yaml"), ",")[0]
+			if tag == "" || tag == "-" || !t.Field(i).IsExported() {
+				continue
+			}
+			out = append(out, nulPaths(v.Field(i), joinPath(p, tag))...)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			out = append(out, nulPaths(v.Index(i), p)...)
+		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+		for _, k := range keys {
+			if strings.IndexByte(k.String(), 0) >= 0 {
+				out = append(out, p)
+				continue
+			}
+			out = append(out, nulPaths(v.MapIndex(k), joinPath(p, k.String()))...)
+		}
+	}
+	return slices.Compact(out)
 }
 
 // maxProblems is how many problems Validate names, maxQuoted how much of a
