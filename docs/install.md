@@ -767,7 +767,10 @@ its `timeout`); restic is asked to stop
 (SIGINT, as Ctrl-C), which removes its lock and ends the ssh or rclone it
 started, and is killed 30 seconds later if it has not. The next restic command
 on that repository removes stale locks first (`restic unlock`, never
-`--remove-all`), after a restart of the agent too: from v0.20.3 the agent
+`--remove-all`; restic takes a lock as stale when it is over 30 minutes old,
+or when it comes from the same hostname and its process is gone, so nodes
+that share a repository need hostnames of their own), after a restart of the
+agent too: from v0.20.3 the agent
 keeps the mark in its state folder (`restic-unlock.json`, the repository by
 a keyed name only). From v0.20.4 it writes the mark before each restic
 command starts, and takes it away once restic exits by itself (which
@@ -3813,9 +3816,12 @@ Paths stay as they are, so snapshots name the same paths as before and the
 next backup reads only what changed; links in the volume are still backed up
 and restored as links; but none is followed on the way to a file. What is
 mounted inside the volume (another disk, a tmpfs, a directory bound there) is
-mounted so too, and is backed up, imported into and restored as the app's
-containers see it. The mounts are the command's alone: nothing else on the
-node sees them.
+mounted so too, and is backed up, imported into and restored as the node
+sees it: a mount the host made inside the volume after a container of the
+app started is not in that container's view (Docker binds a volume
+privately), but backups, imports and restores see it, as they did before
+v0.20.3. A mount that is read-only stays so for an import or a restore. The
+mounts are the command's alone: nothing else on the node sees them.
 
 This needs Linux 5.10 or later. On an older kernel, where the agent can't
 make a mount namespace, or where a mount inside the volume can't be mounted
@@ -3829,9 +3835,21 @@ backup_allow_symlink_follow: true
 ```
 
 and restart the agent; it logs a warning at the first command it runs so.
+It then runs a command unguarded whenever the guard can't be set up, also
+when only one mount inside the volume can't be mounted so: the whole
+command, the volume itself included, then follows links.
 Only do that on a node whose apps you all trust with the node. Dumps of
 databases, checks (which read the live volume through its own root, never
 following a link out of it) and copies out of a volume are not concerned.
+
+**A volume's measured size.** A node measures each volume it is assigned
+every few minutes, walking it as a backup does (never opening a FIFO or a
+device, and no deeper than 4096 levels; what lies deeper is not counted,
+and the node's journal says how many directories were left out). When a
+measurement fails or takes over 10 minutes, the volume keeps the size
+measured last, and the node's journal says why: an app's containers can so
+keep their volume's size from growing for as long as they keep its walk
+from ending.
 
 **Volumes without a name.** An image may declare a `VOLUME` that the app's
 spec doesn't mount. Docker then gives each container of it a volume of its
