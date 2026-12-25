@@ -3,6 +3,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -130,35 +131,60 @@ func TestTwoOrganisationsRefusedValuesHoldOnlyTheirApps(t *testing.T) {
 	}
 }
 
-// An app held back for a value of its own changes nothing of it: its
-// volumes are neither made nor given to a new owner, though the values of
-// its volumes are fine.
-func TestHeldAppsVolumesAreLeftAsTheyAre(t *testing.T) {
+// An app held back keeps its volumes as they are: one that exists is not
+// given to a new owner, though the deploy names one. A volume it has never
+// had is made, empty and 0750, as a first deploy makes it: its runs,
+// imports and backups find it while the app is held, and nothing the app
+// runs with changes.
+func TestHeldAppKeepsItsVolumesAndGetsItsNewOnes(t *testing.T) {
+	var chowned []string
+	chownVolume = func(f *os.File, _, _ int) error {
+		chowned = append(chowned, filepath.Base(f.Name()))
+		return nil
+	}
+	t.Cleanup(func() { chownVolume = chown })
 	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
 	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
 	shop.Env = map[string]string{"TITLE": "a\x00b"}
 	shop.Mounts = []model.Mount{{Volume: "sg-erin-shop-data", ContainerPath: "/data"}}
+	blog, _ := holdApp("erin", "blog", "web", "blog:1")
+	blog.Env = map[string]string{"TITLE": "a\x00b"}
+	blog.Mounts = []model.Mount{{Volume: "sg-erin-blog-new", ContainerPath: "/data"}}
 	crm, _ := holdApp("acme", "crm", "web", "crm:1")
 	crm.Mounts = []model.Mount{{Volume: "sg-acme-crm-data", ContainerPath: "/data"}}
 	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
 		networks: []network.Inspect{holdNet("erin", "shop", ",")}}
 	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "volumes", "erin", "shop", "data"), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	d := newDriver(f.client(t), root)
 	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
 	a := &model.Assignment{
-		Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
+		Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-erin-blog-default"}, {Name: "sg-acme-crm-default"}},
 		Volumes: []model.VolumeSpec{{Name: "sg-erin-shop-data", Path: "erin/shop/data", Owner: "999"},
-			{Name: "sg-acme-crm-data", Path: "acme/crm/data"}},
-		Containers: []model.Container{shop, crm},
+			{Name: "sg-erin-blog-new", Path: "erin/blog/new", Owner: "999"},
+			{Name: "sg-acme-crm-data", Path: "acme/crm/data", Owner: "998"}},
+		Containers: []model.Container{shop, blog, crm},
 	}
 	rep, err := applySettled(t, d, a)
-	if err != nil || rep.Held[shop.Name] == "" {
+	if err != nil || rep.Held[shop.Name] == "" || rep.Held[blog.Name] == "" {
 		t.Fatalf("apply: %v, held %q", err, rep.Held)
 	}
-	if _, err := os.Lstat(filepath.Join(root, "volumes", "erin", "shop", "data")); err == nil {
-		t.Error("the held app's volume was made")
+	for _, v := range []string{"erin/blog/new", "acme/crm/data"} {
+		fi, err := os.Stat(filepath.Join(root, "volumes", filepath.FromSlash(v)))
+		if err != nil || !fi.IsDir() {
+			t.Errorf("%s was not made: %v", v, err)
+			continue
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o750 {
+			t.Errorf("%s is %v, want 0750", v, fi.Mode().Perm())
+		}
+		if ents, _ := os.ReadDir(filepath.Join(root, "volumes", filepath.FromSlash(v))); len(ents) != 0 {
+			t.Errorf("%s holds %v", v, ents)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "volumes", "acme", "crm", "data")); err != nil {
-		t.Errorf("acme's volume was not made: %v", err)
+	if want := []string{"new", "data"}; !slices.Equal(chowned, want) {
+		t.Errorf("chowned %q, want blog's new volume and crm's (shop's existing one left)", chowned)
 	}
 }

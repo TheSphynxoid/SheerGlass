@@ -19,8 +19,8 @@ import (
 // log config or files: ownRefusal), or when the image of one of its
 // containers can't be had (a pull that fails, or makes no progress:
 // pull.go). A held app is left as it is, all of it: no container
-// of it is created, changed, started or stopped, no volume of it made or
-// given to a new owner, no network of it, or that
+// of it is created, changed, started or stopped, no volume it has given
+// to a new owner (one it never had is made, empty), no network of it, or that
 // its running containers are on, made or made again, and its health checks
 // stay those it ran with. What the apply does to every container before it
 // decides (a live rename to the name the assignment gives, a crash's

@@ -438,12 +438,14 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	for _, v := range a.Volumes {
-		if refusedVols[v.Name] != nil || heldOnly(cs, hold, v.Name) {
-			// Its app is held back: its volumes are neither made nor
-			// given to a new owner.
-			continue
+		if refusedVols[v.Name] != nil {
+			continue // its apps are held back
 		}
-		created, err := d.ensureVolume(dirs[v.Name], v)
+		// A volume only held apps mount is kept as it is: one that exists
+		// is not given to a new owner. One the app never had is made, empty,
+		// as a first deploy makes it, so that its runs, imports and backups
+		// find it meanwhile; nothing the app runs with changes.
+		created, err := d.ensureVolume(dirs[v.Name], v, !heldOnly(cs, hold, v.Name))
 		if err != nil {
 			return err
 		}
@@ -1468,17 +1470,25 @@ func (d *Driver) boundVolumeDirs(ctx context.Context) ([]string, error) {
 	return dirs, nil
 }
 
-// ensureVolume creates dir (0750) and gives it to v.Owner. It never deletes
-// or empties a directory. Every step from the volumes folder is opened
-// without following a link (volume.OpenDir), and the mode and the owner are
-// set through the directory's descriptor: a link a container put on the way
-// makes root neither create, nor chown, anything outside.
-func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err error) {
+// chownVolume gives a volume's directory its owner; a test sees it.
+var chownVolume = chown
+
+// ensureVolume creates dir (0750) and gives it to v.Owner; with existing
+// false, a directory that already was is left as it is, and only one it
+// made gets its mode and owner. It never deletes or empties a directory.
+// Every step from the volumes folder is opened without following a link
+// (volume.OpenDir), and the mode and the owner are set through the
+// directory's descriptor: a link a container put on the way makes root
+// neither create, nor chown, anything outside.
+func (d *Driver) ensureVolume(dir string, v model.VolumeSpec, existing bool) (created bool, err error) {
 	f, created, err := volume.OpenDir(d.DataRoot, dir, true)
 	if err != nil {
 		return false, fmt.Errorf("volume %s: %w", v.Name, err)
 	}
 	defer f.Close()
+	if !created && !existing {
+		return false, nil
+	}
 	// Mkdirat's mode is masked by the umask (the agent runs with
 	// UMask=0077), so a new directory is set to 0750 explicitly. An
 	// existing directory keeps the mode its owner gave it.
@@ -1489,7 +1499,7 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 	}
 	if v.Owner != "" {
 		uid, gid, _ := parseOwner(v.Owner)
-		if err := chown(f, uid, gid); err != nil {
+		if err := chownVolume(f, uid, gid); err != nil {
 			return created, fmt.Errorf("volume %s: chown %s: %w", v.Name, v.Owner, err)
 		}
 	}

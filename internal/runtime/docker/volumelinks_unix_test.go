@@ -24,7 +24,7 @@ func TestLinkInOneVolumeReachesNothingOutsideForAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.ensureVolume(dirs["a"], a); err != nil {
+	if _, err := d.ensureVolume(dirs["a"], a, true); err != nil {
 		t.Fatal(err)
 	}
 	// What a container mounting volume a can do.
@@ -39,7 +39,7 @@ func TestLinkInOneVolumeReachesNothingOutsideForAnother(t *testing.T) {
 		t.Error("a path through a link was planned")
 	}
 	// The plan was checked, and the link came after it.
-	if _, err := d.ensureVolume(filepath.Join(dirs["a"], "esc", "made"), b); err == nil {
+	if _, err := d.ensureVolume(filepath.Join(dirs["a"], "esc", "made"), b, true); err == nil {
 		t.Error("ensureVolume went through a link")
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "made")); err == nil {
