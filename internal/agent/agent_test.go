@@ -890,7 +890,24 @@ func writeSized(t *testing.T, p string, n int) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, make([]byte, n), 0o644); err != nil {
+	// Written outside the folder it goes in, synced and renamed into
+	// place: the agent may measure that folder meanwhile, and sees the old
+	// file or the new one, never one half written.
+	f, err := os.CreateTemp(filepath.Dir(filepath.Dir(p)), "sized-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := f.Name()
+	if _, err := f.Write(make([]byte, n)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
 		t.Fatal(err)
 	}
 }

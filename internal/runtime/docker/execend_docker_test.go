@@ -21,6 +21,11 @@ import (
 // On an engine whose processes this test can't see (a Docker Desktop, in
 // another pid namespace) nothing is signalled, and the test says so.
 func TestExecEndsInItsContainerWhenItsCallerGoes(t *testing.T) {
+	if os.Geteuid() != 0 {
+		// The agent runs as root; another user may not signal the
+		// container's process, which root's own run of this test does.
+		t.Skip("signalling a container's process needs root, as the agent has")
+	}
 	e := newEnv(t)
 	web := e.web("h1")
 	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{web}}); err != nil {
