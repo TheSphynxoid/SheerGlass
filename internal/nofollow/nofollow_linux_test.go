@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -55,8 +56,9 @@ func TestMountTreeIsWhatAPathReaches(t *testing.T) {
 // As root, on a kernel whose mount_setattr is missing (before 5.12, ENOSYS)
 // or does not know nosymfollow (5.12 and 5.13, EINVAL), both stood in for,
 // every mount under the directory is remounted on its own, and each is
-// checked: a tmpfs and a bound directory inside it get nosymfollow, nosuid,
-// nodev and noexec, and ro for a read. (scripts/test-as-root.sh)
+// checked: a tmpfs and a read-only bound directory inside it get
+// nosymfollow, nosuid, nodev and noexec, ro for a read, and the bound one
+// stays read-only for a write too. (scripts/test-as-root.sh)
 func TestGuardTreeRemountsEachMountWithoutMountSetattr(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: run scripts/test-as-root.sh")
@@ -93,6 +95,7 @@ func guardTreeOnTwoMounts(t *testing.T, ro bool) {
 			func() error { return unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") },
 			func() error { return unix.Mount("tmpfs", sub, "tmpfs", 0, "size=1m") },
 			func() error { return unix.Mount(disk, bound, "", unix.MS_BIND, "") },
+			func() error { return unix.Mount("", bound, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, "") },
 			func() error { return unix.Mount(dir, dir, "", unix.MS_BIND|unix.MS_REC, "") },
 		} {
 			if err := step(); err != nil {
@@ -111,7 +114,7 @@ func guardTreeOnTwoMounts(t *testing.T, ro bool) {
 		}
 		for _, m := range tree {
 			want := []string{"nosymfollow", "nosuid", "nodev", "noexec"}
-			if ro {
+			if ro || m.point == bound {
 				want = append(want, "ro")
 			} else {
 				want = append(want, "rw")
@@ -132,6 +135,7 @@ type fakeKernel struct {
 	mounts      []mountEntry
 	setattrErr  error
 	nosymfollow bool // the remount knows MS_NOSYMFOLLOW (5.10 and later)
+	dropRO      bool // a remount loses a mount's ro, whatever it is given
 	remounts    []string
 }
 
@@ -145,7 +149,7 @@ func (k *fakeKernel) ops() mountOps {
 					continue
 				}
 				opts := []string{"rw"}
-				if flags&unix.MS_RDONLY != 0 {
+				if flags&unix.MS_RDONLY != 0 && !k.dropRO {
 					opts[0] = "ro"
 				}
 				for f, o := range map[uintptr]string{unix.MS_NOSUID: "nosuid", unix.MS_NODEV: "nodev", unix.MS_NOEXEC: "noexec"} {
@@ -176,7 +180,8 @@ func volumeMounts() []mountEntry {
 
 // Where mount_setattr is missing (ENOSYS) or does not know nosymfollow
 // (EINVAL, Linux 5.12 and 5.13), each mount is remounted, the volume's
-// first, and one the kernel leaves following links refuses the command.
+// first; a read-only one stays so for a write, and one the kernel makes
+// writable, or leaves following links, refuses the command.
 func TestGuardTreeFallsBackAndKeepsReadOnly(t *testing.T) {
 	for _, setattrErr := range []error{unix.ENOSYS, unix.EINVAL} {
 		for _, ro := range []bool{false, true} {
@@ -189,13 +194,17 @@ func TestGuardTreeFallsBackAndKeepsReadOnly(t *testing.T) {
 				t.Errorf("%v: remounted %q", setattrErr, k.remounts)
 			}
 			for _, m := range k.mounts {
-				if ro && !slices.Contains(m.opts, "ro") {
+				if wantRO := ro || m.point == "/v/ref"; slices.Contains(m.opts, "ro") != wantRO {
 					t.Errorf("%v, ro %v: %s is %v", setattrErr, ro, m.point, m.opts)
 				}
 			}
 		}
 	}
-	k := &fakeKernel{mounts: volumeMounts(), setattrErr: unix.ENOSYS}
+	k := &fakeKernel{mounts: volumeMounts(), setattrErr: unix.EINVAL, nosymfollow: true, dropRO: true}
+	if code, msg := guardTreeWith(k.ops(), "/v", false); code != ExitSetup || !strings.Contains(msg, "/v/ref, mounted inside /v, is not ro") {
+		t.Errorf("a read-only mount made writable: %d %s", code, msg)
+	}
+	k = &fakeKernel{mounts: volumeMounts(), setattrErr: unix.ENOSYS}
 	if code, _ := guardTreeWith(k.ops(), "/v", true); code != ExitUnsupported {
 		t.Errorf("a kernel without nosymfollow: %d, want unsupported", code)
 	}

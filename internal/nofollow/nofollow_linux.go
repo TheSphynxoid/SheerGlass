@@ -99,7 +99,8 @@ func unsupported(dir string) string {
 // mount_setattr(AT_RECURSIVE), or, on a kernel whose mount_setattr is
 // missing (before 5.12: ENOSYS) or does not know nosymfollow (5.12 and 5.13,
 // whose MOUNT_ATTR_* stop before it: EINVAL), remounts each mount in turn,
-// parents first. A mount left without one of them fails it (code ExitUnsupported or
+// parents first, keeping ro on each that was. A mount left without one of
+// them, or a read-only one made writable, fails it (code ExitUnsupported or
 // ExitSetup, and why): nothing runs.
 func guardTree(dir string, ro bool) (code int, msg string) {
 	return guardTreeWith(realMounts, dir, ro)
@@ -133,11 +134,13 @@ func guardTreeWith(sys mountOps, dir string, ro bool) (code int, msg string) {
 	case err == nil:
 	case errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL):
 		// Each mount on its own, the top one first, so that no path to a
-		// lower one follows a link.
+		// lower one follows a link. A remount sets a mount's own flags
+		// whole: one that was read-only stays so (its atime is kept, as
+		// none is given).
 		flags := uintptr(unix.MS_REMOUNT | unix.MS_BIND | unix.MS_NOSYMFOLLOW | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
 		for i, m := range before {
 			f := flags
-			if ro {
+			if ro || slices.Contains(m.opts, "ro") {
 				f |= unix.MS_RDONLY
 			}
 			if err := sys.remount(m.point, f); err != nil {
@@ -154,11 +157,15 @@ func guardTreeWith(sys mountOps, dir string, ro bool) (code int, msg string) {
 	if terr != nil {
 		return ExitSetup, terr.Error()
 	}
+	wasRO := map[int]bool{}
+	for _, m := range before {
+		wasRO[m.id] = slices.Contains(m.opts, "ro")
+	}
 	// A kernel older than nosymfollow ignores the flag it does not know: ask
 	// what each mount is now.
 	for i, m := range tree {
 		want := []string{"nosymfollow", "nosuid", "nodev", "noexec"}
-		if ro {
+		if ro || wasRO[m.id] {
 			want = append(want, "ro")
 		}
 		for _, w := range want {
