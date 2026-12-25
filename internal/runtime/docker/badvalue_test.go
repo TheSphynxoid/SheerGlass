@@ -129,3 +129,36 @@ func TestTwoOrganisationsRefusedValuesHoldOnlyTheirApps(t *testing.T) {
 		}
 	}
 }
+
+// An app held back for a value of its own changes nothing of it: its
+// volumes are neither made nor given to a new owner, though the values of
+// its volumes are fine.
+func TestHeldAppsVolumesAreLeftAsTheyAre(t *testing.T) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Env = map[string]string{"TITLE": "a\x00b"}
+	shop.Mounts = []model.Mount{{Volume: "sg-erin-shop-data", ContainerPath: "/data"}}
+	crm, _ := holdApp("acme", "crm", "web", "crm:1")
+	crm.Mounts = []model.Mount{{Volume: "sg-acme-crm-data", ContainerPath: "/data"}}
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ",")}}
+	root := t.TempDir()
+	d := newDriver(f.client(t), root)
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
+		Volumes: []model.VolumeSpec{{Name: "sg-erin-shop-data", Path: "erin/shop/data", Owner: "999"},
+			{Name: "sg-acme-crm-data", Path: "acme/crm/data"}},
+		Containers: []model.Container{shop, crm},
+	}
+	rep, err := applySettled(t, d, a)
+	if err != nil || rep.Held[shop.Name] == "" {
+		t.Fatalf("apply: %v, held %q", err, rep.Held)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "volumes", "erin", "shop", "data")); err == nil {
+		t.Error("the held app's volume was made")
+	}
+	if _, err := os.Stat(filepath.Join(root, "volumes", "acme", "crm", "data")); err != nil {
+		t.Errorf("acme's volume was not made: %v", err)
+	}
+}

@@ -438,8 +438,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	for _, v := range a.Volumes {
-		if refusedVols[v.Name] != nil {
-			continue // its apps are held back
+		if refusedVols[v.Name] != nil || heldOnly(cs, hold, v.Name) {
+			// Its app is held back: its volumes are neither made nor
+			// given to a new owner.
+			continue
 		}
 		created, err := d.ensureVolume(dirs[v.Name], v)
 		if err != nil {
@@ -1382,6 +1384,22 @@ func (d *Driver) planVolumesEach(ctx context.Context, vs []model.VolumeSpec) (di
 		delete(dirs, name)
 	}
 	return dirs, refused, nil
+}
+
+// heldOnly reports whether the volume name is mounted by a container of
+// cs, and only by containers of apps held back.
+func heldOnly(cs []model.Container, hold heldApps, name string) bool {
+	mounted := false
+	for _, c := range cs {
+		if !slices.ContainsFunc(c.Mounts, func(m model.Mount) bool { return m.HostPath == "" && m.Volume == name }) {
+			continue
+		}
+		if _, held := hold.why(c); !held {
+			return false
+		}
+		mounted = true
+	}
+	return mounted
 }
 
 // ownRefusal is why c's own values are refused (nil when they are not):
