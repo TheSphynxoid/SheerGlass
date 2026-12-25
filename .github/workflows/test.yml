@@ -196,6 +196,14 @@ jobs:
       # internal/api's one docker-tagged test, a database query against a real
       # postgres: -run keeps the package's other tests out of this step.
       - run: go test -tags docker -timeout 10m -run '^TestDBQueryOptionsAgainstPostgres$' ./internal/api/
+      # Ending a command in its container signals the container's process,
+      # which only root may do, as the agent runs: the test skips as the
+      # runner's user, so it runs here as root and must pass, not skip.
+      - run: |
+          go test -c -tags docker -o "$RUNNER_TEMP/docker.test" ./internal/runtime/docker/
+          cd internal/runtime/docker
+          sudo "$RUNNER_TEMP/docker.test" -test.run '^TestExecEndsInItsContainerWhenItsCallerGoes$' -test.v | tee "$RUNNER_TEMP/execend.out"
+          grep -q -- '--- PASS: TestExecEndsInItsContainerWhenItsCallerGoes' "$RUNNER_TEMP/execend.out"
 
   # The tests tagged browser (internal/ui) run the UI in a real browser: the
   # runner's own Chrome, against a server on the runner. Nothing is
