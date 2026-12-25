@@ -164,7 +164,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		writeError(w, http.StatusBadRequest, "the request body has data after its JSON value")
 		return nil, false
 	}
-	masked, hash, err := canonicalRequest(req, risk.SecretFields)
+	masked, hash, err := heldForm(req, risk)
 	if err != nil {
 		internalError(w, err)
 		return nil, false

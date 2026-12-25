@@ -277,6 +277,9 @@ type redeploy struct {
 	// domainChange: the redeploy applies a domain change, so the tunnel's
 	// routes are rewritten whatever the domains before and after.
 	domainChange bool
+	// made, when not nil, is given the id of the deployment the deploy
+	// makes as soon as it has one, whether it is stored or not.
+	made *string
 }
 
 // deployPerm is the permission a deploy's handle is scoped with: a domain
@@ -327,6 +330,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	depID, err := newDeploymentID()
 	if err != nil {
 		return DeployResponse{}, err
+	}
+	if rd.made != nil {
+		*rd.made = depID
 	}
 	// The app a new_app deploy is to make has its row: only a refusal from
 	// then on marks the row as made on purpose.
@@ -488,7 +494,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// of another's (or, outside the default organisation, one no operator
 	// assigned to it), a subnet overlapping another's network on a shared
 	// node or the box's edge network. Checked again in the transaction.
-	if msg, err := s.checkBoundaries(ctx, s.st, a.Org, sp, frags); err != nil {
+	if msg, err := s.checkBoundaries(ctx, s.st, a.Org, app, sp, frags); err != nil {
 		return DeployResponse{}, err
 	} else if msg != "" {
 		return failKind(KindConflict, msg)
@@ -663,7 +669,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 		// Another organisation's deploy committed since the check above may
 		// have taken a host or a subnet.
-		if msg, err := s.checkBoundaries(ctx, tx, a.Org, sp, frags); err != nil {
+		if msg, err := s.checkBoundaries(ctx, tx, a.Org, app, sp, frags); err != nil {
 			return err
 		} else if msg != "" {
 			return errDeployConflict{msg}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
@@ -35,14 +36,22 @@ const (
 // are overwritten with the client IP.
 var untrustedClientIPHeaders = []string{"True-Client-IP", "Forwarded", "X-Client-IP"}
 
-// cloudflareHeaders are what Cloudflare tells an upstream of a request:
-// the visitor's country, its scheme, and Cloudflare Access's identity of
-// the person (an app may sign a person in by them). Only cloudflared
+// cloudflareHeaders are what Cloudflare tells an upstream of a request,
+// every header whose name begins with Cf- (Caddy deletes by the pattern,
+// without regard to case): the visitor's country, its scheme, its client
+// certificate, Cloudflare Access's identity of the person (an app may sign
+// a person in by them), and any Cloudflare adds later. Only cloudflared
 // passes them on; from any other peer (another app's container through
 // sg-caddy's address on its network, or the host) they are forged and
 // deleted, as CF-Connecting-IP is.
-var cloudflareHeaders = []string{"Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion",
-	"Cf-Ipcountry", "Cf-Visitor", "Cf-Ray", "Cf-Connecting-Ipv6", "Cf-Worker"}
+var cloudflareHeaders = []string{"Cf-*"}
+
+// underscoreHeaders are Cloudflare's headers and the client-address ones
+// written with _ in place of -. Some app servers read such a name as the
+// header with - (both become HTTP_CF_ACCESS_AUTHENTICATED_USER_EMAIL), so
+// that one could stand for the other. Neither Cloudflare nor SheerGlass
+// writes them: they are deleted from every request, whatever the peer.
+var underscoreHeaders = []string{"Cf_*", "X_forwarded_*", "X_real_ip", "True_client_ip", "X_client_ip"}
 
 // CaddyConfig is sg-caddy's JSON config. It pins:
 //   - one server listening on :80 (TLS ends at Cloudflare), with a host
@@ -63,10 +72,12 @@ var cloudflareHeaders = []string{"Cf-Access-Authenticated-User-Email", "Cf-Acces
 //     client IP is the peer address. X-Forwarded-For and X-Real-IP are set to exactly that client
 //     IP: one entry, never cloudflared's address, a duplicate or a forged
 //     value. The other client-address headers upstreams might trust
-//     (untrustedClientIPHeaders) are deleted from every request, whatever
-//     the peer;
-//   - logs: request URIs (paths and query strings) and Referer are deleted
-//     from every log, except access logs of LogPaths routes;
+//     (untrustedClientIPHeaders), and every header of either kind written
+//     with _ for - (underscoreHeaders), are deleted from every request,
+//     whatever the peer;
+//   - logs: request URIs (paths and query strings) are deleted from every
+//     log, except access logs of LogPaths routes; request headers from
+//     every log;
 //   - a route with a Fallback (a container being renamed live) proxies to
 //     Upstream, else Fallback: the first that answers, a failed dial
 //     leaving that upstream out for fallbackFailDuration. A route without
@@ -142,7 +153,7 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 					"X-Forwarded-For": []string{"{http.vars.client_ip}"},
 					"X-Real-IP":       []string{"{http.vars.client_ip}"},
 				},
-				"delete": untrustedClientIPHeaders,
+				"delete": append(slices.Clone(untrustedClientIPHeaders), underscoreHeaders...),
 			}},
 		}
 		if r.Fallback != "" {
@@ -182,7 +193,7 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 		serverLogs["logger_names"] = loud
 		quiet["exclude"] = []string{"http.log.access." + pathsLog}
 		logs[pathsLog] = map[string]any{
-			"encoder": map[string]any{"format": "json"},
+			"encoder": pathsEncoder(),
 			"include": []string{"http.log.access." + pathsLog},
 		}
 	}
@@ -219,13 +230,31 @@ func hostPort(s string) bool {
 }
 
 // quietFields are what an access log that keeps no paths deletes: the
-// request's URI (its path and query), its Referer, and the answer's
-// Location, which carries a redirect's query (an OAuth code, or the URI the
-// http-to-https redirect puts back).
+// request's URI (its path and query), every request header (headersField),
+// and the answer's Location, which carries a redirect's query (an OAuth
+// code, or the URI the http-to-https redirect puts back).
 func quietFields() map[string]any {
 	return map[string]any{
-		"request>uri":             map[string]any{"filter": "delete"},
-		"request>headers>Referer": map[string]any{"filter": "delete"},
-		"resp_headers>Location":   map[string]any{"filter": "delete"},
+		"request>uri":           map[string]any{"filter": "delete"},
+		headersField:            map[string]any{"filter": "delete"},
+		"resp_headers>Location": map[string]any{"filter": "delete"},
+	}
+}
+
+// headersField is a request's headers in an access log entry. No log
+// keeps them: Authorization, Cookie, Cf-Access-Jwt-Assertion and an app's
+// own key headers carry credentials, Referer a page's address. What a log
+// keeps of a request is its own fields: the host, the method, the client's
+// address as SheerGlass took it (remote_ip and client_ip). A filter that
+// deletes a field works on every Caddy 2 an operator may name.
+const headersField = "request>headers"
+
+// pathsEncoder is the paths log's encoder: request URIs kept, request
+// headers not.
+func pathsEncoder() map[string]any {
+	return map[string]any{
+		"format": "filter",
+		"wrap":   map[string]any{"format": "json"},
+		"fields": map[string]any{headersField: map[string]any{"filter": "delete"}},
 	}
 }

@@ -135,7 +135,7 @@ func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
 			t.Errorf("config lacks %s:\n%s", want, conf)
 		}
 	}
-	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "Forwarded", "X-Client-IP", "Cf-Access-Authenticated-User-Email", "Cf-Access-Jwt-Assertion"} {
+	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "Forwarded", "X-Client-IP", "Cf-*", "Cf_*", "X_forwarded_*"} {
 		if !strings.Contains(conf, `"`+h+`"`) {
 			t.Errorf("config does not delete %s", h)
 		}
@@ -143,10 +143,10 @@ func TestDirectCaddyIgnoresClientAddressHeaders(t *testing.T) {
 	if strings.Contains(conf, "read_timeout") || strings.Contains(conf, "write_timeout") || strings.Contains(conf, "response_header_timeout") {
 		t.Error("a timeout that cuts a body")
 	}
-	// Request URIs and Referer stay out of the logs.
+	// Request URIs and headers stay out of the logs.
 	full := string(c.Files[0].Content)
-	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers>Referer"`) {
-		t.Error("logs keep URIs or Referer")
+	if !strings.Contains(full, `"request>uri"`) || !strings.Contains(full, `"request>headers"`) {
+		t.Error("logs keep URIs or request headers")
 	}
 	if !strings.Contains(full, `"resp_headers>Location"`) {
 		t.Error("logs keep the Location header")
@@ -279,8 +279,8 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 func conf0() config.IngressConf { return conf }
 
 const (
-	goldenDirectHTTP01 = "6a2e3fd7b2fbf4b75c7a864762f652f9234a8bf5efd4526d48a6b5520b7e1f7a"
-	goldenDirectDNS01  = "c6b7d70d624bdc60cd8480edebfe1f23899812469a7d386a70578071678d0fb4"
+	goldenDirectHTTP01 = "090da14f8ae65568bf55ed976628c6212c5041e7076cfe186a7be8b0ebfb18c7"
+	goldenDirectDNS01  = "84b3ce81094c1144a74393de15d8df26d17cce869a0812bf3c9f7c960b606b7f"
 )
 
 func hashOf(b []byte) string {

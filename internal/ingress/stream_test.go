@@ -92,6 +92,14 @@ func serveUpstream(addr string) {
 	os.Exit(1)
 }
 
+// credentialHeaders are the headers with credentials every client sends:
+// the access logs keep none of them.
+
+var credentialHeaders = map[string]string{
+	"Authorization": "Bearer sg-auth-marker", "Cookie": "s=sg-cookie-marker",
+	"Cf-Access-Jwt-Assertion": "sg-jwt-marker", "X-Api-Key": "sg-key-marker",
+}
+
 // forgedIP is what every client sends in the client-address headers no peer
 // may set (forgeClientIPHeaders).
 const forgedIP = "198.51.100.99"
@@ -104,7 +112,17 @@ func forgeClientIPHeaders(h http.Header) {
 	h.Set("True-Client-IP", forgedIP)
 	h.Set("Forwarded", "for="+forgedIP)
 	h.Set("X-Client-IP", forgedIP)
+	// Cloudflare's headers past the ones it always sets, and the same
+	// names written with _, which some app servers read as the - ones.
+	h.Set("Cf-Client-Cert-Sha256", forgedIP)
+	for _, k := range underscored {
+		h[k] = []string{forgedIP}
+	}
 }
+
+// underscored are client-address and Cloudflare headers written with _ for
+// -, as a client may send them (sent as they are, not canonicalised).
+var underscored = []string{"cf_access_authenticated_user_email", "CF_CONNECTING_IP", "x_forwarded_for", "X_Real_IP", "True_Client_IP"}
 
 // runClient GETs url with Host host, CF-Connecting-IP cfIP and forged
 // client-address headers, with no timeout, and prints the status and
@@ -118,6 +136,9 @@ func runClient(url, host, cfIP string) int {
 	req.Host = host
 	req.Header.Set("CF-Connecting-IP", cfIP)
 	forgeClientIPHeaders(req.Header)
+	for k, v := range credentialHeaders {
+		req.Header.Set(k, v)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fmt.Println("error:", err)
@@ -376,6 +397,11 @@ func noForgedClientIP(t *testing.T, from string, e echoed, clientIP string) {
 	if got := e.Headers.Values("X-Real-IP"); len(got) != 1 || got[0] != clientIP {
 		t.Errorf("%s: X-Real-IP = %q, want %s", from, got, clientIP)
 	}
+	for k := range e.Headers {
+		if strings.Contains(k, "_") {
+			t.Errorf("%s: %s reached the upstream", from, k)
+		}
+	}
 }
 
 func TestClientIPReachesUpstream(t *testing.T) {
@@ -394,6 +420,9 @@ func TestClientIPReachesUpstream(t *testing.T) {
 		t.Errorf("X-Forwarded-For at upstream = %q, want 203.0.113.7", got)
 	}
 	noForgedClientIP(t, "cloudflared", e, "203.0.113.7")
+	if got := e.Headers.Values("Cf-Client-Cert-Sha256"); len(got) != 1 {
+		t.Errorf("from cloudflared, Cf-Client-Cert-Sha256 = %q, want it passed", got)
+	}
 
 	// From anywhere else a forged CF-Connecting-IP is deleted, and
 	// X-Forwarded-For is the one real peer address.
@@ -404,8 +433,10 @@ func TestClientIPReachesUpstream(t *testing.T) {
 	}
 	for from, get := range untrusted {
 		e := get()
-		if got := e.Headers.Values("Cf-Connecting-Ip"); len(got) != 0 {
-			t.Errorf("%s: forged CF-Connecting-IP reached the upstream: %q", from, got)
+		for k := range e.Headers {
+			if strings.HasPrefix(strings.ToLower(k), "cf") {
+				t.Errorf("%s: forged %s reached the upstream", from, k)
+			}
 		}
 		got := e.Headers.Values("X-Forwarded-For")
 		if len(got) != 1 || got[0] == forged || got[0] == forgedIP || strings.Contains(got[0], ",") {
@@ -456,6 +487,16 @@ func TestRouteChangeReloadsWithoutRestart(t *testing.T) {
 	}
 	if strings.Contains(logs, "quiet-sh4re-token") {
 		t.Errorf("URI of a route without LogPaths reached Caddy's logs:\n%s", logs)
+	}
+	// Neither log keeps a request header, one with a credential included.
+	if strings.Contains(logs, `"Go-http-client`) {
+		t.Errorf("a request header reached Caddy's logs:\n%s", logs)
+	}
+	for k, v := range credentialHeaders {
+		_, marker, _ := strings.Cut(v, "sg-")
+		if strings.Contains(logs, marker) {
+			t.Errorf("%s reached Caddy's logs:\n%s", k, logs)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -34,8 +35,11 @@ import (
 // when it stays within its own. It reads through tx: the store before a
 // deploy's transaction, the transaction inside it (where it runs again,
 // so a concurrent deploy of another organisation cannot slip between).
-func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org string, sp *spec.App, frags map[string]*model.Assignment) (string, error) {
+func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org, app string, sp *spec.App, frags map[string]*model.Assignment) (string, error) {
 	if msg, err := s.hostBoundary(ctx, tx, org, domains(sp)); msg != "" || err != nil {
+		return msg, err
+	}
+	if msg, err := s.shareBoundary(ctx, tx, org, app, frags, false); msg != "" || err != nil {
 		return msg, err
 	}
 	pins := pinnedSubnets(frags)
@@ -98,6 +102,81 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 		}
 	}
 	return "", nil
+}
+
+// nodeShareBudget is what the organisations granted a node may take of its
+// assignment together, in bytes of their apps' fragments there: half of
+// what one sealed value may hold (atrest.MaxPlain), since a node's
+// assignment is sealed whole. The other half is for the box's platform and
+// for what sealing adds (a secret value grows by a third and some bytes).
+const nodeShareBudget = atrest.MaxPlain / 2
+
+// shareBoundary returns why deploying org's app, placed as frags (node id
+// to the app's fragment there), would take more than org's share of a
+// node's assignment, "" when it would not. A share is the budget
+// (nodeShareBudget) over the organisations the node is granted to, so that
+// no organisation can fill a node others deploy to: a node whose assignment
+// can't be sealed takes no deploy and no recompose, for any of them. A
+// deploy that doesn't grow org's part on a node is let through, also over a
+// share that a later grant made smaller. arriving: the app comes to org
+// with frags (a move, whose transaction gave org its rows already), so its
+// part before is without the app. It reads through tx, as checkBoundaries.
+func (s *Service) shareBoundary(ctx context.Context, tx *store.Store, org, app string, frags map[string]*model.Assignment, arriving bool) (string, error) {
+	budget := s.nodeBudget
+	if budget <= 0 {
+		budget = nodeShareBudget
+	}
+	own := s.systemScope(org).In(tx)
+	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
+		b, err := json.Marshal(frags[nodeID])
+		if err != nil {
+			return "", err
+		}
+		rows, err := carriedNodeFragments(ctx, tx, own, nodeID)
+		if err != nil {
+			return "", err
+		}
+		before, after := 0, len(b)
+		for _, r := range rows {
+			if r.app != app {
+				after += len(r.fragment)
+			}
+			if r.app != app || !arriving {
+				before += len(r.fragment)
+			}
+		}
+		grants, err := tx.NodeGrants(ctx, nodeID)
+		if err != nil {
+			return "", err
+		}
+		share := budget / max(1, len(grants))
+		if after <= share || after <= before {
+			continue
+		}
+		nodes, err := tx.AllNodes(ctx)
+		if err != nil {
+			return "", err
+		}
+		name := nodeID
+		for _, n := range nodes {
+			if n.ID == nodeID {
+				name = n.Name
+			}
+		}
+		return fmt.Sprintf("this deploy would give the organisation's apps %s of node %s's assignment, more than its share there, %s "+
+			"(what the organisations the node is granted to may hold together, over how many they are: %d): "+
+			"make the app smaller (its env values and files), or remove apps of this organisation from the node",
+			sizeText(after), name, sizeText(share), max(1, len(grants))), nil
+	}
+	return "", nil
+}
+
+// sizeText is n bytes as a person reads it: KiB or MiB, one decimal.
+func sizeText(n int) string {
+	if n >= 1<<20 {
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
 }
 
 // checkPinConflicts returns why the app's networks, placed as frags, may not

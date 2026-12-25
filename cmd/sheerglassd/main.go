@@ -1167,6 +1167,8 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *au
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
+		// The server's ssh and rclone tell where its own backup target goes.
+		ToolOutput: api.RunTool,
 		// The encryption page: where this start's key came from, and
 		// whether the machine could bind it to a TPM.
 		AtRest: api.AtRestHost{StateDir: cfg.StateDir, KeyFrom: keyFrom, TPM: masterkey.TPMSystemd, KeyIDs: keyIDs(master, next)},

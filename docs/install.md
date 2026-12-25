@@ -527,6 +527,18 @@ approved), the move is refused with `nodes approve-key` and the key id, and
 changes nothing; approve, then move again. Another organisation's waiting
 grant stays its own: a move never makes the whole node wait.
 
+**Each organisation's share of a node.** A node's assignment is sealed as one
+value, of at most 64 MiB, so the organisations granted a node share what it
+holds: their apps' parts there may together take half of it (32 MiB), the
+rest left for the box's platform and for what sealing adds. Each
+organisation's share is that over how many organisations the node is granted
+to. A deploy (or a move into the organisation) that would take its apps past
+their share of a node is refused before anything is stored, with the sizes
+and the node named; the other organisations deploy as before. A deploy that
+doesn't grow the organisation's part goes, also when a grant since made its
+share smaller. What takes room is mostly env values and files: make them
+smaller, or keep fewer of the organisation's apps on that node.
+
 **What a node that awaits an organisation's approval still gets of it:** the
 stop of a run of that organisation (its id alone), nothing else: no
 assignment part, run, registry login, log read, volume copy, backup or import
@@ -1057,11 +1069,25 @@ So an app's containers reach Caddy on their own network, and through it any
 app it routes, by that app's domain (a `Host` header), without passing
 Cloudflare: what you set up in front of a domain there (Access, WAF rules,
 rate limits) doesn't stand between two apps on the ingress node. Caddy
-deletes the headers Cloudflare sets (Access's `Cf-Access-Authenticated-User-Email`
-and `Cf-Access-Jwt-Assertion`, `Cf-Ipcountry` and the like) from every
-request that doesn't come from `sg-cloudflared`, so such a request can't
-pass as a person Access signed in; an app behind Access should still check
-the `Cf-Access-Jwt-Assertion` it gets, not the email header alone.
+deletes every header whose name begins with `Cf-` (Access's
+`Cf-Access-Authenticated-User-Email` and `Cf-Access-Jwt-Assertion`,
+`Cf-Ipcountry`, the client certificate's `Cf-Client-Cert-*` and any that
+Cloudflare adds later) from every request that doesn't come from
+`sg-cloudflared`, so such a request can't pass as a person Access signed in;
+an app behind Access should still check the `Cf-Access-Jwt-Assertion` it
+gets, not the email header alone. The same names written with `_` for `-`
+(`Cf_Access_Authenticated_User_Email`), and the client-address ones so
+written (`X_Forwarded_For`, `X_Real_IP`), are deleted from every request,
+also from `sg-cloudflared`: some app servers read them as the headers with
+`-`, and neither Cloudflare nor SheerGlass sends them. In direct mode no
+Cloudflare stands in front, and all of them are deleted from every request.
+
+Caddy's access logs (its container's output) keep of a request its host,
+method, status, size and timing, and the client's address as SheerGlass took
+it. They keep no request header: `Authorization`, `Cookie`,
+`Cf-Access-Jwt-Assertion`, an app's own key headers and the `User-Agent` are
+never written. The path and query are left out too, unless the service sets
+`expose.log_paths`; that log keeps them and still no header.
 
 The tunnel connector (`sg-cloudflared`) is replaced without a gap once the
 ingress node's agent can roll containers: a new cloudflared image or tunnel
@@ -3379,7 +3405,13 @@ address, and what it reaches through a gateway: the DNS resolvers in
 assignment and of each registry its images come from (Docker's registry
 mirrors included), resolved then, and, on a node granted to the default
 organisation, the host of the control plane's own backup target
-(`backup.self_target`). What it can't read or resolve, or a backup target
+(`backup.self_target`). The server tells that host as its own restic reaches
+it: an sftp host alias through the server's ssh config (`ssh -G`, as the
+server's user), an rclone remote through its rclone config; an alias is never
+taken for its host. When the server can't tell it (no ssh or rclone there, a
+`ProxyJump` or `ProxyCommand`, a remote whose config names no host, one given
+on the spot), the node is told so, with the reason in its journal, and makes
+no pin on that node. What it can't read or resolve, or a backup target
 whose host it can't tell (`rclone:`, or `swift:` and `azure:` without their
 endpoint in the agent's environment), refuses pins: a backup target or a
 registry of one organisation's refuses that organisation's pins only, and
@@ -4969,7 +5001,7 @@ Example: `30 2 * * *`
 
 Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
 
-Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see "Keys for a cloud repository" in docs/install.md).
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. The other credentials a repo can carry are shown masked too, in the settings, the audit log and an approval: a URL's query and fragment, a password before an sftp host, and the options of an rclone connection string but host, user, port, provider, region, endpoint and type. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see "Keys for a cloud repository" in docs/install.md).
 
 Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
 

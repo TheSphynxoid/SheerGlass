@@ -35,8 +35,17 @@ func repoPassword(repo string) (start, end int, ok bool) {
 	return i + 3 + colon + 1, i + 3 + at, true
 }
 
-// MaskRepo returns repo with the password of its URL userinfo replaced by
-// RepoPasswordMask; a repo without one is returned as it is.
+// MaskRepo returns repo with every credential it carries replaced by
+// RepoPasswordMask; a repo without one is returned as it is. Masked are:
+//   - the password of a URL's userinfo, and the values of its query and its
+//     fragment (rest:https://user:<password>@host/?token=<value>);
+//   - the password in an sftp repository's user part (sftp:user:<p>@host:/x);
+//   - the value of every option of an rclone connection string but those
+//     that only say where it goes (rcloneShown): pass, key, token, secret,
+//     key_pem and any other, quoted or not; a url option's own credentials.
+//
+// Where the repository goes (its host, user, path, an rclone remote's name)
+// stays readable.
 //
 // A URL read leniently (validStoredTargets) whose password holds /, ? or #
 // as they are has its userinfo past the authority, and one with an @
@@ -48,14 +57,167 @@ func repoPassword(repo string) (start, end int, ok bool) {
 // after the host (validTargets, unclearRepoURL), so only a value stored
 // before is shown so.
 func MaskRepo(repo string) string {
+	switch scheme, rest, _ := strings.Cut(repo, ":"); {
+	case scheme == "rclone":
+		return "rclone:" + maskRclone(rest)
+	case scheme == "sftp" && !strings.HasPrefix(rest, "//"):
+		return "sftp:" + maskSFTPUser(rest)
+	}
+	return maskURL(repo)
+}
+
+// maskURL is repo with its URL's password, query values and fragment
+// masked; repo as it is when it has no ://.
+func maskURL(repo string) string {
 	s, e, ok := loosePassword(repo)
 	if !ok {
 		s, e, ok = repoPassword(repo)
 	}
-	if !ok {
+	if ok {
+		repo = repo[:s] + RepoPasswordMask + repo[e:]
+	}
+	return maskQuery(repo)
+}
+
+// maskQuery masks, in repo's URL (after ://, its password masked already),
+// each value of its query (a part without = whole) and its fragment.
+func maskQuery(repo string) string {
+	i := strings.Index(repo, "://")
+	if i < 0 {
 		return repo
 	}
-	return repo[:s] + RepoPasswordMask + repo[e:]
+	q := strings.IndexAny(repo[i:], "?#")
+	if q < 0 {
+		return repo
+	}
+	q += i
+	head, tail := repo[:q], repo[q:]
+	query, frag, hasFrag := strings.Cut(tail, "#")
+	var b strings.Builder
+	b.WriteString(head)
+	if strings.HasPrefix(query, "?") {
+		b.WriteByte('?')
+		for n, part := range strings.Split(query[1:], "&") {
+			if n > 0 {
+				b.WriteByte('&')
+			}
+			k, v, eq := strings.Cut(part, "=")
+			switch {
+			case eq && v != "":
+				b.WriteString(k + "=" + RepoPasswordMask)
+			case !eq && part != "":
+				b.WriteString(RepoPasswordMask)
+			default:
+				b.WriteString(part)
+			}
+		}
+	}
+	if hasFrag {
+		b.WriteByte('#')
+		if frag != "" {
+			b.WriteString(RepoPasswordMask)
+		}
+	}
+	return b.String()
+}
+
+// maskSFTPUser masks a password in the user part of an sftp repository
+// (rest is what follows sftp:): user:<password>@host:/path.
+func maskSFTPUser(rest string) string {
+	hp, _, _ := strings.Cut(rest, ":/")
+	at := strings.LastIndex(hp, "@")
+	if at < 0 {
+		return rest
+	}
+	c := strings.Index(hp[:at], ":")
+	if c < 0 {
+		return rest
+	}
+	return rest[:c+1] + RepoPasswordMask + rest[at:]
+}
+
+// rcloneShown are the options of an rclone connection string whose values
+// are shown: they say where it goes and hold no credential. A url option
+// is shown with its own credentials masked (maskURL). Every other option's
+// value is masked, whatever the backend.
+var rcloneShown = map[string]bool{"host": true, "user": true, "port": true, "provider": true, "region": true, "endpoint": true, "type": true}
+
+// maskRclone is rest, what follows rclone: in a repository (a remote's name
+// or :backend, then ,option=value pairs, then : and the path), with the
+// options' values masked but those of rcloneShown. A value may be quoted
+// with " or ' (a quote doubled inside it); one whose quote is not closed
+// runs to the end and is masked whole.
+func maskRclone(rest string) string {
+	var b strings.Builder
+	i := 0
+	if strings.HasPrefix(rest, ":") {
+		b.WriteByte(':')
+		i = 1
+	}
+	j := i
+	for j < len(rest) && rest[j] != ',' && rest[j] != ':' {
+		j++
+	}
+	b.WriteString(rest[i:j])
+	i = j
+	for i < len(rest) && rest[i] == ',' {
+		b.WriteByte(',')
+		i++
+		j = i
+		for j < len(rest) && rest[j] != '=' && rest[j] != ',' && rest[j] != ':' {
+			j++
+		}
+		key := rest[i:j]
+		b.WriteString(key)
+		i = j
+		if i >= len(rest) || rest[i] != '=' {
+			continue // an option without a value (true)
+		}
+		b.WriteByte('=')
+		i++
+		start := i
+		if i < len(rest) && (rest[i] == '"' || rest[i] == '\'') {
+			quote := rest[i]
+			for i++; i < len(rest); i++ {
+				if rest[i] != quote {
+					continue
+				}
+				if i+1 < len(rest) && rest[i+1] == quote {
+					i++
+					continue
+				}
+				i++
+				break
+			}
+		} else {
+			for i < len(rest) && rest[i] != ',' && rest[i] != ':' {
+				i++
+			}
+		}
+		b.WriteString(maskRcloneValue(key, rest[start:i]))
+	}
+	b.WriteString(rest[i:])
+	return b.String()
+}
+
+// maskRcloneValue is the value v of the rclone option key as it is shown.
+func maskRcloneValue(key, v string) string {
+	k := strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	switch {
+	case v == "":
+		return v
+	case rcloneShown[k]:
+		return v
+	case k == "url":
+		if n := len(v); n >= 2 && (v[0] == '"' || v[0] == '\'') && v[n-1] == v[0] {
+			return v[:1] + maskURL(v[1:n-1]) + v[n-1:]
+		}
+		if v[0] == '"' || v[0] == '\'' {
+			return RepoPasswordMask
+		}
+		return maskURL(v)
+	}
+	return RepoPasswordMask
 }
 
 // loosePassword returns the start and end of the password in repo's URL
@@ -124,7 +286,7 @@ func decodeTargets(v json.RawMessage) ([]map[string]any, bool) {
 }
 
 // unmaskTargets restores the passwords a save of backup.targets (v) sent
-// back masked, as the settings views show them: a repo whose password is
+// back masked, as the settings views show them: a repo that holds
 // RepoPasswordMask takes the stored repo (stored, the current value) of
 // the target with the same name when that repo masks to it. A masked repo
 // with no such stored target is refused: the mask is never stored.
@@ -146,8 +308,7 @@ func unmaskTargets(v, stored json.RawMessage) (json.RawMessage, error) {
 	}
 	for _, t := range ts {
 		repo, _ := t["repo"].(string)
-		s, e, ok := repoPassword(repo)
-		if !ok || repo[s:e] != RepoPasswordMask {
+		if !strings.Contains(repo, RepoPasswordMask) {
 			continue
 		}
 		name, _ := t["name"].(string)

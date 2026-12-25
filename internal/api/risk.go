@@ -68,6 +68,11 @@ type Risk struct {
 	Lines        []string
 	TargetGen    string
 	SecretFields []string
+	// Shown are JSON paths (as SecretFields) whose values the person is
+	// shown in part, as the function makes them (a backup target list with
+	// each repository's credentials masked); the approval is bound to the
+	// whole value.
+	Shown map[string]func(any) any
 }
 
 // holdSummary is r's summary as an approval keeps it and shows it, to whoever
@@ -1779,6 +1784,24 @@ func riskySetting(key string) bool {
 	return known && !safe
 }
 
+// maskTargetRepos is a backup target list, as a held save shows it: each
+// target's repo with its credentials masked (settings.MaskRepo). Anything
+// that is not such a list is shown as it is: the save refuses it.
+func maskTargetRepos(v any) any {
+	ts, ok := v.([]any)
+	if !ok {
+		return v
+	}
+	for _, t := range ts {
+		if t, ok := t.(map[string]any); ok {
+			if repo, ok := t["repo"].(string); ok {
+				t["repo"] = settings.MaskRepo(repo)
+			}
+		}
+	}
+	return ts
+}
+
 // saveSettingsRule holds a save of any setting but the safe ones. The value
 // of each secret setting is a secret field; the summary names settings,
 // never their values. On the public listener a save naming a server setting
@@ -1807,6 +1830,9 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 		if e, ok := settings.Lookup(k); ok && e.Secret {
 			r.SecretFields = append(r.SecretFields, "values."+k)
 		}
+		if k == "backup.targets" {
+			r.Shown = map[string]func(any) any{"values." + k: maskTargetRepos}
+		}
 	}
 	if dryRun(req) {
 		return r, nil // nothing is saved
@@ -1814,7 +1840,7 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 	switch {
 	case len(risky) > fewMax:
 		// Each on its line. There are no more than there are settings.
-		return Risk{Risky: true, Summary: "change " + plural(len(risky), "setting"), Lines: append(reset, changed...), SecretFields: r.SecretFields}, nil
+		return Risk{Risky: true, Summary: "change " + plural(len(risky), "setting"), Lines: append(reset, changed...), SecretFields: r.SecretFields, Shown: r.Shown}, nil
 	case len(risky) > 0:
 		r.Risky, r.Summary = true, "change the settings "+fewNames(risky)
 	default:

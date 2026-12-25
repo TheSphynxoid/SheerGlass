@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -25,7 +26,20 @@ const maskedSecret = "••••"
 // JSON is not shown, only hashed as raw bytes. The hash leaves the server only
 // keyed (store.PutHold): in the clear, it would let a reader test a guess.
 func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMessage, hash string, err error) {
-	build := func(secret func(v any) any, raw func([]byte) string) (json.RawMessage, error) {
+	return canonicalShown(req, secretFields, nil)
+}
+
+// heldForm is canonicalRequest of req as risk says it is held: its secret
+// fields masked and hashed, and its fields shown in part (Risk.Shown)
+// shown as their functions make them, hashed whole.
+func heldForm(req HeldRequest, risk Risk) (masked json.RawMessage, hash string, err error) {
+	return canonicalShown(req, risk.SecretFields, risk.Shown)
+}
+
+// canonicalShown is canonicalRequest, with each field of shown (a JSON path,
+// as secretFields) shown as its function makes it and hashed whole.
+func canonicalShown(req HeldRequest, secretFields []string, shown map[string]func(any) any) (masked json.RawMessage, hash string, err error) {
+	build := func(secret func(v any) any, raw func([]byte) string, part bool) (json.RawMessage, error) {
 		path := map[string]string{}
 		for k, v := range req.Path {
 			path[k] = v
@@ -45,6 +59,11 @@ func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMe
 				for _, f := range secretFields {
 					body = replaceAt(body, strings.Split(f, "."), secret)
 				}
+				if part {
+					for _, f := range slices.Sorted(maps.Keys(shown)) {
+						body = replaceAt(body, strings.Split(f, "."), shown[f])
+					}
+				}
 				doc["body"] = body
 			} else {
 				doc["body_sha256"] = raw(req.Body)
@@ -52,7 +71,7 @@ func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMe
 		}
 		return marshalCanonical(doc)
 	}
-	masked, err = build(func(any) any { return maskedSecret }, func([]byte) string { return maskedSecret })
+	masked, err = build(func(any) any { return maskedSecret }, func([]byte) string { return maskedSecret }, true)
 	if err != nil {
 		return nil, "", err
 	}
@@ -63,7 +82,7 @@ func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMe
 	}, func(body []byte) string {
 		sum := sha256.Sum256(body)
 		return hex.EncodeToString(sum[:])
-	})
+	}, false)
 	if err != nil {
 		return nil, "", err
 	}
