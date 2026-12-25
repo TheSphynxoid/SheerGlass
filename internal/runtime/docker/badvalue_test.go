@@ -92,3 +92,40 @@ func TestOneAppsRefusedValueHoldsOnlyItsApp(t *testing.T) {
 		})
 	}
 }
+
+// Two organisations' apps on one node, one with a volume owner the node
+// refuses and one with a NUL byte in an env value: each is held back with
+// its reason, and a third organisation's deploy on the node is applied.
+func TestTwoOrganisationsRefusedValuesHoldOnlyTheirApps(t *testing.T) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Mounts = []model.Mount{{Volume: "sg-erin-shop-data", ContainerPath: "/data"}}
+	blog, blogRunning := holdApp("bob", "blog", "web", "blog:1")
+	blog.ConfigHash, blog.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	blog.Env = map[string]string{"TITLE": "a\x00b"}
+	crm, _ := holdApp("acme", "crm", "web", "crm:1")
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning, blogRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ","), holdNet("bob", "blog", ",")}}
+	d := newDriver(f.client(t), t.TempDir())
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-bob-blog-default"}, {Name: "sg-acme-crm-default"}},
+		Volumes:    []model.VolumeSpec{{Name: "sg-erin-shop-data", Path: "erin/shop/data", Owner: "x"}},
+		Containers: []model.Container{shop, blog, crm},
+	}
+	rep, err := applySettled(t, d, a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := createdNames(f); !slices.Equal(got, []string{crm.Name}) {
+		t.Errorf("created %v, want acme's crm alone", got)
+	}
+	if !strings.Contains(rep.Held[shop.Name], `owner "x"`) || !strings.Contains(rep.Held[blog.Name], "NUL byte") || len(rep.Held) != 2 {
+		t.Errorf("held %q", rep.Held)
+	}
+	for _, c := range f.changed() {
+		if strings.Contains(c, "erin") || strings.Contains(c, "bob") {
+			t.Errorf("changed %q: a held app is left as it was", c)
+		}
+	}
+}
