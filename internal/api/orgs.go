@@ -1302,6 +1302,13 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		if err := outlivesNoParent(ctx, tx, a, t.ExpiresAt); err != nil {
 			return err
 		}
+		// The session or token that asks is still there: an account's
+		// recovery, which ends both and the account's tokens once, may have
+		// committed since the checks above, and a token stored after it
+		// would outlive it (as an invite would: CreateInvite).
+		if err := credentialLive(ctx, tx, a); err != nil {
+			return err
+		}
 		// The apps, by the caller's access now: one it does not reach
 		// answers as an unknown one.
 		now := a

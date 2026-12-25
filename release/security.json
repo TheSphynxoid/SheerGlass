@@ -622,6 +622,16 @@
       "affected": [{"from": "v0.6.0", "to": "v0.20.3"}],
       "fixed": ["v0.20.4"],
       "fixed_from": "v0.20.4"
+    },
+    {
+      "id": "SG-2026-068",
+      "severity": "low",
+      "title": "A token asked for while its account was recovered could outlive the recovery",
+      "allows": "Resetting an account's authenticator ends its sessions and tokens once. A token whose creation was under way at that moment was stored after it and kept working: whoever held one of the account's web sessions, a stolen one say, could keep the account's access past its recovery by asking for tokens around it.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, after an account is recovered, have its owner list its tokens (sheerglass tokens) in each organisation and revoke any made around the recovery.",
+      "affected": [{"from": "v0.8.0", "to": "v0.20.3"}],
+      "fixed": ["v0.20.4"],
+      "fixed_from": "v0.20.4"
     }
   ]
 }

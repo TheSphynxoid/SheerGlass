@@ -2590,7 +2590,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
 - `reset-totp` deletes the account's authenticator seed and ends its
   tokens, web sessions, agents' access and open invites in every
   organisation (its operator invites too), and denies the approvals no
-  agent has redeemed yet; the person then runs
+  agent has redeemed yet; a token or an invite asked for with one of those
+  sessions or tokens while it runs is refused (`this session has ended`),
+  not stored; the person then runs
   `login --confirm` (see Signing in).
 - The web UI has the same views under `/platform` (a Platform group in the
   sidebar of an operator's session; an operator of no organisation lands

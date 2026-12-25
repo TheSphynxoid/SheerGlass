@@ -30,6 +30,10 @@ release you know. The whole story of a release is in
   so (it ends `... answers on <new host> now, until its domain is changed`).
   Two apps no longer end up on one host, which stopped every deploy to the
   ingress node with `is routed twice`.
+- A token asked for with a session or a token that ends meanwhile (an
+  account's recovery, `platform accounts reset-totp`, ends them all) is
+  refused with `this session has ended` (or `this token has ended`), and
+  not stored, as an invite already was.
 
 ## v0.20.3
 
