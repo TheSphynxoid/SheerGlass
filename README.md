@@ -11,7 +11,7 @@ It is built rather than bought on purpose: every layer can be read,
 overridden and eventually replaced. Coolify, Dokploy, Kamal or Dokku would
 cover the features and miss the point.
 
-**Status:** v0.20.3, pre-1.0, in daily use on one box. See
+**Status:** v0.20.4, pre-1.0, in daily use on one box. See
 [releases](docs/releasing.md).
 
 ## How it fits together

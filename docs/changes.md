@@ -8,6 +8,11 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.4
+
+- v0.20.3 was tagged and not released: v0.20.4 carries everything under
+  v0.20.3 below. Upgrade from v0.20.2 to v0.20.4 directly.
+
 ## v0.20.3
 
 - A node's backup of a volume, and the copy of an import or a restore into

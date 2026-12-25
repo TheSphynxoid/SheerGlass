@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "serial": 5,
+  "serial": 6,
   "issued": "2026-12-25",
   "fixes": [
     {
@@ -508,7 +508,7 @@
       "severity": "high",
       "title": "A container could lead a node's backup or import out of its volume",
       "allows": "A node's agent backed up a volume with restic, and copied an import or a restore into it with rsync, as root and by path while the app's containers could change it. A container that swapped a directory of its volume for a link could have root read any file of the node, another organisation's volume or the box's master key among them, into the app's backup, which a member allowed to deploy and import the app could restore and read, or write an imported file outside the volume.",
-      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). The node then needs Linux 5.10 or later, or refuses volume backups, imports and restores until its agent.yaml sets backup_allow_symlink_follow. Until then, on a node shared with people you don't trust with it, give nobody but its operators the right to deploy and import an app.",
+      "do": "Upgrade every node's agent to v0.20.4, also on v0.19 (before v1.0 only the newest minor gets fixes). The node then needs Linux 5.10 or later, or refuses volume backups, imports and restores until its agent.yaml sets backup_allow_symlink_follow. Until then, on a node shared with people you don't trust with it, give nobody but its operators the right to deploy and import an app.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -518,7 +518,7 @@
       "severity": "medium",
       "title": "One organisation's backups could still hold back another's on a shared node",
       "allows": "A node ran its backups one at a time, in the order of its jobs, and the 6-hour limit of v0.20.2 bounded each job, not an organisation's share. An app with many volumes, each kept busy until its limit, held the backups of every other organisation on the node back for that many times 6 hours each night. A full check asked for and an import had no limit at all.",
-      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). Organisations then take turns, one job each, and a full check, an import or a restore is stopped after 24 hours (agent.yaml backup_long_timeout). Until then, restart the agent of a node whose backups are missed, and look for the app whose backups do not end.",
+      "do": "Upgrade every node's agent to v0.20.4, also on v0.19 (before v1.0 only the newest minor gets fixes). Organisations then take turns, one job each, and a full check, an import or a restore is stopped after 24 hours (agent.yaml backup_long_timeout). Until then, restart the agent of a node whose backups are missed, and look for the app whose backups do not end.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -528,7 +528,7 @@
       "severity": "low",
       "title": "A node could check another host than the one an sftp backup reaches",
       "allows": "On a node where a network pins a range, the agent told the host behind an sftp: alias by ssh -G without the repository's user and port, which restic gives its ssh. A Match user or Match localuser block of root's ssh config could so send the backup, and its repository's password, to a host inside the pinned range, where an app can stand in for it, while the check passed for another.",
-      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, on a node where a network pins a range, keep Match blocks out of root's ssh config for the hosts of backup targets, or name their host under backup_hosts in agent.yaml.",
+      "do": "Upgrade every node's agent to v0.20.4, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, on a node where a network pins a range, keep Match blocks out of root's ssh config for the hosts of backup targets, or name their host under backup_hosts in agent.yaml.",
       "affected": [{"from": "v0.20.2", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -538,7 +538,7 @@
       "severity": "low",
       "title": "A node took a network named as a Docker network mode",
       "allows": "A node's agent made a container's first network its network mode, and refused no network name Docker reads as a mode. Whoever answers for the control plane could have a container created on Docker's default bridge, or in another container's network namespace (container:<id>), another organisation's included, and so reach what that container serves on its loopback only.",
-      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
+      "do": "Upgrade every node's agent to v0.20.4, also on v0.19 (before v1.0 only the newest minor gets fixes). Until then, keep the control plane's credentials and its connection to the nodes to yourself.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -548,7 +548,7 @@
       "severity": "low",
       "title": "A container could lead a node's volume measurement out of its volume",
       "allows": "A node's agent measured each volume's use as root by walking the volume's path while the app's containers could change it. A container that swapped a directory of its volume for a link could have the agent count files outside the volume, another organisation's volume among them, into its volume's use, which members of the app could read as the volume's size, or keep the agent walking the node's whole disk.",
-      "do": "Upgrade every node's agent to v0.20.3, also on v0.19 (before v1.0 only the newest minor gets fixes). The agent then measures a volume inside it only. Until then, on a node shared with people you don't trust with it, treat a volume's size as known to its app's members.",
+      "do": "Upgrade every node's agent to v0.20.4, also on v0.19 (before v1.0 only the newest minor gets fixes). The agent then measures a volume inside it only. Until then, on a node shared with people you don't trust with it, treat a volume's size as known to its app's members.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -558,7 +558,7 @@
       "severity": "low",
       "title": "Caddy passed some of Cloudflare's headers from other peers to apps",
       "allows": "Caddy deleted only a fixed list of Cloudflare's headers from requests that did not come through the tunnel: a container on a network the ingress routes, or anyone in direct mode, could send an app the client certificate's Cf-Client-Cert headers, others Cloudflare adds, or Cloudflare's and the client-address headers written with underscores, which some app servers read as the ones with dashes.",
-      "do": "Upgrade to v0.20.3; on v0.19, upgrade to v0.20.3. Until then, have apps trust no Cf- header they did not check, and refuse header names with underscores.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, have apps trust no Cf- header they did not check, and refuse header names with underscores.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -568,7 +568,7 @@
       "severity": "low",
       "title": "Caddy's access logs kept request headers that carry credentials",
       "allows": "Caddy's access logs kept every request header but the Referer, and the paths log of expose.log_paths all of them: Cloudflare Access's signed assertion and an app's own key headers were written for whoever reads sg-caddy's logs. Caddy itself masked Authorization and Cookie.",
-      "do": "Upgrade to v0.20.3; on v0.19, upgrade to v0.20.3. Until then, treat sg-caddy's logs as holding visitors' credentials, and change an app's keys that were sent in headers if those logs were shared.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. Until then, treat sg-caddy's logs as holding visitors' credentials, and change an app's keys that were sent in headers if those logs were shared.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -578,7 +578,7 @@
       "severity": "low",
       "title": "Credentials in a backup repository string were shown unmasked",
       "allows": "The settings views, the audit log and an agent's held save masked only the password of a repository URL: the options of an rclone connection string (pass, key, token and the like), a URL's query and a password before an sftp host were shown in full to whoever reads the backup settings, the audit log or the approval.",
-      "do": "Upgrade to v0.20.3; on v0.19, upgrade to v0.20.3. If a repository string held such a credential, change it at the backup server and in backup.targets.",
+      "do": "Upgrade to v0.20.4; on v0.19, upgrade to v0.20.4. If a repository string held such a credential, change it at the backup server and in backup.targets.",
       "affected": [{"from": "v0.6.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -588,7 +588,7 @@
       "severity": "low",
       "title": "One organisation could fill a shared node so that no deploy there went through",
       "allows": "A node's assignment is sealed as one value, and sealing refuses one over 64 MiB. An organisation that may deploy to a shared node could fill the assignment with large apps, so that no other organisation's deploy to the node, and no recompose of it, went through.",
-      "do": "Upgrade to v0.20.3. Until then, grant a node only to organisations you trust with it, and remove large apps from a node whose deploys are refused for the size of its assignment.",
+      "do": "Upgrade to v0.20.4. Until then, grant a node only to organisations you trust with it, and remove large apps from a node whose deploys are refused for the size of its assignment.",
       "affected": [{"from": "v0.20.2", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
@@ -598,7 +598,7 @@
       "severity": "low",
       "title": "The control plane's backup target behind an ssh alias was checked under the alias",
       "allows": "The server told the box's nodes an sftp host alias of backup.self_target as the host the control plane's backups reach. A node then checked a pinned range against what that name resolves to, not the host of the server's ssh config, and could let an organisation's pinned network take that host's address.",
-      "do": "Upgrade to v0.20.3. Until then, give backup.self_target a repository that names its host, not an ssh alias.",
+      "do": "Upgrade to v0.20.4. Until then, give backup.self_target a repository that names its host, not an ssh alias.",
       "affected": [{"from": "v0.20.0", "to": "v0.20.2"}],
       "fixed": ["v0.20.3"],
       "fixed_from": "v0.20.3"
