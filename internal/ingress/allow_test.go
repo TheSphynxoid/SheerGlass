@@ -734,6 +734,83 @@ func TestHeldAppNeverWrapsAnotherApp(t *testing.T) {
 	}
 }
 
+// A held app whose rename was just confirmed: live still dials the new name
+// with the old one as its fallback, the new config the new name alone. It
+// keeps being served under its list, without the fallback the new config
+// dropped; never a 403.
+func TestHeldAppJustRenamedKeepsServing(t *testing.T) {
+	held := func(h string) bool { return h == "sg-erin-shop-web" || h == "sg-erin-shop-web2" }
+	list := allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}})
+	live, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web2:80", Fallback: "sg-erin-shop-web:80", Allow: list}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web2:8080", Allow: list}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := KeepRoutes(conf, live, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web2:80", Allow: list}
+	if rs, err := StoredRoutes(stored(got)); err != nil || len(rs) != 1 || !reflect.DeepEqual(rs[0], want) {
+		t.Errorf("%s, %v; want %s", show(rs), err, show([]Route{want}))
+	}
+}
+
+// A live dial whose container can't be told (not container:port) is never
+// taken for the new config's: no fallback is not a match. The domain is
+// closed while held.
+func TestHeldAppUnparsableDialCloses(t *testing.T) {
+	held := func(h string) bool { return h == "sg-erin-shop-web" }
+	conf, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080",
+		Allow: allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}})}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, dials := range map[string][2]string{
+		"upstream": {"unix//x", ""},
+		"fallback": {"sg-erin-shop-web:80", "unix//x"},
+	} {
+		live, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", Fallback: "sg-other:80"}}, allowOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Written by hand: CaddyConfig refuses such a dial.
+		var cfg map[string]any
+		if err := decodeNumbers(live, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		eachObject(cfg, func(m map[string]any) {
+			if _, ok := m["upstreams"]; ok && m["handler"] == "reverse_proxy" {
+				var nu []any
+				for _, d := range dials {
+					if d != "" {
+						nu = append(nu, map[string]any{"dial": d})
+					}
+				}
+				m["upstreams"] = nu
+				if len(nu) == 1 {
+					delete(m, "load_balancing")
+					delete(m, "health_checks")
+				}
+			}
+		})
+		live, err = json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := KeepRoutes(conf, live, held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rs, err := StoredRoutes(stored(got)); err != nil || len(rs) != 1 || !rs[0].Closed {
+			t.Errorf("%s: %s, %v; want shop closed", name, show(rs), err)
+		}
+	}
+}
+
 // A Closed route is the fixed 403 whatever else it holds: routeGroup never
 // builds a proxy for it.
 func TestRouteGroupOfAClosedRoute(t *testing.T) {
