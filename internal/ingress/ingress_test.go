@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func TestPlatform(t *testing.T) {
 	if !slices.Equal(caddy.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 18080, ContainerPort: 80}}) {
 		t.Errorf("caddy ports = %v", caddy.Ports)
 	}
-	want, _ := CaddyConfig(routes, edge, false)
+	want, _ := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge})
 	if len(caddy.Files) != 1 || caddy.Files[0].Path != "/etc/sheerglass/caddy.json" || !caddy.Files[0].Reload ||
 		string(caddy.Files[0].Content) != string(want) {
 		t.Errorf("caddy files = %+v", caddy.Files)
@@ -133,23 +134,37 @@ func TestEdgeAddresses(t *testing.T) {
 }
 
 func TestExposures(t *testing.T) {
+	gate := []spec.AllowEntry{{IPs: []string{"192.0.2.0/24"}}, {Token: "GATE"}}
 	a := &spec.App{Name: "shop", Services: map[string]spec.Service{
 		"web":    {Expose: &spec.Expose{Port: 8080, Domain: "shop.example.test", LogPaths: true}},
-		"admin":  {Expose: &spec.Expose{Port: 9000, Domain: "admin.example.test"}},
+		"admin":  {Expose: &spec.Expose{Port: 9000, Domain: "Admin.Example.Test", Allow: gate}},
 		"worker": {},
 		"hidden": {Expose: &spec.Expose{Port: 1}}, // no domain: not routed
 	}}
-	got := Exposures(a, func(sn string) string { return "sg-k3f9q2-shop-" + sn })
+	got, err := Exposures(a, func(sn string) string { return "sg-k3f9q2-shop-" + sn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := NewAllow("admin.example.test", gate)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []Exposed{
-		{Service: "admin", Route: Route{Domain: "admin.example.test", Upstream: "sg-k3f9q2-shop-admin:9000"}},
+		{Service: "admin", Route: Route{Domain: "admin.example.test", Upstream: "sg-k3f9q2-shop-admin:9000", Allow: allow}},
 		{Service: "web", Route: Route{Domain: "shop.example.test", Upstream: "sg-k3f9q2-shop-web:8080", LogPaths: true}},
 	}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Exposures = %+v, want %+v", got, want)
 	}
-	// Without a namer, the domains alone.
-	if got := Exposures(a, nil); len(got) != 2 || got[0].Route.Upstream != "" || got[1].Route.Domain != "shop.example.test" {
-		t.Errorf("Exposures(nil) = %+v", got)
+	// The domains alone: no upstream, no list.
+	if got := ExposedDomains(a); len(got) != 2 || got[0].Route.Upstream != "" || got[0].Route.Allow != nil ||
+		got[0].Route.Domain != "admin.example.test" || got[1].Route.Domain != "shop.example.test" {
+		t.Errorf("ExposedDomains = %+v", got)
+	}
+	// A list Validate would refuse is an error, never a route without it.
+	a.Services["admin"].Expose.Allow = []spec.AllowEntry{{}}
+	if got, err := Exposures(a, func(sn string) string { return "sg-k3f9q2-shop-" + sn }); err == nil {
+		t.Errorf("Exposures with an empty entry = %+v", got)
 	}
 }
 
@@ -211,7 +226,7 @@ func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
 		t.Fatal(err)
 	}
 	caddy := byName(t, cs, CaddyName)
-	want, _ := CaddyConfig(append([]Route{PublicRoute(pub.Hostname, pub.Listen)}, routes...), edge, false)
+	want, _ := CaddyConfig(append([]Route{PublicRoute(pub.Hostname, pub.Listen)}, routes...), CaddyOptions{EdgeSubnet: edge})
 	if string(caddy.Files[0].Content) != string(want) {
 		t.Errorf("caddy.json lacks the public route:\n%s", caddy.Files[0].Content)
 	}
@@ -328,7 +343,7 @@ func TestPlatformRollingConnector(t *testing.T) {
 		t.Errorf("metrics must stay on sg-edge: ports %v, networks %v", cfd.Ports, cfd.Networks)
 	}
 	caddy := byName(t, cs, CaddyName)
-	want, _ := CaddyConfig(routes, edge, true)
+	want, _ := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge, TwoSlots: true})
 	if string(caddy.Files[0].Content) != string(want) {
 		t.Errorf("caddy does not trust both slots:\n%s", caddy.Files[0].Content)
 	}
@@ -375,11 +390,11 @@ func TestPlatformPublicRouteFirst(t *testing.T) {
 // wildcard or a placeholder matches other hosts.
 func TestCaddyConfigRefusesANonHostDomain(t *testing.T) {
 	for _, d := range []string{"*.example.net", "*", "{http.request.host}", "a.{x}.example.net", "Upper.example.net", "localhost"} {
-		if _, err := CaddyConfig([]Route{{Domain: d, Upstream: "sg-a-web:80"}}, edge, false); err == nil {
+		if _, err := CaddyConfig([]Route{{Domain: d, Upstream: "sg-a-web:80"}}, CaddyOptions{EdgeSubnet: edge}); err == nil {
 			t.Errorf("CaddyConfig accepted a route for %q", d)
 		}
 	}
-	if _, err := CaddyConfig([]Route{{Domain: "a.example.net", Upstream: "sg-a-web:80"}}, edge, false); err != nil {
+	if _, err := CaddyConfig([]Route{{Domain: "a.example.net", Upstream: "sg-a-web:80"}}, CaddyOptions{EdgeSubnet: edge}); err != nil {
 		t.Errorf("CaddyConfig refused a plain host: %v", err)
 	}
 }

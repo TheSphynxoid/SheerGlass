@@ -1,0 +1,619 @@
+package ingress
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/netip"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+// testVerifier is where the configs of these tests send the verifier's
+// subrequest: the edge gateway and the verifier's port.
+const testVerifier = "10.254.254.1:7702"
+
+func allowOf(t *testing.T, domain string, l ...spec.AllowEntry) *Allow {
+	t.Helper()
+	a, err := NewAllow(domain, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// allowRoutes are one route for each shape an entry has, and one without
+// a list.
+func allowRoutes(t *testing.T) []Route {
+	t.Helper()
+	r := func(domain string, l ...spec.AllowEntry) Route {
+		return Route{Domain: domain, Upstream: "sg-shop-web:8080", Allow: allowOf(t, domain, l...)}
+	}
+	mixed := r("mixed.example.net",
+		spec.AllowEntry{Token: "A_GATE"},
+		spec.AllowEntry{IPs: []string{"192.0.2.0/24"}},
+		spec.AllowEntry{Token: "B_GATE", Header: "x-gate"},
+		spec.AllowEntry{IPs: []string{"198.51.100.0/24"}, Token: "C_GATE"})
+	mixed.Fallback = "sg-shop-web-old:8080"
+	mixed.LogPaths = true
+	return []Route{
+		{Domain: "open.example.net", Upstream: "sg-shop-web:8080"},
+		r("ips.example.net", spec.AllowEntry{IPs: []string{"203.0.113.0/24", "2001:db8::/48"}}),
+		r("bearer.example.net", spec.AllowEntry{Token: "GATE"}),
+		r("header.example.net", spec.AllowEntry{Token: "GATE", Header: "X-Gate"}),
+		r("and.example.net", spec.AllowEntry{IPs: []string{"198.51.100.0/24"}, Token: "GATE"}),
+		mixed,
+	}
+}
+
+func allowOptions() CaddyOptions {
+	return CaddyOptions{EdgeSubnet: edge, TwoSlots: true, Verifier: testVerifier}
+}
+
+func TestAllowConfigGolden(t *testing.T) {
+	got, err := CaddyConfig(allowRoutes(t), allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := sourcePath(t, "testdata/caddy-allow.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("caddy config differs from %s (run with -update after checking):\n%s", golden, got)
+	}
+}
+
+// A config without a list is today's, byte for byte, whatever the options
+// say of a verifier.
+func TestNoAllowNoChange(t *testing.T) {
+	golden, err := os.ReadFile(sourcePath(t, "testdata/caddy_galerie.golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []CaddyOptions{{EdgeSubnet: edge}, {EdgeSubnet: edge, Verifier: testVerifier}} {
+		got, err := CaddyConfig(galerieRoutes(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, golden) {
+			t.Errorf("with %+v the config without a list changed:\n%s", o, got)
+		}
+		if strings.Contains(string(got), verifyVar) || strings.Contains(string(got), `"errors"`) {
+			t.Errorf("with %+v a config without a list has the verifier's parts", o)
+		}
+	}
+	// A list of addresses alone needs no verifier and adds no errors routes.
+	ips := []Route{{Domain: "ips.example.net", Upstream: "sg-a-web:80",
+		Allow: allowOf(t, "ips.example.net", spec.AllowEntry{IPs: []string{"203.0.113.0/24"}})}}
+	b, err := CaddyConfig(ips, CaddyOptions{EdgeSubnet: edge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"errors"`) || strings.Contains(string(b), VerifierPath) {
+		t.Errorf("an address list has the verifier's parts:\n%s", b)
+	}
+}
+
+// eachObject calls fn with every object in v, at any depth.
+func eachObject(v any, fn func(m map[string]any)) {
+	switch x := v.(type) {
+	case map[string]any:
+		fn(x)
+		for _, e := range x {
+			eachObject(e, fn)
+		}
+	case []any:
+		for _, e := range x {
+			eachObject(e, fn)
+		}
+	}
+}
+
+// matchersOf calls fn with every matcher set in cfg, at any depth.
+func matchersOf(cfg map[string]any, fn func(m map[string]any)) {
+	eachObject(cfg, func(o map[string]any) {
+		if sets, ok := o["match"].([]any); ok {
+			for _, s := range sets {
+				if m, ok := s.(map[string]any); ok {
+					fn(m)
+				}
+			}
+		}
+	})
+}
+
+// An ips entry holds only for a request that came through the entry: every
+// matcher on client_ip stands beside remote_ip in the trusted proxies, and
+// the trusted proxies are cloudflared's slots alone.
+func TestIPsOnlyThroughTheEntry(t *testing.T) {
+	for _, two := range []bool{false, true} {
+		o := allowOptions()
+		o.TwoSlots = two
+		b, err := CaddyConfig(allowRoutes(t), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := decode(t, b)
+		srv := servers(t, cfg)[serverName]
+		trusted := srv["trusted_proxies"].(map[string]any)["ranges"]
+		a, alt, _, _ := ConnectorAddresses(edge)
+		want := []any{netip.PrefixFrom(a, 32).String()}
+		if two {
+			want = append(want, netip.PrefixFrom(alt, 32).String())
+		}
+		if !jsonEq(trusted, want) {
+			t.Fatalf("trusted proxies %v, want cloudflared's slots %v", trusted, want)
+		}
+		n := 0
+		matchersOf(cfg, func(m map[string]any) {
+			if m["client_ip"] == nil {
+				return
+			}
+			n++
+			from, _ := m["remote_ip"].(map[string]any)
+			if from == nil || !jsonEq(from["ranges"], want) {
+				t.Errorf("client_ip matcher %v without remote_ip in the trusted proxies", m)
+			}
+			if m["host"] == nil {
+				t.Errorf("client_ip matcher %v names no host", m)
+			}
+		})
+		if n != 2 { // ips.example.net and mixed's second entry
+			t.Errorf("%d client_ip matchers, want 2", n)
+		}
+	}
+}
+
+// A route with a list ends with a 403 for its host, and its token headers,
+// their _ spellings and Sg-* never reach the app.
+func TestAllowRouteShape(t *testing.T) {
+	b, err := CaddyConfig(allowRoutes(t), allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := decode(t, b)
+	srv := servers(t, cfg)[serverName]
+	rs := srv["routes"].([]any)
+	last := map[string]any{}
+	for _, r := range rs {
+		if d, ok := routeDomain(r); ok {
+			last[d] = r
+		}
+	}
+	for _, d := range []string{"ips.example.net", "bearer.example.net", "header.example.net", "and.example.net", "mixed.example.net"} {
+		r, _ := last[d].(map[string]any)
+		h, _ := r["handle"].([]any)
+		if len(h) != 1 || !jsonEq(h[0], map[string]any{"handler": "static_response", "status_code": 403, "body": ForbiddenBody,
+			"headers": map[string]any{"Content-Type": []any{"text/plain; charset=utf-8"}}}) {
+			t.Errorf("%s: last route %v, want the fixed 403", d, r)
+		}
+	}
+	// Every proxy to the app of mixed deletes its token headers.
+	n := 0
+	eachObject(cfg, func(m map[string]any) {
+		if m["handler"] != "reverse_proxy" || m["handle_response"] != nil {
+			return
+		}
+		ups, _ := json.Marshal(m["upstreams"])
+		if !strings.Contains(string(ups), "sg-shop-web-old") {
+			return
+		}
+		n++
+		hdrs, _ := m["headers"].(map[string]any)
+		req, _ := hdrs["request"].(map[string]any)
+		del, _ := req["delete"].([]any)
+		for _, h := range []string{"Authorization", "X-Gate", "X_gate", "Sg-*", "Sg_*"} {
+			if !slices.Contains(del, any(h)) {
+				t.Errorf("mixed's proxy to the app keeps %s: deletes %v", h, del)
+			}
+		}
+	})
+	if n != 2 { // its ips entry and the verifier's 200
+		t.Errorf("%d proxies to mixed's app, want 2", n)
+	}
+	// Only the verifier's subrequest has timeouts: a proxy to an app behind
+	// a list buffers nothing and cuts nothing, as one without.
+	eachObject(cfg, func(m map[string]any) {
+		if m["handler"] != "reverse_proxy" || m["handle_response"] != nil {
+			return
+		}
+		if m["flush_interval"] != float64(-1) || m["transport"] != nil {
+			t.Errorf("a proxy to an app has flush_interval %v and transport %v", m["flush_interval"], m["transport"])
+		}
+	})
+	// The errors routes: the verifier's outcome is the 403, any other error
+	// its own status.
+	errs, _ := srv["errors"].(map[string]any)
+	if !jsonEq(errs["routes"], errorRoutes()) {
+		t.Errorf("errors routes %v", errs)
+	}
+}
+
+// The subrequest to the verifier: GET VerifierPath, the headers cleared but
+// the route, the way in, the client and the token slots.
+func TestVerifierSubrequest(t *testing.T) {
+	b, err := CaddyConfig(allowRoutes(t)[5:], allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	eachObject(decode(t, b), func(m map[string]any) {
+		if m["handler"] == "reverse_proxy" && m["handle_response"] != nil {
+			v = m
+		}
+	})
+	if v == nil {
+		t.Fatal("no subrequest to the verifier")
+	}
+	if !jsonEq(v["upstreams"], []any{map[string]any{"dial": testVerifier}}) {
+		t.Errorf("upstreams %v", v["upstreams"])
+	}
+	if !jsonEq(v["rewrite"], map[string]any{"method": "GET", "uri": VerifierPath + "?"}) {
+		t.Errorf("rewrite %v", v["rewrite"])
+	}
+	want := map[string]any{
+		"delete": []any{"*"},
+		"set": map[string]any{
+			"Sg-Route":   []any{"mixed.example.net"},
+			"Sg-Via":     []any{"{http.vars." + viaVar + "}"},
+			"Sg-Client":  []any{"{http.vars.client_ip}"},
+			"Sg-Token-0": []any{"{http.request.header.Authorization}"},
+			"Sg-Token-1": []any{"{http.request.header.X-Gate}"},
+			"User-Agent": []any{""},
+		},
+	}
+	if got := v["headers"].(map[string]any)["request"]; !jsonEq(got, want) {
+		t.Errorf("request headers %v, want %v", got, want)
+	}
+	if !jsonEq(v["transport"], map[string]any{"protocol": "http", "dial_timeout": "1s", "response_header_timeout": "2s", "compression": false}) {
+		t.Errorf("transport %v", v["transport"])
+	}
+	if !jsonEq(v["load_balancing"], map[string]any{"try_duration": "5s", "try_interval": "250ms"}) {
+		t.Errorf("load_balancing %v", v["load_balancing"])
+	}
+}
+
+func TestNewAllow(t *testing.T) {
+	if a, err := NewAllow("a.example.net", nil); a != nil || err != nil {
+		t.Errorf("no list = %+v, %v; want nil", a, err)
+	}
+	a := allowOf(t, "a.example.net",
+		spec.AllowEntry{Token: "B", Header: "x-gate"},
+		spec.AllowEntry{IPs: []string{"192.0.2.0/24"}},
+		spec.AllowEntry{Token: "A"},
+		spec.AllowEntry{Token: "C", Header: "X-Gate"},
+		spec.AllowEntry{Token: "D", Header: "X-Other"})
+	want := &Allow{RouteID: "a.example.net", TokenHeaders: []string{"Authorization", "X-Gate", "X-Other"}, Entries: []AllowRule{
+		{Slot: 1}, {Prefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Slot: -1}, {Slot: 0}, {Slot: 1}, {Slot: 2},
+	}}
+	if !reflect.DeepEqual(a, want) || !a.NeedsVerifier() {
+		t.Errorf("NewAllow = %+v, want %+v", a, want)
+	}
+	if allowOf(t, "a.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}}).NeedsVerifier() {
+		t.Error("an address list needs the verifier")
+	}
+	for name, l := range map[string][]spec.AllowEntry{
+		"empty":          {},
+		"empty entry":    {{}},
+		"bad range":      {{IPs: []string{"192.0.2.1/24"}}},
+		"every address":  {{IPs: []string{"0.0.0.0/0"}}},
+		"mapped":         {{IPs: []string{"::ffff:192.0.2.0/120"}}},
+		"authorization":  {{Token: "A", Header: "Authorization"}},
+		"reserved":       {{Token: "A", Header: "Sg-Route"}},
+		"value as token": {{Token: "s3cr3t value"}},
+		"header alone":   {{Header: "X-Gate"}},
+	} {
+		if a, err := NewAllow("a.example.net", l); err == nil {
+			t.Errorf("%s: NewAllow = %+v", name, a)
+		} else if strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("%s: the error repeats the token: %v", name, err)
+		}
+	}
+	nine := make([]spec.AllowEntry, 9)
+	for i := range nine {
+		nine[i] = spec.AllowEntry{Token: fmt.Sprintf("T%d", i), Header: fmt.Sprintf("X-T%d", i)}
+	}
+	if _, err := NewAllow("a.example.net", nine); err == nil {
+		t.Error("nine token conditions accepted")
+	}
+}
+
+func TestCaddyConfigRefusesABadAllow(t *testing.T) {
+	ok := allowOf(t, "a.example.net", spec.AllowEntry{Token: "A"})
+	for name, tc := range map[string]struct {
+		r Route
+		o CaddyOptions
+	}{
+		"no verifier":    {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: ok}, CaddyOptions{EdgeSubnet: edge}},
+		"bad verifier":   {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: ok}, CaddyOptions{EdgeSubnet: edge, Verifier: "10.0.0.1"}},
+		"another route":  {Route{Domain: "b.example.net", Upstream: "sg-a:80", Allow: ok}, allowOptions()},
+		"no entry":       {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net"}}, allowOptions()},
+		"empty rule":     {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Slot: -1}}}}, allowOptions()},
+		"slot past end":  {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Slot: 0}}}}, allowOptions()},
+		"placeholder":    {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Slot: 0}}, TokenHeaders: []string{"X-{a}"}}}, allowOptions()},
+		"every address":  {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Prefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, Slot: -1}}}}, allowOptions()},
+		"unused header":  {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Slot: 0}}, TokenHeaders: []string{"Authorization", "X-Gate"}}}, allowOptions()},
+		"auth not first": {Route{Domain: "a.example.net", Upstream: "sg-a:80", Allow: &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Slot: 0}, {Slot: 1}}, TokenHeaders: []string{"X-Gate", "Authorization"}}}, allowOptions()},
+	} {
+		if _, err := CaddyConfig([]Route{tc.r}, tc.o); err == nil {
+			t.Errorf("%s: CaddyConfig succeeded", name)
+		}
+	}
+}
+
+// randomAllow is a list as Validate accepts one.
+func randomAllow(rng *rand.Rand) []spec.AllowEntry {
+	headers := []string{"", "", "X-Gate", "x-api-key", "X-Second-Gate"}
+	l := make([]spec.AllowEntry, 1+rng.IntN(5))
+	tokens := 0
+	for i := range l {
+		var e spec.AllowEntry
+		switch rng.IntN(3) {
+		case 0:
+			e.IPs = randomPrefixes(rng)
+		case 1:
+			e.Token = fmt.Sprintf("GATE_%d", rng.IntN(3))
+			e.Header = headers[rng.IntN(len(headers))]
+		default:
+			e.IPs = randomPrefixes(rng)
+			e.Token = fmt.Sprintf("GATE_%d", rng.IntN(3))
+			e.Header = headers[rng.IntN(len(headers))]
+		}
+		if e.Token != "" {
+			tokens++
+		}
+		l[i] = e
+	}
+	return l
+}
+
+func randomPrefixes(rng *rand.Rand) []string {
+	var out []string
+	seen := map[string]bool{}
+	for range 1 + rng.IntN(3) {
+		var p netip.Prefix
+		if rng.IntN(2) == 0 {
+			p = netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(1 + rng.IntN(220)), byte(rng.IntN(256)), byte(rng.IntN(256)), 0}), 8+rng.IntN(25)).Masked()
+		} else {
+			p = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, byte(rng.IntN(256)), byte(rng.IntN(256))}), 32+rng.IntN(97)).Masked()
+		}
+		if !seen[p.String()] {
+			seen[p.String()] = true
+			out = append(out, p.String())
+		}
+	}
+	return out
+}
+
+func stored(b []byte) model.Container {
+	return model.Container{Files: []model.File{{Path: CaddyConfigPath, Content: b}}}
+}
+
+// Random lists, with and without a fallback, logged paths and the public
+// route, come back from the stored config as they were written.
+func TestStoredRoutesReadsAllowBack(t *testing.T) {
+	rng := rand.New(rand.NewPCG(2026, 12))
+	for i := range 300 {
+		var want []Route
+		for j := range 1 + rng.IntN(4) {
+			d := fmt.Sprintf("r%d-%d.example.net", i, j)
+			r := Route{Domain: d, Upstream: fmt.Sprintf("sg-a-web%d:80", j), LogPaths: rng.IntN(2) == 0}
+			if rng.IntN(3) == 0 {
+				r.Fallback = fmt.Sprintf("sg-a-old%d:80", j)
+			}
+			if rng.IntN(4) != 0 {
+				r.Allow = allowOf(t, d, randomAllow(rng)...)
+			}
+			want = append(want, r)
+		}
+		o := CaddyOptions{EdgeSubnet: "172.31.0.0/24", TwoSlots: rng.IntN(2) == 0, Verifier: "172.31.0.1:7702"}
+		b, err := CaddyConfig(append([]Route{PublicRoute("sign-in.example.net", "172.31.0.1:7701")}, want...), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := StoredRoutes(stored(b))
+		if err != nil {
+			t.Fatalf("StoredRoutes: %v\n%s", err, b)
+		}
+		if len(got) != len(want)+1 || !reflect.DeepEqual(got[1:], want) {
+			t.Fatalf("StoredRoutes = %s\nwant %s", show(got), show(want))
+		}
+	}
+}
+
+func show(rs []Route) string {
+	var b strings.Builder
+	for _, r := range rs {
+		fmt.Fprintf(&b, "%+v", r)
+		if r.Allow != nil {
+			fmt.Fprintf(&b, " allow %+v", *r.Allow)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// A stored list that is not what SheerGlass writes is an error, never a
+// route without its list (or with less of it).
+func TestStoredRoutesRefusesAnAllowItCannotRead(t *testing.T) {
+	b, err := CaddyConfig(allowRoutes(t), allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StoredRoutes(stored(b)); err != nil {
+		t.Fatal(err)
+	}
+	type damage struct {
+		name string
+		do   func(cfg map[string]any)
+	}
+	routesOf := func(cfg map[string]any) []any { rs, _ := serverRoutes(cfg); return rs }
+	at := func(cfg map[string]any, domain string, k int) map[string]any {
+		n := 0
+		for _, r := range routesOf(cfg) {
+			if d, ok := routeDomain(r); ok && d == domain {
+				if n == k {
+					return r.(map[string]any)
+				}
+				n++
+			}
+		}
+		t.Fatalf("no route %d of %s", k, domain)
+		return nil
+	}
+	drop := func(cfg map[string]any, domain string, k int) {
+		r := at(cfg, domain, k)
+		rs := routesOf(cfg)
+		setServerRoutes(cfg, slices.DeleteFunc(rs, func(x any) bool {
+			m, _ := x.(map[string]any)
+			return reflect.ValueOf(m).Pointer() == reflect.ValueOf(r).Pointer()
+		}))
+	}
+	verifyRoute := func(cfg map[string]any, domain string) map[string]any {
+		var v map[string]any
+		eachObject(at(cfg, domain, 0), func(m map[string]any) {
+			if m["handler"] == "reverse_proxy" && m["handle_response"] != nil {
+				v = m
+			}
+		})
+		if v == nil {
+			t.Fatalf("%s has no subrequest", domain)
+		}
+		return v
+	}
+	for _, d := range []damage{
+		{"the 403 dropped", func(cfg map[string]any) { drop(cfg, "ips.example.net", 1) }},
+		{"the ips route dropped", func(cfg map[string]any) { drop(cfg, "ips.example.net", 0) }},
+		{"the verifier route dropped", func(cfg map[string]any) { drop(cfg, "bearer.example.net", 0) }},
+		{"a range widened", func(cfg map[string]any) {
+			m := at(cfg, "ips.example.net", 0)["match"].([]any)[0].(map[string]any)
+			m["client_ip"] = map[string]any{"ranges": []any{"0.0.0.0/0"}}
+		}},
+		{"remote_ip dropped", func(cfg map[string]any) {
+			delete(at(cfg, "ips.example.net", 0)["match"].([]any)[0].(map[string]any), "remote_ip")
+		}},
+		{"the declaration dropped", func(cfg map[string]any) {
+			eachObject(at(cfg, "mixed.example.net", 1), func(m map[string]any) { delete(m, allowVar) })
+		}},
+		{"a declared header changed", func(cfg map[string]any) {
+			eachObject(at(cfg, "mixed.example.net", 1), func(m map[string]any) {
+				if decl, ok := m[allowVar].(map[string]any); ok {
+					decl["headers"] = []any{"Authorization", "X-Other"}
+				}
+			})
+		}},
+		{"a declared address entry dropped", func(cfg map[string]any) {
+			eachObject(at(cfg, "mixed.example.net", 1), func(m map[string]any) {
+				if decl, ok := m[allowVar].(map[string]any); ok {
+					decl["entries"] = slices.Delete(decl["entries"].([]any), 1, 2)
+				}
+			})
+		}},
+		{"the 200 opened to every status", func(cfg map[string]any) {
+			hr := verifyRoute(cfg, "bearer.example.net")["handle_response"].([]any)
+			delete(hr[0].(map[string]any), "match")
+		}},
+		{"the token header not deleted", func(cfg map[string]any) {
+			eachObject(at(cfg, "header.example.net", 0), func(m map[string]any) {
+				if m["handler"] == "reverse_proxy" && m["handle_response"] == nil {
+					req := m["headers"].(map[string]any)["request"].(map[string]any)
+					req["delete"] = slices.DeleteFunc(req["delete"].([]any), func(x any) bool { return x == "X-Gate" })
+				}
+			})
+		}},
+		{"the errors routes dropped", func(cfg map[string]any) { delete(server(cfg), "errors") }},
+		{"a stray route between", func(cfg map[string]any) {
+			rs := routesOf(cfg)
+			i := slices.IndexFunc(rs, func(x any) bool { d, _ := routeDomain(x); return d == "ips.example.net" })
+			stray := map[string]any{"match": []any{map[string]any{"host": []any{"ips.example.net"}}},
+				"handle": []any{map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]any{"dial": "sg-shop-web:8080"}}}}}
+			setServerRoutes(cfg, slices.Insert(rs, i, any(stray)))
+		}},
+		{"a host split in two", func(cfg map[string]any) {
+			rs := routesOf(cfg)
+			i := slices.IndexFunc(rs, func(x any) bool { d, _ := routeDomain(x); return d == "ips.example.net" })
+			r := rs[i]
+			rs = slices.Delete(rs, i, i+1)
+			setServerRoutes(cfg, slices.Insert(rs, len(rs)-1, r))
+		}},
+	} {
+		var cfg map[string]any
+		if err := decodeNumbers(b, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		d.do(cfg)
+		damaged, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := StoredRoutes(stored(damaged)); err == nil {
+			t.Errorf("%s: StoredRoutes = %s", d.name, show(got))
+		}
+	}
+}
+
+// A held app keeps its live route with its list whole: the list's routes,
+// its 403 and the errors routes the verifier's 403 needs, even when the new
+// config has no list (nor any verifier) at all.
+func TestHeldAppKeepsItsAllow(t *testing.T) {
+	gated := Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80",
+		Allow: allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}}, spec.AllowEntry{Token: "GATE"})}
+	live, err := CaddyConfig([]Route{gated, {Domain: "crm.example.net", Upstream: "sg-acme-crm-web:80"}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, now := range map[string][]Route{
+		"list dropped":   {{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080"}, {Domain: "crm.example.net", Upstream: "sg-acme-crm-web:9000"}},
+		"domain dropped": {{Domain: "crm.example.net", Upstream: "sg-acme-crm-web:9000"}},
+	} {
+		conf, err := CaddyConfig(now, CaddyOptions{EdgeSubnet: edge, TwoSlots: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := KeepRoutes(conf, live, func(h string) bool { return h == "sg-erin-shop-web" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := StoredRoutes(stored(got))
+		if err != nil {
+			t.Fatalf("%s: the kept config does not read back: %v", name, err)
+		}
+		i := slices.IndexFunc(rs, func(r Route) bool { return r.Domain == "shop.example.net" })
+		if i < 0 || !reflect.DeepEqual(rs[i], gated) {
+			t.Errorf("%s: shop is %s, want its live route with its list", name, show(rs))
+		}
+		if j := slices.IndexFunc(rs, func(r Route) bool { return r.Domain == "crm.example.net" }); j < 0 || rs[j].Upstream != "sg-acme-crm-web:9000" {
+			t.Errorf("%s: crm is %s, want the new config's", name, show(rs))
+		}
+	}
+	// A held app whose new route has a list keeps its live one without.
+	open, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80"}}, CaddyOptions{EdgeSubnet: edge, TwoSlots: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := CaddyConfig([]Route{gated}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := KeepRoutes(conf, open, func(h string) bool { return h == "sg-erin-shop-web" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := StoredRoutes(stored(got)); err != nil || len(rs) != 1 || rs[0].Allow != nil {
+		t.Errorf("held app with a new list: %s, %v; want its live route", show(rs), err)
+	}
+}

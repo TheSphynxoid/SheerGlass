@@ -12,11 +12,14 @@ import (
 // KeepRoutes is Caddy's config conf (CaddyConfig's) with the routes of the
 // apps a node holds back as they are live: a domain whose new route dials a
 // held container keeps all it has in live, the config Caddy runs now (its
-// route, its redirect to https, whether its paths are logged), and a
-// domain of live routed to a held container that conf no longer has stays
-// so. A held app is left as it was (runtime/docker), and so is the way to
-// it: its old containers keep serving where they did. held reports whether
-// a dialled host is a held app's container. The other routes are conf's.
+// route, its redirect to https, its list with its 403, whether its paths
+// are logged), and a domain of live routed to a held container that conf
+// no longer has stays so. A kept list that asks the verifier keeps live's
+// errors routes too when conf has none, so that the verifier's absence
+// stays its 403. A held app is left as it was (runtime/docker), and so is
+// the way to it: its old containers keep serving where they did. held
+// reports whether a dialled host is a held app's container. The other
+// routes are conf's.
 func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) {
 	var cfg, old map[string]any
 	if err := decodeNumbers(conf, &cfg); err != nil {
@@ -102,6 +105,11 @@ func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) 
 	}
 	out = slices.Insert(out, end, extra...)
 	setServerRoutes(cfg, out)
+	if s := server(cfg); s["errors"] == nil && asksVerifier(out) {
+		if errs := server(old)["errors"]; errs != nil {
+			s["errors"] = errs
+		}
+	}
 	// Whether each kept domain's paths are logged, as live has it.
 	loud, _ := serverLoggers(cfg)
 	liveLoud, _ := serverLoggers(old)
@@ -214,33 +222,64 @@ func serverRoutes(cfg map[string]any) ([]any, bool) {
 func setServerRoutes(cfg map[string]any, routes []any) { server(cfg)["routes"] = routes }
 
 // proxyRoute is r's domain and the upstreams it dials, when r is a domain's
-// route to its upstreams.
+// route to its upstreams: its proxy, an entry of its list, or the
+// verifier's route, which dials the app once the verifier admitted (the
+// verifier's own address is not among the dials).
 func proxyRoute(r any) (domain string, dials []string, ok bool) {
+	domain, ok = routeDomain(r)
+	if !ok {
+		return "", nil, false
+	}
 	m, _ := r.(map[string]any)
-	match, _ := m["match"].([]any)
-	if len(match) != 1 {
-		return "", nil, false
-	}
-	mm, _ := match[0].(map[string]any)
-	hosts, _ := mm["host"].([]any)
-	if len(mm) != 1 || len(hosts) != 1 {
-		return "", nil, false
-	}
-	domain, _ = hosts[0].(string)
-	handle, _ := m["handle"].([]any)
-	if len(handle) != 1 {
-		return "", nil, false
-	}
-	h, _ := handle[0].(map[string]any)
-	if h["handler"] != "reverse_proxy" {
-		return "", nil, false
-	}
-	ups, _ := h["upstreams"].([]any)
-	for _, u := range ups {
-		um, _ := u.(map[string]any)
-		if d, _ := um["dial"].(string); d != "" {
-			dials = append(dials, d)
+	dials = appDials(m["handle"])
+	return domain, dials, len(dials) > 0
+}
+
+// appDials are the upstreams the reverse_proxy handlers in v dial, at any
+// depth (subroutes, a verifier's answer), but the verifier's.
+func appDials(v any) []string {
+	var out []string
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			out = append(out, appDials(e)...)
+		}
+	case map[string]any:
+		if x["handler"] == "reverse_proxy" {
+			if hr, ok := x["handle_response"]; ok {
+				return appDials(hr) // the verifier's subrequest: the app is in its answer
+			}
+			ups, _ := x["upstreams"].([]any)
+			for _, u := range ups {
+				um, _ := u.(map[string]any)
+				if d, _ := um["dial"].(string); d != "" {
+					out = append(out, d)
+				}
+			}
+			return out
+		}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			out = append(out, appDials(x[k])...)
 		}
 	}
-	return domain, dials, domain != ""
+	return out
+}
+
+// asksVerifier reports whether a route of rs sends requests to the
+// verifier.
+func asksVerifier(v any) bool {
+	switch x := v.(type) {
+	case []any:
+		return slices.ContainsFunc(x, asksVerifier)
+	case map[string]any:
+		if x["handler"] == "vars" && x[verifyVar] == "1" {
+			return true
+		}
+		for _, e := range x {
+			if asksVerifier(e) {
+				return true
+			}
+		}
+	}
+	return false
 }

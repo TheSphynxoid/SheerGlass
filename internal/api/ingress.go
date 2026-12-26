@@ -233,7 +233,7 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
 		if damaged[app] != nil {
-			for _, e := range ingress.Exposures(a, nil) {
+			for _, e := range ingress.ExposedDomains(a) {
 				out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route})
 			}
 			continue
@@ -251,7 +251,7 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 		// fragment holds the old name, its record the new) and until it is
 		// confirmed (the fragment holds the new name, its PriorName the old).
 		fallback := map[string]string{}
-		for _, e := range ingress.Exposures(a, func(sn string) string {
+		exps, err := ingress.Exposures(a, func(sn string) string {
 			i := labelled(&f, resolve.LabelService, sn)
 			if i < 0 {
 				return ""
@@ -267,7 +267,11 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 				return pending[c.Name]
 			}
 			return c.Name
-		}) {
+		})
+		if err != nil {
+			return nil, fmt.Errorf("spec of %s: %w", app, err)
+		}
+		for _, e := range exps {
 			i := labelled(&f, resolve.LabelService, e.Service)
 			if i < 0 || len(f.Containers[i].Networks) == 0 {
 				continue // not on this node (refused at deploy)
@@ -337,7 +341,7 @@ func publicHostTaken(snap *settings.Snapshot, domain, app string) string {
 // apps' routes through all, a handle on every app (bound to a deploy's
 // transaction, or not).
 func (s *Service) checkExposed(ctx context.Context, tx *store.Store, by Actor, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node, ingID string) (string, error) {
-	exps := ingress.Exposures(a, nil)
+	exps := ingress.ExposedDomains(a)
 	if len(exps) == 0 {
 		return "", nil
 	}
@@ -709,7 +713,7 @@ func (s *Service) publishAssigned(ctx context.Context, org, app, deployment stri
 // domains lists a's exposed domains.
 func domains(a *spec.App) []string {
 	var out []string
-	for _, e := range ingress.Exposures(a, nil) {
+	for _, e := range ingress.ExposedDomains(a) {
 		out = append(out, e.Route.Domain)
 	}
 	return out

@@ -498,6 +498,8 @@ func TestRouteChangeReloadsWithoutRestart(t *testing.T) {
 			t.Errorf("%s reached Caddy's logs:\n%s", k, logs)
 		}
 	}
+	// A list turned on, changed and turned off: reloads, never a restart.
+	r.listOnChangeOff(t)
 }
 
 // TestFallbackUpstreamAcrossRename: a route whose upstream is a name

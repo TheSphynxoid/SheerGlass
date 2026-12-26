@@ -30,7 +30,7 @@ func TestKeepRoutesOfHeldApps(t *testing.T) {
 		{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80"},
 		{Domain: "old.example.net", Upstream: "sg-erin-shop-web:81"},
 		{Domain: "crm.example.net", Upstream: "sg-acme-crm-web:80"},
-	}, edge, false)
+	}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestKeepRoutesOfHeldApps(t *testing.T) {
 		{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080"},
 		{Domain: "new.example.net", Upstream: "sg-erin-shop-api:80"},
 		{Domain: "crm.example.net", Upstream: "sg-acme-crm-web:9000"},
-	}, edge, false)
+	}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +76,11 @@ func TestKeepRoutesKeepsTheWholeRoute(t *testing.T) {
 	live, err := CaddyConfig([]Route{
 		{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", LogPaths: true},
 		{Domain: "old.example.net", Upstream: "sg-erin-shop-web:81", HTTPSOnly: true, LogPaths: true},
-	}, edge, false)
+	}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conf, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080"}}, edge, false)
+	conf, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080"}}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}

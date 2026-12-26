@@ -1,67 +1,311 @@
 package ingress
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
 
+// errNotOurs is a stored configuration's route SheerGlass did not write.
+var errNotOurs = errors.New("ingress: a route of sg-caddy's configuration is not one SheerGlass writes")
+
 // StoredRoutes reads back the routes that CaddyConfig wrote in c, a stored
-// sg-caddy. The public entry's route is among them, without its HTTPSOnly.
+// sg-caddy, each with its list. The public entry's route is among them,
+// without its HTTPSOnly. A list is read back whole or not at all: its
+// routes are written again from what was read and must be what c holds,
+// so that a list SheerGlass did not write (a route of it missing, a range
+// widened, a header no longer deleted) is an error, never a route with
+// less of its list or none.
 func StoredRoutes(c model.Container) ([]Route, error) {
 	i := slices.IndexFunc(c.Files, func(f model.File) bool { return f.Path == CaddyConfigPath })
 	if i < 0 {
 		return nil, errors.New("ingress: sg-caddy has no configuration")
 	}
-	var cfg struct {
-		Apps struct {
-			HTTP struct {
-				Servers map[string]struct {
-					Logs struct {
-						Names map[string]any `json:"logger_names"`
-					} `json:"logs"`
-					Routes []struct {
-						Match []struct {
-							Host []string `json:"host"`
-						} `json:"match"`
-						Handle []struct {
-							Handler   string `json:"handler"`
-							Upstreams []struct {
-								Dial string `json:"dial"`
-							} `json:"upstreams"`
-						} `json:"handle"`
-					} `json:"routes"`
-				} `json:"servers"`
-			} `json:"http"`
-		} `json:"apps"`
-	}
-	if err := json.Unmarshal(c.Files[i].Content, &cfg); err != nil {
+	var cfg map[string]any
+	if err := decodeNumbers(c.Files[i].Content, &cfg); err != nil {
 		return nil, err
 	}
-	srv, ok := cfg.Apps.HTTP.Servers[serverName]
-	if !ok {
+	srv := server(cfg)
+	if srv == nil {
 		return nil, errors.New("ingress: sg-caddy's configuration has no server")
 	}
+	rs, _ := srv["routes"].([]any)
+	loud, _ := serverLoggers(cfg)
+	var trusted []string
+	tp, _ := srv["trusted_proxies"].(map[string]any)
+	ranges, _ := tp["ranges"].([]any)
+	for _, r := range ranges {
+		s, ok := r.(string)
+		if !ok {
+			return nil, errNotOurs
+		}
+		trusted = append(trusted, s)
+	}
 	var out []Route
-	for _, r := range srv.Routes {
-		if len(r.Handle) != 1 || r.Handle[0].Handler != "reverse_proxy" {
+	read := map[string]bool{}
+	verifies := false
+	for i := 0; i < len(rs); {
+		d, ok := routeDomain(rs[i])
+		if !ok {
+			i++
 			continue
 		}
-		up := r.Handle[0].Upstreams
-		if len(r.Match) != 1 || len(r.Match[0].Host) != 1 || len(up) < 1 || len(up) > 2 {
-			return nil, errors.New("ingress: a route of sg-caddy's configuration is not one SheerGlass writes")
+		j := i + 1
+		for j < len(rs) {
+			if e, ok := routeDomain(rs[j]); !ok || e != d {
+				break
+			}
+			j++
 		}
-		_, loud := srv.Logs.Names[r.Match[0].Host[0]]
-		rt := Route{Domain: r.Match[0].Host[0], Upstream: up[0].Dial, LogPaths: loud}
-		if len(up) == 2 {
-			rt.Fallback = up[1].Dial
+		// A domain's routes stand together: Caddy's first matching route
+		// wins, so one apart from the others would change what they do.
+		if read[d] {
+			return nil, fmt.Errorf("ingress: sg-caddy's configuration routes %s in two places", d)
 		}
+		read[d] = true
+		rt, ok, err := readGroup(d, rs[i:j], trusted, loud)
+		if err != nil {
+			return nil, err
+		}
+		i = j
+		if !ok {
+			continue
+		}
+		verifies = verifies || rt.Allow.NeedsVerifier()
 		out = append(out, rt)
 	}
+	// What makes the verifier's absence the list's 403.
+	if errs, ok := srv["errors"]; ok || verifies {
+		if !jsonSame(errs, map[string]any{"routes": errorRoutes()}) {
+			return nil, errors.New("ingress: sg-caddy's configuration has errors routes SheerGlass does not write")
+		}
+	}
 	return out, nil
+}
+
+// readGroup reads domain d's routes rs; ok is false for a domain routed
+// nowhere (a redirect alone).
+func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route, bool, error) {
+	body := rs
+	// The redirect to https of the public route (HTTPSOnly): not read back.
+	for len(body) > 0 && isRedirect(body[0]) {
+		body = body[1:]
+	}
+	if len(body) == 0 {
+		return Route{}, false, nil
+	}
+	_, logged := loud[d]
+	if len(body) == 1 {
+		if proxy, ok := plainProxy(body[0], d); ok {
+			rt, err := fromProxy(d, proxy)
+			rt.LogPaths = logged
+			return rt, err == nil, err
+		}
+	}
+	// A route with a list: its entries of addresses alone, the verifier's
+	// route when an entry has a token, the 403.
+	var proxy map[string]any
+	var ipsRules []AllowRule
+	var decl *allowDecl
+	routeID, verifier := d, ""
+	for k, r := range body[:len(body)-1] {
+		m, _ := r.(map[string]any)
+		handle, _ := m["handle"].([]any)
+		if len(handle) != 1 {
+			return Route{}, false, errNotOurs
+		}
+		h, _ := handle[0].(map[string]any)
+		switch h["handler"] {
+		case "reverse_proxy":
+			match, _ := m["match"].([]any)
+			if len(match) != 1 {
+				return Route{}, false, errNotOurs
+			}
+			mm, _ := match[0].(map[string]any)
+			ci, _ := mm["client_ip"].(map[string]any)
+			ranges, _ := ci["ranges"].([]any)
+			rule := AllowRule{Slot: -1}
+			for _, s := range ranges {
+				p, ok := s.(string)
+				if !ok {
+					return Route{}, false, errNotOurs
+				}
+				pp, err := netip.ParsePrefix(p)
+				if err != nil {
+					return Route{}, false, errNotOurs
+				}
+				rule.Prefixes = append(rule.Prefixes, pp)
+			}
+			ipsRules = append(ipsRules, rule)
+			proxy = h
+		case "subroute":
+			if k != len(body)-2 {
+				return Route{}, false, errNotOurs
+			}
+			var err error
+			if decl, routeID, verifier, proxy, err = readVerify(h); err != nil {
+				return Route{}, false, err
+			}
+		default:
+			return Route{}, false, errNotOurs
+		}
+	}
+	if proxy == nil {
+		return Route{}, false, errNotOurs
+	}
+	rt, err := fromProxy(d, proxy)
+	if err != nil {
+		return Route{}, false, err
+	}
+	rt.LogPaths = logged
+	if decl != nil {
+		if rt.Allow, err = decl.allow(routeID); err != nil {
+			return Route{}, false, errNotOurs
+		}
+	} else {
+		rt.Allow = &Allow{RouteID: d, Entries: ipsRules}
+	}
+	if err := rt.Allow.check(d); err != nil {
+		return Route{}, false, errNotOurs
+	}
+	// Written again from what was read, it must be what is stored.
+	if !jsonSame(routeGroup(rt, trusted, verifier), body) {
+		return Route{}, false, errNotOurs
+	}
+	return rt, true, nil
+}
+
+// readVerify reads the verifier's subroute h: the list it declares, the
+// route id it sends, the verifier's address and the proxy to the app.
+func readVerify(h map[string]any) (*allowDecl, string, string, map[string]any, error) {
+	fail := func() (*allowDecl, string, string, map[string]any, error) { return nil, "", "", nil, errNotOurs }
+	routes, _ := h["routes"].([]any)
+	if len(routes) != 3 {
+		return fail()
+	}
+	first, _ := routes[0].(map[string]any)
+	fh, _ := first["handle"].([]any)
+	if len(fh) != 1 {
+		return fail()
+	}
+	vars, _ := fh[0].(map[string]any)
+	raw, err := json.Marshal(vars[allowVar])
+	if err != nil || vars[allowVar] == nil {
+		return fail()
+	}
+	var decl allowDecl
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&decl) != nil {
+		return fail()
+	}
+	last, _ := routes[2].(map[string]any)
+	lh, _ := last["handle"].([]any)
+	if len(lh) != 1 {
+		return fail()
+	}
+	check, _ := lh[0].(map[string]any)
+	ups, _ := check["upstreams"].([]any)
+	if len(ups) != 1 {
+		return fail()
+	}
+	up, _ := ups[0].(map[string]any)
+	verifier, _ := up["dial"].(string)
+	hdrs, _ := check["headers"].(map[string]any)
+	req, _ := hdrs["request"].(map[string]any)
+	set, _ := req["set"].(map[string]any)
+	ids, _ := set["Sg-Route"].([]any)
+	if len(ids) != 1 {
+		return fail()
+	}
+	routeID, _ := ids[0].(string)
+	hr, _ := check["handle_response"].([]any)
+	if len(hr) == 0 {
+		return fail()
+	}
+	ok, _ := hr[0].(map[string]any)
+	okRoutes, _ := ok["routes"].([]any)
+	if len(okRoutes) != 1 {
+		return fail()
+	}
+	okRoute, _ := okRoutes[0].(map[string]any)
+	okHandle, _ := okRoute["handle"].([]any)
+	if len(okHandle) != 2 {
+		return fail()
+	}
+	proxy, _ := okHandle[1].(map[string]any)
+	if routeID == "" || verifier == "" || proxy == nil {
+		return fail()
+	}
+	return &decl, routeID, verifier, proxy, nil
+}
+
+// plainProxy is the reverse_proxy of r when r is a route without a list: a
+// match on host d alone and the proxy.
+func plainProxy(r any, d string) (map[string]any, bool) {
+	m, _ := r.(map[string]any)
+	match, _ := m["match"].([]any)
+	handle, _ := m["handle"].([]any)
+	if len(match) != 1 || len(handle) != 1 {
+		return nil, false
+	}
+	mm, _ := match[0].(map[string]any)
+	hosts, _ := mm["host"].([]any)
+	if len(mm) != 1 || len(hosts) != 1 || hosts[0] != d {
+		return nil, false
+	}
+	h, _ := handle[0].(map[string]any)
+	if h["handler"] != "reverse_proxy" || h["handle_response"] != nil {
+		return nil, false
+	}
+	return h, true
+}
+
+// fromProxy is the route to domain d that proxy dials.
+func fromProxy(d string, proxy map[string]any) (Route, error) {
+	ups, _ := proxy["upstreams"].([]any)
+	if len(ups) < 1 || len(ups) > 2 {
+		return Route{}, errNotOurs
+	}
+	var dials []string
+	for _, u := range ups {
+		um, _ := u.(map[string]any)
+		dial, _ := um["dial"].(string)
+		if dial == "" {
+			return Route{}, errNotOurs
+		}
+		dials = append(dials, dial)
+	}
+	rt := Route{Domain: d, Upstream: dials[0]}
+	if len(dials) == 2 {
+		rt.Fallback = dials[1]
+	}
+	return rt, nil
+}
+
+// isRedirect reports whether r is a domain's redirect to https.
+func isRedirect(r any) bool {
+	m, _ := r.(map[string]any)
+	handle, _ := m["handle"].([]any)
+	if len(handle) != 1 {
+		return false
+	}
+	h, _ := handle[0].(map[string]any)
+	return h["handler"] == "static_response" && fmt.Sprint(h["status_code"]) == "308"
+}
+
+// jsonSame reports whether a and b encode alike: a part of a config as
+// CaddyConfig builds it, and as it was decoded from a stored one.
+func jsonSame(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
 // Dials reports whether r sends requests to container.

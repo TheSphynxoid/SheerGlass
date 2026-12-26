@@ -25,7 +25,7 @@ const testEdge = "10.0.10.0/24"
 // container.
 func caddyOn(t *testing.T, root, image string, routes, live []ingress.Route) (model.Container, container.Summary, mount.Mount) {
 	t.Helper()
-	conf, err := ingress.CaddyConfig(routes, testEdge, false)
+	conf, err := ingress.CaddyConfig(routes, ingress.CaddyOptions{EdgeSubnet: testEdge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func caddyOn(t *testing.T, root, image string, routes, live []ingress.Route) (mo
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	liveConf, err := ingress.CaddyConfig(live, testEdge, false)
+	liveConf, err := ingress.CaddyConfig(live, ingress.CaddyOptions{EdgeSubnet: testEdge})
 	if err != nil {
 		t.Fatal(err)
 	}

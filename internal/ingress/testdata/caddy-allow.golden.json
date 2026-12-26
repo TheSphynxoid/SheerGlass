@@ -1,0 +1,1173 @@
+{
+  "admin": {
+    "listen": "localhost:2019"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "sheerglass": {
+          "automatic_https": {
+            "disable": true
+          },
+          "client_ip_headers": [
+            "CF-Connecting-IP"
+          ],
+          "errors": {
+            "routes": [
+              {
+                "handle": [
+                  {
+                    "body": "Forbidden\n",
+                    "handler": "static_response",
+                    "headers": {
+                      "Content-Type": [
+                        "text/plain; charset=utf-8"
+                      ]
+                    },
+                    "status_code": 403
+                  }
+                ],
+                "match": [
+                  {
+                    "vars": {
+                      "sg_verify": [
+                        "1"
+                      ]
+                    }
+                  }
+                ],
+                "terminal": true
+              },
+              {
+                "handle": [
+                  {
+                    "handler": "static_response",
+                    "status_code": "{http.error.status_code}"
+                  }
+                ]
+              }
+            ]
+          },
+          "idle_timeout": "5m",
+          "listen": [
+            ":80"
+          ],
+          "logs": {
+            "logger_names": {
+              "mixed.example.net": "paths"
+            }
+          },
+          "read_header_timeout": "1m",
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "headers",
+                  "request": {
+                    "delete": [
+                      "CF-Connecting-IP",
+                      "Cf-*"
+                    ]
+                  }
+                }
+              ],
+              "match": [
+                {
+                  "not": [
+                    {
+                      "remote_ip": {
+                        "ranges": [
+                          "10.254.254.2/32",
+                          "10.254.254.5/32"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "handle": [
+                {
+                  "flush_interval": -1,
+                  "handler": "reverse_proxy",
+                  "headers": {
+                    "request": {
+                      "delete": [
+                        "True-Client-IP",
+                        "Forwarded",
+                        "X-Client-IP",
+                        "Cf_*",
+                        "X_forwarded_*",
+                        "X_real_ip",
+                        "True_client_ip",
+                        "X_client_ip"
+                      ],
+                      "set": {
+                        "X-Forwarded-For": [
+                          "{http.vars.client_ip}"
+                        ],
+                        "X-Real-IP": [
+                          "{http.vars.client_ip}"
+                        ]
+                      }
+                    }
+                  },
+                  "upstreams": [
+                    {
+                      "dial": "sg-shop-web:8080"
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "open.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "flush_interval": -1,
+                  "handler": "reverse_proxy",
+                  "headers": {
+                    "request": {
+                      "delete": [
+                        "True-Client-IP",
+                        "Forwarded",
+                        "X-Client-IP",
+                        "Cf_*",
+                        "X_forwarded_*",
+                        "X_real_ip",
+                        "True_client_ip",
+                        "X_client_ip"
+                      ],
+                      "set": {
+                        "X-Forwarded-For": [
+                          "{http.vars.client_ip}"
+                        ],
+                        "X-Real-IP": [
+                          "{http.vars.client_ip}"
+                        ]
+                      }
+                    }
+                  },
+                  "upstreams": [
+                    {
+                      "dial": "sg-shop-web:8080"
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "client_ip": {
+                    "ranges": [
+                      "203.0.113.0/24",
+                      "2001:db8::/48"
+                    ]
+                  },
+                  "host": [
+                    "ips.example.net"
+                  ],
+                  "remote_ip": {
+                    "ranges": [
+                      "10.254.254.2/32",
+                      "10.254.254.5/32"
+                    ]
+                  }
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "body": "Forbidden\n",
+                  "handler": "static_response",
+                  "headers": {
+                    "Content-Type": [
+                      "text/plain; charset=utf-8"
+                    ]
+                  },
+                  "status_code": 403
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "ips.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_allow": {
+                            "entries": [
+                              {
+                                "slot": 0
+                              }
+                            ],
+                            "headers": [
+                              "Authorization"
+                            ]
+                          },
+                          "sg_verify": "1",
+                          "sg_via": "other"
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_via": "entry"
+                        }
+                      ],
+                      "match": [
+                        {
+                          "remote_ip": {
+                            "ranges": [
+                              "10.254.254.2/32",
+                              "10.254.254.5/32"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handle_response": [
+                            {
+                              "match": {
+                                "status_code": [
+                                  200
+                                ]
+                              },
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "handler": "vars",
+                                      "sg_verify": "0"
+                                    },
+                                    {
+                                      "flush_interval": -1,
+                                      "handler": "reverse_proxy",
+                                      "headers": {
+                                        "request": {
+                                          "delete": [
+                                            "True-Client-IP",
+                                            "Forwarded",
+                                            "X-Client-IP",
+                                            "Cf_*",
+                                            "X_forwarded_*",
+                                            "X_real_ip",
+                                            "True_client_ip",
+                                            "X_client_ip",
+                                            "Authorization",
+                                            "Sg-*",
+                                            "Sg_*"
+                                          ],
+                                          "set": {
+                                            "X-Forwarded-For": [
+                                              "{http.vars.client_ip}"
+                                            ],
+                                            "X-Real-IP": [
+                                              "{http.vars.client_ip}"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "upstreams": [
+                                        {
+                                          "dial": "sg-shop-web:8080"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "body": "Forbidden\n",
+                                      "handler": "static_response",
+                                      "headers": {
+                                        "Content-Type": [
+                                          "text/plain; charset=utf-8"
+                                        ]
+                                      },
+                                      "status_code": 403
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          "handler": "reverse_proxy",
+                          "headers": {
+                            "request": {
+                              "delete": [
+                                "*"
+                              ],
+                              "set": {
+                                "Sg-Client": [
+                                  "{http.vars.client_ip}"
+                                ],
+                                "Sg-Route": [
+                                  "bearer.example.net"
+                                ],
+                                "Sg-Token-0": [
+                                  "{http.request.header.Authorization}"
+                                ],
+                                "Sg-Via": [
+                                  "{http.vars.sg_via}"
+                                ],
+                                "User-Agent": [
+                                  ""
+                                ]
+                              }
+                            }
+                          },
+                          "load_balancing": {
+                            "try_duration": "5s",
+                            "try_interval": "250ms"
+                          },
+                          "rewrite": {
+                            "method": "GET",
+                            "uri": "/v1/check?"
+                          },
+                          "transport": {
+                            "compression": false,
+                            "dial_timeout": "1s",
+                            "protocol": "http",
+                            "response_header_timeout": "2s"
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "10.254.254.1:7702"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "bearer.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "body": "Forbidden\n",
+                  "handler": "static_response",
+                  "headers": {
+                    "Content-Type": [
+                      "text/plain; charset=utf-8"
+                    ]
+                  },
+                  "status_code": 403
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "bearer.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_allow": {
+                            "entries": [
+                              {
+                                "slot": 0
+                              }
+                            ],
+                            "headers": [
+                              "X-Gate"
+                            ]
+                          },
+                          "sg_verify": "1",
+                          "sg_via": "other"
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_via": "entry"
+                        }
+                      ],
+                      "match": [
+                        {
+                          "remote_ip": {
+                            "ranges": [
+                              "10.254.254.2/32",
+                              "10.254.254.5/32"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handle_response": [
+                            {
+                              "match": {
+                                "status_code": [
+                                  200
+                                ]
+                              },
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "handler": "vars",
+                                      "sg_verify": "0"
+                                    },
+                                    {
+                                      "flush_interval": -1,
+                                      "handler": "reverse_proxy",
+                                      "headers": {
+                                        "request": {
+                                          "delete": [
+                                            "True-Client-IP",
+                                            "Forwarded",
+                                            "X-Client-IP",
+                                            "Cf_*",
+                                            "X_forwarded_*",
+                                            "X_real_ip",
+                                            "True_client_ip",
+                                            "X_client_ip",
+                                            "X-Gate",
+                                            "X_gate",
+                                            "Sg-*",
+                                            "Sg_*"
+                                          ],
+                                          "set": {
+                                            "X-Forwarded-For": [
+                                              "{http.vars.client_ip}"
+                                            ],
+                                            "X-Real-IP": [
+                                              "{http.vars.client_ip}"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "upstreams": [
+                                        {
+                                          "dial": "sg-shop-web:8080"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "body": "Forbidden\n",
+                                      "handler": "static_response",
+                                      "headers": {
+                                        "Content-Type": [
+                                          "text/plain; charset=utf-8"
+                                        ]
+                                      },
+                                      "status_code": 403
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          "handler": "reverse_proxy",
+                          "headers": {
+                            "request": {
+                              "delete": [
+                                "*"
+                              ],
+                              "set": {
+                                "Sg-Client": [
+                                  "{http.vars.client_ip}"
+                                ],
+                                "Sg-Route": [
+                                  "header.example.net"
+                                ],
+                                "Sg-Token-0": [
+                                  "{http.request.header.X-Gate}"
+                                ],
+                                "Sg-Via": [
+                                  "{http.vars.sg_via}"
+                                ],
+                                "User-Agent": [
+                                  ""
+                                ]
+                              }
+                            }
+                          },
+                          "load_balancing": {
+                            "try_duration": "5s",
+                            "try_interval": "250ms"
+                          },
+                          "rewrite": {
+                            "method": "GET",
+                            "uri": "/v1/check?"
+                          },
+                          "transport": {
+                            "compression": false,
+                            "dial_timeout": "1s",
+                            "protocol": "http",
+                            "response_header_timeout": "2s"
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "10.254.254.1:7702"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "header.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "body": "Forbidden\n",
+                  "handler": "static_response",
+                  "headers": {
+                    "Content-Type": [
+                      "text/plain; charset=utf-8"
+                    ]
+                  },
+                  "status_code": 403
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "header.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_allow": {
+                            "entries": [
+                              {
+                                "ips": [
+                                  "198.51.100.0/24"
+                                ],
+                                "slot": 0
+                              }
+                            ],
+                            "headers": [
+                              "Authorization"
+                            ]
+                          },
+                          "sg_verify": "1",
+                          "sg_via": "other"
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_via": "entry"
+                        }
+                      ],
+                      "match": [
+                        {
+                          "remote_ip": {
+                            "ranges": [
+                              "10.254.254.2/32",
+                              "10.254.254.5/32"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handle_response": [
+                            {
+                              "match": {
+                                "status_code": [
+                                  200
+                                ]
+                              },
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "handler": "vars",
+                                      "sg_verify": "0"
+                                    },
+                                    {
+                                      "flush_interval": -1,
+                                      "handler": "reverse_proxy",
+                                      "headers": {
+                                        "request": {
+                                          "delete": [
+                                            "True-Client-IP",
+                                            "Forwarded",
+                                            "X-Client-IP",
+                                            "Cf_*",
+                                            "X_forwarded_*",
+                                            "X_real_ip",
+                                            "True_client_ip",
+                                            "X_client_ip",
+                                            "Authorization",
+                                            "Sg-*",
+                                            "Sg_*"
+                                          ],
+                                          "set": {
+                                            "X-Forwarded-For": [
+                                              "{http.vars.client_ip}"
+                                            ],
+                                            "X-Real-IP": [
+                                              "{http.vars.client_ip}"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "upstreams": [
+                                        {
+                                          "dial": "sg-shop-web:8080"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "body": "Forbidden\n",
+                                      "handler": "static_response",
+                                      "headers": {
+                                        "Content-Type": [
+                                          "text/plain; charset=utf-8"
+                                        ]
+                                      },
+                                      "status_code": 403
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          "handler": "reverse_proxy",
+                          "headers": {
+                            "request": {
+                              "delete": [
+                                "*"
+                              ],
+                              "set": {
+                                "Sg-Client": [
+                                  "{http.vars.client_ip}"
+                                ],
+                                "Sg-Route": [
+                                  "and.example.net"
+                                ],
+                                "Sg-Token-0": [
+                                  "{http.request.header.Authorization}"
+                                ],
+                                "Sg-Via": [
+                                  "{http.vars.sg_via}"
+                                ],
+                                "User-Agent": [
+                                  ""
+                                ]
+                              }
+                            }
+                          },
+                          "load_balancing": {
+                            "try_duration": "5s",
+                            "try_interval": "250ms"
+                          },
+                          "rewrite": {
+                            "method": "GET",
+                            "uri": "/v1/check?"
+                          },
+                          "transport": {
+                            "compression": false,
+                            "dial_timeout": "1s",
+                            "protocol": "http",
+                            "response_header_timeout": "2s"
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "10.254.254.1:7702"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "and.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "body": "Forbidden\n",
+                  "handler": "static_response",
+                  "headers": {
+                    "Content-Type": [
+                      "text/plain; charset=utf-8"
+                    ]
+                  },
+                  "status_code": 403
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "and.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "flush_interval": -1,
+                  "handler": "reverse_proxy",
+                  "headers": {
+                    "request": {
+                      "delete": [
+                        "True-Client-IP",
+                        "Forwarded",
+                        "X-Client-IP",
+                        "Cf_*",
+                        "X_forwarded_*",
+                        "X_real_ip",
+                        "True_client_ip",
+                        "X_client_ip",
+                        "Authorization",
+                        "X-Gate",
+                        "X_gate",
+                        "Sg-*",
+                        "Sg_*"
+                      ],
+                      "set": {
+                        "X-Forwarded-For": [
+                          "{http.vars.client_ip}"
+                        ],
+                        "X-Real-IP": [
+                          "{http.vars.client_ip}"
+                        ]
+                      }
+                    }
+                  },
+                  "health_checks": {
+                    "passive": {
+                      "fail_duration": "1s",
+                      "max_fails": 1
+                    }
+                  },
+                  "load_balancing": {
+                    "selection_policy": {
+                      "policy": "first"
+                    },
+                    "try_duration": "5s"
+                  },
+                  "upstreams": [
+                    {
+                      "dial": "sg-shop-web:8080"
+                    },
+                    {
+                      "dial": "sg-shop-web-old:8080"
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "client_ip": {
+                    "ranges": [
+                      "192.0.2.0/24"
+                    ]
+                  },
+                  "host": [
+                    "mixed.example.net"
+                  ],
+                  "remote_ip": {
+                    "ranges": [
+                      "10.254.254.2/32",
+                      "10.254.254.5/32"
+                    ]
+                  }
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_allow": {
+                            "entries": [
+                              {
+                                "slot": 0
+                              },
+                              {
+                                "ips": [
+                                  "192.0.2.0/24"
+                                ],
+                                "slot": -1
+                              },
+                              {
+                                "slot": 1
+                              },
+                              {
+                                "ips": [
+                                  "198.51.100.0/24"
+                                ],
+                                "slot": 0
+                              }
+                            ],
+                            "headers": [
+                              "Authorization",
+                              "X-Gate"
+                            ]
+                          },
+                          "sg_verify": "1",
+                          "sg_via": "other"
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handler": "vars",
+                          "sg_via": "entry"
+                        }
+                      ],
+                      "match": [
+                        {
+                          "remote_ip": {
+                            "ranges": [
+                              "10.254.254.2/32",
+                              "10.254.254.5/32"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "handle_response": [
+                            {
+                              "match": {
+                                "status_code": [
+                                  200
+                                ]
+                              },
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "handler": "vars",
+                                      "sg_verify": "0"
+                                    },
+                                    {
+                                      "flush_interval": -1,
+                                      "handler": "reverse_proxy",
+                                      "headers": {
+                                        "request": {
+                                          "delete": [
+                                            "True-Client-IP",
+                                            "Forwarded",
+                                            "X-Client-IP",
+                                            "Cf_*",
+                                            "X_forwarded_*",
+                                            "X_real_ip",
+                                            "True_client_ip",
+                                            "X_client_ip",
+                                            "Authorization",
+                                            "X-Gate",
+                                            "X_gate",
+                                            "Sg-*",
+                                            "Sg_*"
+                                          ],
+                                          "set": {
+                                            "X-Forwarded-For": [
+                                              "{http.vars.client_ip}"
+                                            ],
+                                            "X-Real-IP": [
+                                              "{http.vars.client_ip}"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "health_checks": {
+                                        "passive": {
+                                          "fail_duration": "1s",
+                                          "max_fails": 1
+                                        }
+                                      },
+                                      "load_balancing": {
+                                        "selection_policy": {
+                                          "policy": "first"
+                                        },
+                                        "try_duration": "5s"
+                                      },
+                                      "upstreams": [
+                                        {
+                                          "dial": "sg-shop-web:8080"
+                                        },
+                                        {
+                                          "dial": "sg-shop-web-old:8080"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "routes": [
+                                {
+                                  "handle": [
+                                    {
+                                      "body": "Forbidden\n",
+                                      "handler": "static_response",
+                                      "headers": {
+                                        "Content-Type": [
+                                          "text/plain; charset=utf-8"
+                                        ]
+                                      },
+                                      "status_code": 403
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          "handler": "reverse_proxy",
+                          "headers": {
+                            "request": {
+                              "delete": [
+                                "*"
+                              ],
+                              "set": {
+                                "Sg-Client": [
+                                  "{http.vars.client_ip}"
+                                ],
+                                "Sg-Route": [
+                                  "mixed.example.net"
+                                ],
+                                "Sg-Token-0": [
+                                  "{http.request.header.Authorization}"
+                                ],
+                                "Sg-Token-1": [
+                                  "{http.request.header.X-Gate}"
+                                ],
+                                "Sg-Via": [
+                                  "{http.vars.sg_via}"
+                                ],
+                                "User-Agent": [
+                                  ""
+                                ]
+                              }
+                            }
+                          },
+                          "load_balancing": {
+                            "try_duration": "5s",
+                            "try_interval": "250ms"
+                          },
+                          "rewrite": {
+                            "method": "GET",
+                            "uri": "/v1/check?"
+                          },
+                          "transport": {
+                            "compression": false,
+                            "dial_timeout": "1s",
+                            "protocol": "http",
+                            "response_header_timeout": "2s"
+                          },
+                          "upstreams": [
+                            {
+                              "dial": "10.254.254.1:7702"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "mixed.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "body": "Forbidden\n",
+                  "handler": "static_response",
+                  "headers": {
+                    "Content-Type": [
+                      "text/plain; charset=utf-8"
+                    ]
+                  },
+                  "status_code": 403
+                }
+              ],
+              "match": [
+                {
+                  "host": [
+                    "mixed.example.net"
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 404
+                }
+              ]
+            }
+          ],
+          "trusted_proxies": {
+            "ranges": [
+              "10.254.254.2/32",
+              "10.254.254.5/32"
+            ],
+            "source": "static"
+          }
+        }
+      }
+    }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "encoder": {
+          "fields": {
+            "request>headers": {
+              "filter": "delete"
+            },
+            "request>uri": {
+              "filter": "delete"
+            },
+            "resp_headers>Location": {
+              "filter": "delete"
+            }
+          },
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          }
+        },
+        "exclude": [
+          "http.log.access.paths"
+        ]
+      },
+      "paths": {
+        "encoder": {
+          "fields": {
+            "request>headers": {
+              "filter": "delete"
+            }
+          },
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          }
+        },
+        "include": [
+          "http.log.access.paths"
+        ]
+      }
+    }
+  }
+}

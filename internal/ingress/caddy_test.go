@@ -25,8 +25,12 @@ func galerieRoutes(t *testing.T) []Route {
 	if err != nil {
 		t.Fatal(err)
 	}
+	exps, err := Exposures(a, func(sn string) string { return "sg-galerie-" + sn })
+	if err != nil {
+		t.Fatal(err)
+	}
 	var routes []Route
-	for _, e := range Exposures(a, func(sn string) string { return "sg-galerie-" + sn }) {
+	for _, e := range exps {
 		routes = append(routes, e.Route)
 	}
 	if len(routes) != 1 || routes[0] != (Route{Domain: "galerie.example.net", Upstream: "sg-galerie-caddy:80"}) {
@@ -36,7 +40,7 @@ func galerieRoutes(t *testing.T) []Route {
 }
 
 func TestCaddyGolden(t *testing.T) {
-	got, err := CaddyConfig(galerieRoutes(t), edge, false)
+	got, err := CaddyConfig(galerieRoutes(t), CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +85,7 @@ func decode(t *testing.T, b []byte) map[string]any {
 
 func TestNoTimeoutsAndNoBuffering(t *testing.T) {
 	routes := append(galerieRoutes(t), Route{Domain: "b.example.test", Upstream: "sg-b-web:8080", LogPaths: true})
-	b, err := CaddyConfig(routes, edge, false)
+	b, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +154,7 @@ func TestNoRedirectTargetInQuietLogs(t *testing.T) {
 		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},
 		{Domain: "loud.example.test", Upstream: "sg-l-web:80", LogPaths: true},
 	}
-	b, err := CaddyConfig(routes, edge, false)
+	b, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +174,7 @@ func TestNoRedirectTargetInQuietLogs(t *testing.T) {
 // Cloudflare sets, reach an upstream from cloudflared only: from any other
 // peer (another app's container on the app's network) they are deleted.
 func TestCloudflareIdentityOnlyFromCloudflared(t *testing.T) {
-	b, err := CaddyConfig([]Route{{Domain: "a.example.test", Upstream: "sg-a-web:80"}}, edge, false)
+	b, err := CaddyConfig([]Route{{Domain: "a.example.test", Upstream: "sg-a-web:80"}}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +195,7 @@ func TestNoURIInLogsByDefault(t *testing.T) {
 		{Domain: "quiet.example.test", Upstream: "sg-q-web:80"},
 		{Domain: "loud.example.test", Upstream: "sg-l-web:80", LogPaths: true},
 	}
-	b, err := CaddyConfig(routes, edge, false)
+	b, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +220,7 @@ func TestNoURIInLogsByDefault(t *testing.T) {
 	}
 
 	// Without LogPaths routes there is no paths log at all.
-	b, err = CaddyConfig(routes[:1], edge, false)
+	b, err = CaddyConfig(routes[:1], CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +242,7 @@ func jsonEq(a, b any) bool {
 }
 
 func TestCaddyPins(t *testing.T) {
-	b, err := CaddyConfig(galerieRoutes(t), edge, false)
+	b, err := CaddyConfig(galerieRoutes(t), CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +317,7 @@ func TestCaddyConfigRefusesBadInput(t *testing.T) {
 		{[]Route{{Domain: "a.test", Upstream: "x"}}, edge},
 		{[]Route{{Domain: "a.test", Upstream: "x:80"}, {Domain: "a.test", Upstream: "y:80"}}, edge},
 	} {
-		if _, err := CaddyConfig(tc.routes, tc.edge, false); err == nil {
+		if _, err := CaddyConfig(tc.routes, CaddyOptions{EdgeSubnet: tc.edge}); err == nil {
 			t.Errorf("CaddyConfig(%+v, %q) succeeded", tc.routes, tc.edge)
 		}
 	}
@@ -324,7 +328,7 @@ func TestCaddyConfigRefusesBadInput(t *testing.T) {
 // view of the client. The forgeable client-address headers are deleted.
 func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 	routes := append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701"))
-	b, err := CaddyConfig(routes, edge, false)
+	b, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +383,7 @@ func TestCaddyOverwritesForgedClientHeaders(t *testing.T) {
 // no other) answers such a request with a redirect to https, ahead of the
 // proxy, believing only cloudflared's report of the scheme.
 func TestPublicRouteRedirectsPlainHTTPFromTheTunnel(t *testing.T) {
-	b, err := CaddyConfig(append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701")), edge, false)
+	b, err := CaddyConfig(append(galerieRoutes(t), PublicRoute("sheerglass.example.net", "10.254.254.1:7701")), CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +416,7 @@ func TestPublicRouteRedirectsPlainHTTPFromTheTunnel(t *testing.T) {
 		t.Errorf("redirects %d at %d, proxy at %d", redirects, redirectAt, proxyAt)
 	}
 	// Without the public route nothing changes.
-	off, _ := CaddyConfig(galerieRoutes(t), edge, false)
+	off, _ := CaddyConfig(galerieRoutes(t), CaddyOptions{EdgeSubnet: edge})
 	if strings.Contains(string(off), "308") {
 		t.Error("a redirect appears with the public entry off")
 	}
@@ -430,7 +434,7 @@ func TestCaddyTrustsBothConnectors(t *testing.T) {
 		{true, []any{"10.254.254.2/32", "10.254.254.5/32"}},
 		{false, []any{"10.254.254.2/32"}},
 	} {
-		b, err := CaddyConfig(routes, edge, tc.two)
+		b, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge, TwoSlots: tc.two})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -456,7 +460,7 @@ func TestCaddyTrustsBothConnectors(t *testing.T) {
 			t.Errorf("twoSlots=%v: %d remote_ip matchers, want the strip and both redirect matchers", tc.two, n)
 		}
 	}
-	if _, err := CaddyConfig(routes, "10.1.1.8/29", true); err == nil {
+	if _, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: "10.1.1.8/29", TwoSlots: true}); err == nil {
 		t.Error("two slots on a /29 edge were accepted")
 	}
 }
@@ -467,7 +471,7 @@ func TestCaddyTrustsBothConnectors(t *testing.T) {
 // byte what it was (the golden file), and the other routes are untouched.
 func TestCaddyFallbackUpstream(t *testing.T) {
 	routes := galerieRoutes(t)
-	plain, err := CaddyConfig(routes, edge, false)
+	plain, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +487,7 @@ func TestCaddyFallbackUpstream(t *testing.T) {
 		{Domain: "galerie.example.net", Upstream: "sg-k3f9q2-galerie-caddy:80", Fallback: "sg-galerie-caddy:80"},
 		{Domain: "shop.example.net", Upstream: "sg-shop-web:8080"},
 	}
-	b, err := CaddyConfig(renamed, edge, false)
+	b, err := CaddyConfig(renamed, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +528,7 @@ func TestCaddyFallbackUpstream(t *testing.T) {
 		t.Errorf("shop's route without a fallback changed: %v", s)
 	}
 	// Everything but galerie's proxy is as for one upstream.
-	one, err := CaddyConfig([]Route{{Domain: "galerie.example.net", Upstream: "sg-k3f9q2-galerie-caddy:80"}, renamed[1]}, edge, false)
+	one, err := CaddyConfig([]Route{{Domain: "galerie.example.net", Upstream: "sg-k3f9q2-galerie-caddy:80"}, renamed[1]}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +553,7 @@ func TestCaddyFallbackUpstream(t *testing.T) {
 	if strip(b) != strip(one) {
 		t.Errorf("a fallback changed more than its route's proxy:\n%s\n%s", strip(b), strip(one))
 	}
-	if _, err := CaddyConfig([]Route{{Domain: "x.example.net", Upstream: "a:80", Fallback: "b"}}, edge, false); err == nil {
+	if _, err := CaddyConfig([]Route{{Domain: "x.example.net", Upstream: "a:80", Fallback: "b"}}, CaddyOptions{EdgeSubnet: edge}); err == nil {
 		t.Error("a fallback that is not container:port was taken")
 	}
 }

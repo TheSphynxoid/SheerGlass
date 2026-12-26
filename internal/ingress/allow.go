@@ -1,0 +1,355 @@
+package ingress
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+const (
+	// ForbiddenBody is the body of every refusal of a list: it names no
+	// rule, entry or reason.
+	ForbiddenBody = "Forbidden\n"
+	// VerifierPath is the one path the verifier answers on.
+	VerifierPath = "/v1/check"
+)
+
+// The verifier's subrequest (Decision 1): a dial that fails is tried again
+// every verifyTryInterval for verifyTryDuration, which covers an agent's
+// restart; an answer must begin within verifyHeaderTimeout.
+const (
+	verifyDialTimeout   = "1s"
+	verifyHeaderTimeout = "2s"
+	verifyTryDuration   = "5s"
+	verifyTryInterval   = "250ms"
+)
+
+// Variables in Caddy's config. verifyVar is "1" from the moment a request
+// is sent to the verifier until it answered 200, so that an error meanwhile
+// (no verifier, a slow one) is the list's 403 and not a 502. viaVar is
+// "entry" when the peer is an entry proxy, else "other" (Sg-Via). allowVar
+// holds a token list's entries as the verifier checks them, so that
+// StoredRoutes reads the list back whole.
+const (
+	verifyVar = "sg_verify"
+	viaVar    = "sg_via"
+	allowVar  = "sg_allow"
+)
+
+// tokenHeaderRe is a header a token may come in: the placeholder that reads
+// it ({http.request.header.<H>}) holds nothing else.
+var tokenHeaderRe = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
+
+// Allow is a route's list as the edge checks it. A nil *Allow is
+// everybody: the route as it was before lists.
+type Allow struct {
+	RouteID      string      // what Sg-Route says: the canonical domain
+	Entries      []AllowRule // the spec's order
+	TokenHeaders []string    // distinct canonical headers, Authorization first when used; slot i is Sg-Token-i
+}
+
+// AllowRule is one entry of a list: it admits a request when each of its
+// conditions holds. Prefixes hold only for a request that came through an
+// entry proxy (cloudflared), whose client address is in one of them.
+type AllowRule struct {
+	Prefixes []netip.Prefix
+	Slot     int // -1: no token; else the Sg-Token slot
+}
+
+// NewAllow is the list l of the route routeID as the edge checks it; nil
+// for no list. l was validated with the spec; a list Validate refuses is an
+// error here, never a list that admits more.
+func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
+	if l == nil {
+		return nil, nil
+	}
+	if len(l) == 0 {
+		return nil, fmt.Errorf("ingress: %s: the allow list is empty", routeID)
+	}
+	a := &Allow{RouteID: routeID}
+	header := func(e spec.AllowEntry) string {
+		if e.Header == "" {
+			return "Authorization"
+		}
+		return spec.CanonicalHeader(e.Header)
+	}
+	if slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return e.Token != "" && e.Header == "" }) {
+		a.TokenHeaders = []string{"Authorization"}
+	}
+	prefixes, tokens := 0, 0
+	for i, e := range l {
+		// The spec's own rules for one entry, on what it would print. A part
+		// is named by its place, never its value (a token's value written
+		// as its name is not repeated).
+		if _, err := spec.ParseAllowEntry(e.String()); err != nil {
+			return nil, fmt.Errorf("ingress: %s: allow[%d]: %w", routeID, i, err)
+		}
+		rule := AllowRule{Slot: -1}
+		for _, s := range e.IPs {
+			p, err := netip.ParsePrefix(s)
+			if err != nil || p.String() != s {
+				return nil, fmt.Errorf("ingress: %s: allow[%d]: an address range is not written as SheerGlass writes one", routeID, i)
+			}
+			rule.Prefixes = append(rule.Prefixes, p)
+		}
+		prefixes += len(rule.Prefixes)
+		if e.Token != "" {
+			tokens++
+			h := header(e)
+			if !slices.Contains(a.TokenHeaders, h) {
+				a.TokenHeaders = append(a.TokenHeaders, h)
+			}
+			rule.Slot = slices.Index(a.TokenHeaders, h)
+		}
+		a.Entries = append(a.Entries, rule)
+	}
+	if prefixes > spec.MaxAllowPrefixes {
+		return nil, fmt.Errorf("ingress: %s: the allow list holds %d address ranges; at most %d", routeID, prefixes, spec.MaxAllowPrefixes)
+	}
+	if tokens > spec.MaxAllowTokens {
+		return nil, fmt.Errorf("ingress: %s: the allow list holds %d token conditions; at most %d", routeID, tokens, spec.MaxAllowTokens)
+	}
+	return a, nil
+}
+
+// NeedsVerifier reports whether some entry of a is decided by the verifier:
+// one with a token.
+func (a *Allow) NeedsVerifier() bool {
+	return a != nil && slices.ContainsFunc(a.Entries, func(r AllowRule) bool { return r.Slot >= 0 })
+}
+
+// check reports why a is not a list CaddyConfig writes for domain, nil when
+// it is one.
+func (a *Allow) check(domain string) error {
+	if a.RouteID != domain {
+		return fmt.Errorf("its list is the list of %q", a.RouteID)
+	}
+	if len(a.Entries) == 0 {
+		return errors.New("its list has no entry")
+	}
+	if len(a.TokenHeaders) > spec.MaxAllowTokens {
+		return fmt.Errorf("its list has %d token headers; at most %d", len(a.TokenHeaders), spec.MaxAllowTokens)
+	}
+	used := make([]bool, len(a.TokenHeaders))
+	for i, h := range a.TokenHeaders {
+		if !tokenHeaderRe.MatchString(h) || spec.CanonicalHeader(h) != h || slices.Index(a.TokenHeaders, h) != i {
+			return fmt.Errorf("its list's token header %d is not a distinct canonical header name", i)
+		}
+		if h == "Authorization" && i != 0 {
+			return errors.New("its list's Authorization slot is not the first")
+		}
+	}
+	prefixes := 0
+	for i, r := range a.Entries {
+		if len(r.Prefixes) == 0 && r.Slot < 0 {
+			return fmt.Errorf("entry %d of its list holds no condition", i)
+		}
+		if r.Slot < -1 || r.Slot >= len(a.TokenHeaders) {
+			return fmt.Errorf("entry %d of its list names no token slot", i)
+		}
+		if r.Slot >= 0 {
+			used[r.Slot] = true
+		}
+		for _, p := range r.Prefixes {
+			if !p.IsValid() || p != p.Masked() || p.Bits() == 0 || p.Addr().Is4In6() {
+				return fmt.Errorf("entry %d of its list holds a range no list may hold", i)
+			}
+		}
+		prefixes += len(r.Prefixes)
+	}
+	if prefixes > spec.MaxAllowPrefixes {
+		return fmt.Errorf("its list holds %d address ranges; at most %d", prefixes, spec.MaxAllowPrefixes)
+	}
+	if slices.Contains(used, false) {
+		return errors.New("its list has a token header no entry uses")
+	}
+	return nil
+}
+
+// allowDecl is a token list as allowVar holds it: every entry in the
+// spec's order, and the token headers by slot.
+type allowDecl struct {
+	Entries []declEntry `json:"entries"`
+	Headers []string    `json:"headers"`
+}
+
+type declEntry struct {
+	IPs  []string `json:"ips,omitempty"`
+	Slot int      `json:"slot"`
+}
+
+func (a *Allow) decl() allowDecl {
+	d := allowDecl{Headers: slices.Clone(a.TokenHeaders)}
+	for _, r := range a.Entries {
+		e := declEntry{Slot: r.Slot}
+		for _, p := range r.Prefixes {
+			e.IPs = append(e.IPs, p.String())
+		}
+		d.Entries = append(d.Entries, e)
+	}
+	return d
+}
+
+// allow is the list d declares for routeID.
+func (d allowDecl) allow(routeID string) (*Allow, error) {
+	a := &Allow{RouteID: routeID}
+	if len(d.Headers) > 0 {
+		a.TokenHeaders = slices.Clone(d.Headers)
+	}
+	for _, e := range d.Entries {
+		r := AllowRule{Slot: e.Slot}
+		for _, s := range e.IPs {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, err
+			}
+			r.Prefixes = append(r.Prefixes, p)
+		}
+		a.Entries = append(a.Entries, r)
+	}
+	return a, a.check(routeID)
+}
+
+// forbidden is the fixed refusal.
+func forbidden() map[string]any {
+	return map[string]any{
+		"handler": "static_response", "status_code": 403, "body": ForbiddenBody,
+		"headers": map[string]any{"Content-Type": []string{"text/plain; charset=utf-8"}},
+	}
+}
+
+// underscoreSpelling is h written with _ for -, as Go's server keeps such a header
+// (X_gate for X-Gate): some app servers read it as the header with -.
+func underscoreSpelling(h string) string {
+	return spec.CanonicalHeader(strings.ReplaceAll(h, "-", "_"))
+}
+
+// tokenHeaderDeletes are the headers a route's proxy to its app deletes
+// when its list has token conditions (Decision 3): each token header and
+// its _ spelling, and every Sg- header (and Sg_), whichever entry admitted
+// the request.
+func tokenHeaderDeletes(a *Allow) []string {
+	if a == nil || len(a.TokenHeaders) == 0 {
+		return nil
+	}
+	var out []string
+	for _, h := range a.TokenHeaders {
+		out = append(out, h)
+		if u := underscoreSpelling(h); u != h {
+			out = append(out, u)
+		}
+	}
+	return append(out, "Sg-*", "Sg_*")
+}
+
+// listRoutes are the routes of r, which has a list, after its redirect to
+// https if any: one for each entry of addresses alone (the proxy, matched
+// on the host, a peer that is an entry proxy and a client in its ranges),
+// one that asks the verifier when an entry has a token, then the fixed 403
+// for the host. The entries of addresses alone come first, in the spec's
+// order: the list admits a request when any entry does, and the verifier
+// decides every token entry (its addresses with them) in one call.
+func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string) []any {
+	a := r.Allow
+	var out []any
+	for _, e := range a.Entries {
+		if e.Slot >= 0 {
+			continue
+		}
+		ranges := make([]string, len(e.Prefixes))
+		for i, p := range e.Prefixes {
+			ranges[i] = p.String()
+		}
+		out = append(out, map[string]any{
+			"match": []any{map[string]any{
+				"host":      []string{r.Domain},
+				"remote_ip": map[string]any{"ranges": trusted},
+				"client_ip": map[string]any{"ranges": ranges},
+			}},
+			"handle":   []any{proxy},
+			"terminal": true,
+		})
+	}
+	if a.NeedsVerifier() {
+		set := map[string]any{
+			"Sg-Route":  []string{a.RouteID},
+			"Sg-Via":    []string{"{http.vars." + viaVar + "}"},
+			"Sg-Client": []string{"{http.vars.client_ip}"},
+			// Present and empty: Go's client then sends no User-Agent of
+			// its own.
+			"User-Agent": []string{""},
+		}
+		for i, h := range a.TokenHeaders {
+			set["Sg-Token-"+strconv.Itoa(i)] = []string{"{http.request.header." + h + "}"}
+		}
+		check := map[string]any{
+			"handler":   "reverse_proxy",
+			"upstreams": []any{map[string]any{"dial": verifier}},
+			// GET: Caddy sends no body upstream, and the app's proxy reads
+			// it whole afterwards. The ? is an empty query: without one
+			// Caddy keeps the client's (a token in it, say).
+			"rewrite": map[string]any{"method": "GET", "uri": VerifierPath + "?"},
+			// "*" is deleted before the set: every header of the client's
+			// and Caddy's own X-Forwarded-* go, the listed ones come.
+			"headers": map[string]any{"request": map[string]any{
+				"delete": []string{"*"},
+				"set":    set,
+			}},
+			"transport": map[string]any{
+				"protocol":                "http",
+				"dial_timeout":            verifyDialTimeout,
+				"response_header_timeout": verifyHeaderTimeout,
+				"compression":             false, // no Accept-Encoding either
+			},
+			"load_balancing": map[string]any{"try_duration": verifyTryDuration, "try_interval": verifyTryInterval},
+			"handle_response": []any{
+				map[string]any{
+					"match":  map[string]any{"status_code": []int{200}},
+					"routes": []any{map[string]any{"handle": []any{map[string]any{"handler": "vars", verifyVar: "0"}, proxy}}},
+				},
+				map[string]any{"routes": []any{map[string]any{"handle": []any{forbidden()}}}},
+			},
+		}
+		out = append(out, map[string]any{
+			"match": []any{map[string]any{"host": []string{r.Domain}}},
+			"handle": []any{map[string]any{"handler": "subroute", "routes": []any{
+				map[string]any{"handle": []any{map[string]any{"handler": "vars", verifyVar: "1", viaVar: "other", allowVar: a.decl()}}},
+				map[string]any{
+					"match":  []any{map[string]any{"remote_ip": map[string]any{"ranges": trusted}}},
+					"handle": []any{map[string]any{"handler": "vars", viaVar: "entry"}},
+				},
+				map[string]any{"handle": []any{check}},
+			}}},
+			"terminal": true,
+		})
+	}
+	return append(out, map[string]any{
+		"match":    []any{map[string]any{"host": []string{r.Domain}}},
+		"handle":   []any{forbidden()},
+		"terminal": true,
+	})
+}
+
+// errorRoutes are the server's errors routes when a list needs the
+// verifier: an error while a request waits for the verifier's answer (no
+// verifier, a slow one, a dial that never succeeded) is the list's 403;
+// any other error keeps its status, as without errors routes (an app that
+// is down stays a 502).
+func errorRoutes() []any {
+	return []any{
+		map[string]any{
+			"match":    []any{map[string]any{"vars": map[string]any{verifyVar: []string{"1"}}}},
+			"handle":   []any{forbidden()},
+			"terminal": true,
+		},
+		map[string]any{
+			"handle": []any{map[string]any{"handler": "static_response", "status_code": "{http.error.status_code}"}},
+		},
+	}
+}

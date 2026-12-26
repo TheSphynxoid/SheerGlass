@@ -57,6 +57,8 @@ type Route struct {
 	// Upstream fails: the name a container has until its live rename to
 	// Upstream's is confirmed. "" for none.
 	Fallback string
+	// Allow is the route's list: who may reach it. nil: everybody.
+	Allow *Allow
 }
 
 // PublicEntry is the public entry as the ingress node's platform sees it in
@@ -83,12 +85,32 @@ type Exposed struct {
 	Route   Route
 }
 
-// Exposures lists a's services that expose a domain, sorted by domain.
-// container names a service's container (from the app's recorded names or
-// its stored fragment): the route's upstream is that name and the
-// service's port. A nil container leaves Upstream empty, for callers that
-// want the domains alone.
-func Exposures(a *spec.App, container func(service string) string) []Exposed {
+// Exposures lists a's services that expose a domain, sorted by domain,
+// each route with its list (Allow). container names a service's container
+// (from the app's recorded names or its stored fragment): the route's
+// upstream is that name and the service's port. A list Validate would
+// refuse is an error: a's spec was validated, so it is never served
+// without it.
+func Exposures(a *spec.App, container func(service string) string) ([]Exposed, error) {
+	out := ExposedDomains(a)
+	for i := range out {
+		e := a.Services[out[i].Service].Expose
+		allow, err := NewAllow(out[i].Route.Domain, e.Allow)
+		if err != nil {
+			return nil, fmt.Errorf("service %q: %w", out[i].Service, err)
+		}
+		out[i].Route.Allow = allow
+		if container != nil {
+			out[i].Route.Upstream = container(out[i].Service) + ":" + strconv.Itoa(e.Port)
+		}
+	}
+	return out, nil
+}
+
+// ExposedDomains lists a's services that expose a domain, sorted by domain,
+// for callers that want the domains alone: a route has no upstream and no
+// list, so it routes nothing.
+func ExposedDomains(a *spec.App) []Exposed {
 	var out []Exposed
 	for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
 		e := a.Services[sn].Expose
@@ -97,11 +119,7 @@ func Exposures(a *spec.App, container func(service string) string) []Exposed {
 		}
 		// Every route carries its host in one form (hostname.Canonical):
 		// the routes, Caddy's sites and the records compare equal.
-		r := Route{Domain: hostname.Canonical(e.Domain), LogPaths: e.LogPaths}
-		if container != nil {
-			r.Upstream = container(sn) + ":" + strconv.Itoa(e.Port)
-		}
-		out = append(out, Exposed{Service: sn, Route: r})
+		out = append(out, Exposed{Service: sn, Route: Route{Domain: hostname.Canonical(e.Domain), LogPaths: e.LogPaths}})
 	}
 	slices.SortFunc(out, func(x, y Exposed) int {
 		switch {
@@ -196,7 +214,7 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 			return nil, nil, err
 		}
 	}
-	caddyJSON, err := CaddyConfig(routes, cfg.EdgeSubnet, twoSlots)
+	caddyJSON, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: cfg.EdgeSubnet, TwoSlots: twoSlots})
 	if err != nil {
 		return nil, nil, err
 	}

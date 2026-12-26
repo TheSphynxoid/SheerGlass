@@ -22,7 +22,7 @@ func TestAccessLogsKeepNoRequestHeaders(t *testing.T) {
 		{Domain: "loud.example.test", Upstream: "sg-l-web:80", LogPaths: true},
 	}
 	for _, rs := range [][]Route{routes, routes[:1]} {
-		b, err := CaddyConfig(rs, edge, false)
+		b, err := CaddyConfig(rs, CaddyOptions{EdgeSubnet: edge})
 		if err != nil {
 			t.Fatal(err)
 		}

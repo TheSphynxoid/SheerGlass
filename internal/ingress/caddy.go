@@ -53,6 +53,17 @@ var cloudflareHeaders = []string{"Cf-*"}
 // writes them: they are deleted from every request, whatever the peer.
 var underscoreHeaders = []string{"Cf_*", "X_forwarded_*", "X_real_ip", "True_client_ip", "X_client_ip"}
 
+// CaddyOptions are what sg-caddy's config depends on besides its routes.
+type CaddyOptions struct {
+	EdgeSubnet string
+	// TwoSlots: cloudflared rolls between two pinned slots
+	// (ConnectorAddresses), and Caddy trusts both.
+	TwoSlots bool
+	// Verifier is the verifier's address, "<edge gateway>:<port>"; "" when
+	// no route's list needs it (a list that does is then refused).
+	Verifier string
+}
+
 // CaddyConfig is sg-caddy's JSON config. It pins:
 //   - one server listening on :80 (TLS ends at Cloudflare), with a host
 //     matcher per route and a 404 for any other host;
@@ -63,7 +74,7 @@ var underscoreHeaders = []string{"Cf_*", "X_forwarded_*", "X_real_ip", "True_cli
 //     explicit. No read, write or response-header timeout exists, so
 //     nothing cuts a request or response body in flight;
 //   - the client address: only cloudflared, at its pinned address on sg-edge
-//     (EdgeAddresses), and with twoSlots at its second slot too
+//     (EdgeAddresses), and with TwoSlots at its second slot too
 //     (ConnectorAddresses), is a trusted proxy; not the rest of sg-edge, whose
 //     gateway carries traffic from the host. From cloudflared, the client IP
 //     is CF-Connecting-IP, which passes to the upstream unchanged. From any
@@ -81,21 +92,32 @@ var underscoreHeaders = []string{"Cf_*", "X_forwarded_*", "X_real_ip", "True_cli
 //   - a route with a Fallback (a container being renamed live) proxies to
 //     Upstream, else Fallback: the first that answers, a failed dial
 //     leaving that upstream out for fallbackFailDuration. A route without
-//     one is exactly as before.
-func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, error) {
-	cfdIP, alt, two, err := ConnectorAddresses(edgeSubnet)
+//     one is exactly as before;
+//   - a route with a list (Route.Allow) admits a request only when an entry
+//     does (listRoutes): an entry of addresses alone in Caddy, for a
+//     request that came through cloudflared only; an entry with a token
+//     through the verifier at o.Verifier. Anything else is the fixed 403
+//     (ForbiddenBody), the verifier's absence or slowness too (errorRoutes).
+//     A route without a list, and a config without one, are exactly as
+//     before.
+func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
+	cfdIP, alt, two, err := ConnectorAddresses(o.EdgeSubnet)
 	if err != nil {
 		return nil, err
 	}
 	trusted := []string{netip.PrefixFrom(cfdIP, 32).String()}
-	if twoSlots {
+	if o.TwoSlots {
 		if !two {
-			return nil, fmt.Errorf("ingress: edge subnet %q is too small for a second connector slot; use a /28 or larger", edgeSubnet)
+			return nil, fmt.Errorf("ingress: edge subnet %q is too small for a second connector slot; use a /28 or larger", o.EdgeSubnet)
 		}
 		trusted = append(trusted, netip.PrefixFrom(alt, 32).String())
 	}
+	if o.Verifier != "" && !hostPort(o.Verifier) {
+		return nil, fmt.Errorf("ingress: the verifier %q is not address:port", o.Verifier)
+	}
 	seen := map[string]bool{}
 	loud := map[string]any{}
+	verifies := false
 	caddyRoutes := []any{map[string]any{
 		"match": []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": trusted}}}}},
 		"handle": []any{map[string]any{"handler": "headers", "request": map[string]any{
@@ -122,61 +144,21 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 		if r.Fallback != "" && !hostPort(r.Fallback) {
 			return nil, fmt.Errorf("ingress: domain %s: fallback upstream %q is not container:port", r.Domain, r.Fallback)
 		}
+		if r.Allow != nil {
+			if err := r.Allow.check(r.Domain); err != nil {
+				return nil, fmt.Errorf("ingress: domain %s: %w", r.Domain, err)
+			}
+			if r.Allow.NeedsVerifier() {
+				if o.Verifier == "" {
+					return nil, fmt.Errorf("ingress: domain %s: its list has a token, and there is no verifier to check it", r.Domain)
+				}
+				verifies = true
+			}
+		}
 		if r.LogPaths {
 			loud[r.Domain] = pathsLog
 		}
-		if r.HTTPSOnly {
-			// Behind the tunnel the visitor may have used http (Cloudflare
-			// terminates TLS, and "Always Use HTTPS" may be off). Only
-			// cloudflared's report is believed.
-			from := map[string]any{"ranges": trusted}
-			caddyRoutes = append(caddyRoutes, map[string]any{
-				"match": []any{
-					map[string]any{"host": []string{r.Domain}, "remote_ip": from,
-						"header": map[string][]string{"X-Forwarded-Proto": {"http"}}},
-					map[string]any{"host": []string{r.Domain}, "remote_ip": from,
-						"header_regexp": map[string]any{"CF-Visitor": map[string]any{"pattern": `"scheme":\s*"http"`}}},
-				},
-				"handle": []any{map[string]any{
-					"handler": "static_response", "status_code": 308,
-					"headers": map[string]any{"Location": []string{"https://" + r.Domain + "{http.request.uri}"}},
-				}},
-				"terminal": true,
-			})
-		}
-		proxy := map[string]any{
-			"handler":        "reverse_proxy",
-			"upstreams":      []any{map[string]any{"dial": r.Upstream}},
-			"flush_interval": -1,
-			"headers": map[string]any{"request": map[string]any{
-				"set": map[string]any{
-					"X-Forwarded-For": []string{"{http.vars.client_ip}"},
-					"X-Real-IP":       []string{"{http.vars.client_ip}"},
-				},
-				"delete": append(slices.Clone(untrustedClientIPHeaders), underscoreHeaders...),
-			}},
-		}
-		if r.Fallback != "" {
-			// Across a live rename: the first upstream that answers. A dial
-			// failure (the name nothing runs under yet, or no longer) counts
-			// as a failure of that upstream for a moment (passive health
-			// checks), so the retry within try_duration dials the other one;
-			// without it the first policy would pick the failed one again.
-			proxy["upstreams"] = []any{map[string]any{"dial": r.Upstream}, map[string]any{"dial": r.Fallback}}
-			proxy["load_balancing"] = map[string]any{
-				"selection_policy": map[string]any{"policy": "first"},
-				"try_duration":     "5s",
-			}
-			proxy["health_checks"] = map[string]any{"passive": map[string]any{
-				"fail_duration": fallbackFailDuration,
-				"max_fails":     1,
-			}}
-		}
-		caddyRoutes = append(caddyRoutes, map[string]any{
-			"match":    []any{map[string]any{"host": []string{r.Domain}}},
-			"handle":   []any{proxy},
-			"terminal": true,
-		})
+		caddyRoutes = append(caddyRoutes, routeGroup(r, trusted, o.Verifier)...)
 	}
 	caddyRoutes = append(caddyRoutes, map[string]any{
 		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404}},
@@ -212,6 +194,10 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 			"routes":              caddyRoutes,
 		}}}},
 	}
+	if verifies {
+		srv := cfg["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)
+		srv["errors"] = map[string]any{"routes": errorRoutes()}
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // keep "request>uri" readable
@@ -220,6 +206,75 @@ func CaddyConfig(routes []Route, edgeSubnet string, twoSlots bool) ([]byte, erro
 		return nil, fmt.Errorf("ingress: caddy config: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// routeGroup is the routes of r, in order: its redirect to https
+// (HTTPSOnly), then its proxy, or with a list the list's routes
+// (listRoutes). trusted are the entry proxies' ranges, verifier the
+// verifier's address.
+func routeGroup(r Route, trusted []string, verifier string) []any {
+	var out []any
+	if r.HTTPSOnly {
+		// Behind the tunnel the visitor may have used http (Cloudflare
+		// terminates TLS, and "Always Use HTTPS" may be off). Only
+		// cloudflared's report is believed.
+		from := map[string]any{"ranges": trusted}
+		out = append(out, map[string]any{
+			"match": []any{
+				map[string]any{"host": []string{r.Domain}, "remote_ip": from,
+					"header": map[string][]string{"X-Forwarded-Proto": {"http"}}},
+				map[string]any{"host": []string{r.Domain}, "remote_ip": from,
+					"header_regexp": map[string]any{"CF-Visitor": map[string]any{"pattern": `"scheme":\s*"http"`}}},
+			},
+			"handle": []any{map[string]any{
+				"handler": "static_response", "status_code": 308,
+				"headers": map[string]any{"Location": []string{"https://" + r.Domain + "{http.request.uri}"}},
+			}},
+			"terminal": true,
+		})
+	}
+	proxy := appProxy(r)
+	if r.Allow != nil {
+		return append(out, listRoutes(r, proxy, trusted, verifier)...)
+	}
+	return append(out, map[string]any{
+		"match":    []any{map[string]any{"host": []string{r.Domain}}},
+		"handle":   []any{proxy},
+		"terminal": true,
+	})
+}
+
+// appProxy is r's reverse_proxy to its app.
+func appProxy(r Route) map[string]any {
+	proxy := map[string]any{
+		"handler":        "reverse_proxy",
+		"upstreams":      []any{map[string]any{"dial": r.Upstream}},
+		"flush_interval": -1,
+		"headers": map[string]any{"request": map[string]any{
+			"set": map[string]any{
+				"X-Forwarded-For": []string{"{http.vars.client_ip}"},
+				"X-Real-IP":       []string{"{http.vars.client_ip}"},
+			},
+			"delete": append(append(slices.Clone(untrustedClientIPHeaders), underscoreHeaders...), tokenHeaderDeletes(r.Allow)...),
+		}},
+	}
+	if r.Fallback != "" {
+		// Across a live rename: the first upstream that answers. A dial
+		// failure (the name nothing runs under yet, or no longer) counts
+		// as a failure of that upstream for a moment (passive health
+		// checks), so the retry within try_duration dials the other one;
+		// without it the first policy would pick the failed one again.
+		proxy["upstreams"] = []any{map[string]any{"dial": r.Upstream}, map[string]any{"dial": r.Fallback}}
+		proxy["load_balancing"] = map[string]any{
+			"selection_policy": map[string]any{"policy": "first"},
+			"try_duration":     "5s",
+		}
+		proxy["health_checks"] = map[string]any{"passive": map[string]any{
+			"fail_duration": fallbackFailDuration,
+			"max_fails":     1,
+		}}
+	}
+	return proxy
 }
 
 // hostPort reports whether s is container:port, the port 1 to 65535.

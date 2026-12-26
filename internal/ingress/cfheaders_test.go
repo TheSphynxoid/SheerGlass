@@ -54,7 +54,7 @@ func underscored(k string) bool { return strings.Contains(k, "_") }
 // cloudflared keeps them. No request keeps a Cloudflare or client-address
 // header written with _ for -. The app's own headers pass.
 func TestEveryCloudflareHeaderOnlyFromCloudflared(t *testing.T) {
-	b, err := CaddyConfig([]Route{{Domain: "a.example.test", Upstream: "sg-a-web:80"}}, edge, false)
+	b, err := CaddyConfig([]Route{{Domain: "a.example.test", Upstream: "sg-a-web:80"}}, CaddyOptions{EdgeSubnet: edge})
 	if err != nil {
 		t.Fatal(err)
 	}

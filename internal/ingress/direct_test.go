@@ -267,9 +267,13 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 		}
 		return p
 	}
-	tun, _ := CaddyConfig(append(galerieRoutes(t), PublicRoute(directHost, directListen)), edge, false)
+	tun, _ := CaddyConfig(append(galerieRoutes(t), PublicRoute(directHost, directListen)), CaddyOptions{EdgeSubnet: edge})
 	pub, _ := CaddyPublicConfig(directHost, directListen, false)
-	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub} {
+	allow, err := CaddyConfig(allowRoutes(t), allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub, "allow.json": allow} {
 		if out, err := exec.Command(bin, "validate", "--config", write(name, b)).CombinedOutput(); err != nil {
 			t.Errorf("caddy validate %s: %v\n%s", name, err, out)
 		}
