@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -158,7 +159,9 @@ func Parse(b []byte) (*App, error) {
 		}
 		return nil, fmt.Errorf("spec: %w", err)
 	}
-	markEmptyAllows(b, &a)
+	if errs := readAllowNodes(b, &a); len(errs) > 0 {
+		return nil, errors.New("spec: " + strings.Join(errs, "; "))
+	}
 	if a.Source == "" {
 		a.Source = SourceFile
 	}

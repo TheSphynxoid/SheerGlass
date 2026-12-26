@@ -54,7 +54,7 @@ func init() {
 	for _, l := range []string{"services.*.expose.allow", "routes.*.allow"} {
 		schemaExtras[l] = map[string]any{"minItems": 1}
 		schemaExtras[l+".*"] = map[string]any{"minProperties": 1}
-		schemaExtras[l+".*.ips"] = map[string]any{"maxItems": MaxAllowPrefixes, "uniqueItems": true}
+		schemaExtras[l+".*.ips"] = map[string]any{"minItems": 1, "maxItems": MaxAllowPrefixes, "uniqueItems": true}
 		schemaExtras[l+".*.ips.*"] = map[string]any{"pattern": cidrPattern}
 		schemaExtras[l+".*.token"] = map[string]any{"pattern": secretNameRe.String()}
 		schemaExtras[l+".*.header"] = map[string]any{"type": []string{"string", "number", "boolean"}, "pattern": headerRe.String()}
@@ -66,7 +66,9 @@ func init() {
 
 // cidrPattern is the form of an address range as an allow list takes it
 // (prefixRefused): IPv4 dotted, or IPv6 in lowercase hex without a dotted
-// part, so never an IPv4 range written as IPv6. Validate checks the rest.
+// part. An IPv4 range written as IPv6 with a dotted tail
+// (::ffff:10.0.0.0/104) fails it; in hex (::ffff:a00:0/104) it passes, and
+// Validate refuses it, as it checks host bits and the canonical form.
 const cidrPattern = `^([0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9a-f:]+/[0-9]{1,3})$`
 
 // ownerPattern is the form of a volume's owner (ParseOwner), as a schema

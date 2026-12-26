@@ -117,6 +117,22 @@ func TestParseWorkIsBoundedBySize(t *testing.T) {
 	if _, err := Parse([]byte(allow(1000, 3000))); err == nil || !strings.Contains(err.Error(), "more keys than") {
 		t.Errorf("an allow of 1000 entries repeated through 3000 aliases: %.200v", err)
 	}
+	// Empty entries and conditions, read again at every alias of the list
+	// within what the file's size may hold: one bounded refusal.
+	var e strings.Builder
+	e.WriteString("version: 2\nname: shop\nservices:\n  web:\n    image: nginx\n    expose:\n      port: 80\n      domain: web.example.net\n      allow: &a\n")
+	for i := range 1000 {
+		fmt.Fprintf(&e, "        - ~\n        - {ips: [10.%d.%d.0/24, ~], token: }\n", i/256%256, i%256)
+	}
+	for i := range 30 {
+		fmt.Fprintf(&e, "  s%d: {image: nginx, expose: {port: 80, domain: s%d.example.net, allow: *a}}\n", i, i)
+	}
+	_, err = Parse([]byte(e.String()))
+	if err == nil || !strings.Contains(err.Error(), "services.s0.expose.allow[0] is empty") || !strings.Contains(err.Error(), "more") {
+		t.Errorf("empty entries repeated through aliases: %.300v", err)
+	} else if n := len(err.Error()); n > maxErrorText {
+		t.Errorf("empty entries repeated through aliases: an error of %d bytes", n)
+	}
 	merged := "name: shop\nservices:\n  web: &b {image: nginx, env: {A: b}}\n  api: {<<: *b}\n  job: {<<: *b}\n"
 	if a, err := Parse([]byte(merged)); err != nil || a.Services["api"].Image != "nginx" {
 		t.Errorf("a merge of a small anchor: %v", err)

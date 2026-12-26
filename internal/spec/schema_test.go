@@ -83,8 +83,8 @@ func TestSchemaDescribesEveryKey(t *testing.T) {
 
 // checkSchema is the part of JSON Schema that Schema uses, enough to hold
 // specs against it here: type, properties, additionalProperties, items,
-// enum, pattern, propertyNames, required, minimum, maximum and
-// exclusiveMinimum.
+// enum, pattern, propertyNames, required, minimum, maximum,
+// exclusiveMinimum and minItems.
 func checkSchema(s map[string]any, n *yaml.Node, path string) []string {
 	var errs []string
 	add := func(f string, a ...any) { errs = append(errs, path+": "+fmt.Sprintf(f, a...)) }
@@ -126,6 +126,9 @@ func checkSchema(s map[string]any, n *yaml.Node, path string) []string {
 		if n.Kind != yaml.SequenceNode {
 			add("want a list")
 			return errs
+		}
+		if m, ok := s["minItems"].(int); ok && len(n.Content) < m {
+			add("a list of fewer than %d items", m)
 		}
 		for i, c := range n.Content {
 			errs = append(errs, checkSchema(s["items"].(map[string]any), c, fmt.Sprintf("%s[%d]", path, i))...)
@@ -249,6 +252,7 @@ func TestSchemaRefusesWhatValidateRefuses(t *testing.T) {
 		{"range a mapped address", allowSpec(`[{ips: ["::ffff:10.0.0.0/104"]}]`), "does not match"},
 		{"range uppercase", allowSpec(`[{ips: ["2001:DB8::/32"]}]`), "does not match"},
 		{"token name", allowSpec("[{token: gate}]"), "does not match"},
+		{"empty ips beside a token", allowSpec("[{token: GATE, ips: []}]"), "fewer than 1"},
 		{"header form", allowSpec("[{token: GATE, header: X_Gate}]"), "does not match"},
 		{"unknown condition", allowSpec("[{tls: true}]"), `unknown key "tls"`},
 		{"route name", routeSpec("  Back: {domain: back.example.net, port: 9100}\n"), `key "Back"`},

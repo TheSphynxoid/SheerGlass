@@ -108,7 +108,7 @@ const (
 	allowEntryDoc  = "One entry of who may reach it: a request is let in when every condition of the entry holds."
 	allowIPsDoc    = "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody."
 	allowTokenDoc  = "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list."
-	allowHeaderDoc = "The header the token comes in, like X-Gate; Authorization: Bearer when left out. It is removed before the request reaches the service."
+	allowHeaderDoc = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service."
 )
 
 // FieldValue is one set value of an app spec: Path is where it is, with

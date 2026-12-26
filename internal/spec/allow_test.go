@@ -167,7 +167,21 @@ var allowRefusals = []refusal{
 	{name: "null list", y: allowSpec(""), place: "services.web.expose.allow", want: "is empty: leave allow out for everybody"},
 	{name: "tilde list", y: allowSpec("~"), place: "services.web.expose.allow", want: "is empty: leave allow out for everybody"},
 	{name: "no condition", y: allowSpec("[{}]"), place: "services.web.expose.allow[0]", want: "holds no condition", entry: ""},
-	{name: "empty ips", y: allowSpec("[{ips: []}]"), place: "services.web.expose.allow[0]", want: "holds no condition"},
+	{name: "empty ips", y: allowSpec("[{ips: []}]"), place: "services.web.expose.allow[0].ips", want: "is empty: an entry holds only the conditions it names"},
+	{name: "empty ips beside a token", y: allowSpec("[{token: GATE, ips: []}]"), place: "services.web.expose.allow[0].ips", want: "is empty: an entry holds only the conditions it names"},
+	{name: "null ips beside a token", y: allowSpec("[{token: GATE, ips: }]"), place: "services.web.expose.allow[0].ips", want: "is empty: an entry holds only the conditions it names"},
+	{name: "tilde ips beside a token", y: allowSpec("[{token: GATE, ips: ~}]"), place: "services.web.expose.allow[0].ips", want: "is empty: an entry holds only the conditions it names"},
+	{name: "null range", y: allowSpec("[{token: GATE, ips: [~]}]"), place: "services.web.expose.allow[0].ips", want: "holds an empty range"},
+	{name: "null range beside one", y: allowSpec("[{ips: [10.0.0.0/8, ~]}]"), place: "services.web.expose.allow[0].ips", want: "holds an empty range"},
+	{name: "null token beside ips", y: allowSpec("[{ips: [203.0.113.0/24], token: }]"), place: "services.web.expose.allow[0].token", want: "is empty: an entry holds only the conditions it names"},
+	{name: "empty token beside ips", y: allowSpec(`[{ips: [203.0.113.0/24], token: ""}]`), place: "services.web.expose.allow[0].token", want: "is empty: an entry holds only the conditions it names"},
+	{name: "tilde token beside ips", y: allowSpec("[{ips: [203.0.113.0/24], token: ~}]"), place: "services.web.expose.allow[0].token", want: "is empty: an entry holds only the conditions it names"},
+	{name: "empty header", y: allowSpec(`[{token: GATE, header: ""}]`), place: "services.web.expose.allow[0].header", want: "is empty: an entry holds only the conditions it names"},
+	{name: "null header", y: allowSpec("[{token: GATE, header: }]"), place: "services.web.expose.allow[0].header", want: "is empty: an entry holds only the conditions it names"},
+	{name: "null entry", y: allowSpec("[{ips: [10.0.0.0/8]}, ~]"), place: "services.web.expose.allow[1]", want: "is empty: write its conditions or remove it"},
+	{name: "null entry alone", y: allowSpec("[~]"), place: "services.web.expose.allow[0]", want: "is empty: write its conditions or remove it"},
+	{name: "authorization header", y: allowSpec("[{token: GATE, header: authorization}]"), place: "services.web.expose.allow[0].header",
+		want: "leave header out for Authorization: Bearer", entry: "token=GATE,header=authorization"},
 	{name: "an address", y: allowSpec("[{ips: [10.0.0.1]}]"), place: "services.web.expose.allow[0].ips", want: `"10.0.0.1" is not an address range like 203.0.113.0/24`, entry: "ips=10.0.0.1"},
 	{name: "a word", y: allowSpec("[{ips: [office]}]"), place: "services.web.expose.allow[0].ips", want: `"office" is not an address range`, entry: "ips=office"},
 	{name: "a zone", y: allowSpec(`[{ips: ["fe80::%eth0/64"]}]`), place: "services.web.expose.allow[0].ips", want: "is not an address range", entry: "ips=fe80::%eth0/64"},
@@ -183,12 +197,12 @@ var allowRefusals = []refusal{
 		place: "services.web.expose.allow", want: "holds 65 address ranges; at most 64"},
 	{name: "too many ranges in one entry", y: allowSpec("[{ips: [" + prefixes(65, ", ") + "]}]"),
 		place: "services.web.expose.allow", want: "holds 65 address ranges; at most 64", entry: "ips=" + prefixes(65, "+")},
-	{name: "token name", y: allowSpec("[{token: gate}]"), place: "services.web.expose.allow[0].token", want: `"gate" must match`, entry: "token=gate"},
+	{name: "token name", y: allowSpec("[{token: gate}]"), place: "services.web.expose.allow[0].token", want: "is not a secret's name: a name like ADMIN_GATE", entry: "token=gate"},
 	{name: "too many tokens", y: allowSpec("[{token: A1}, {token: A2}, {token: A3}, {token: A4}, {token: A5}, {token: A6}, {token: A7}, {token: A8}, {token: A9}]"),
 		place: "services.web.expose.allow", want: "holds 9 token conditions; at most 8"},
 	{name: "header without token", y: allowSpec("[{ips: [10.0.0.0/8], header: X-Gate}]"), place: "services.web.expose.allow[0].header", want: "needs a token", entry: "ips=10.0.0.0/8,header=X-Gate"},
 	{name: "header alone", y: allowSpec("[{header: X-Gate}]"), place: "services.web.expose.allow[0].header", want: "needs a token", entry: "header=X-Gate"},
-	{name: "header with underscore", y: allowSpec("[{token: GATE, header: X_Gate}]"), place: "services.web.expose.allow[0].header", want: `"X_Gate" must be letters, digits and hyphens`, entry: "token=GATE,header=X_Gate"},
+	{name: "header with underscore", y: allowSpec("[{token: GATE, header: X_Gate}]"), place: "services.web.expose.allow[0].header", want: "must be letters, digits and hyphens", entry: "token=GATE,header=X_Gate"},
 	{name: "header with space", y: allowSpec(`[{token: GATE, header: "X Gate"}]`), place: "services.web.expose.allow[0].header", want: "must be letters, digits and hyphens", entry: "token=GATE,header=X Gate"},
 	{name: "header too long", y: allowSpec("[{token: GATE, header: X" + strings.Repeat("a", 64) + "}]"), place: "services.web.expose.allow[0].header", want: "1 to 64 of them", entry: "token=GATE,header=X" + strings.Repeat("a", 64)},
 }
@@ -222,6 +236,10 @@ var routeRefusals = []refusal{
 	{name: "allow null", y: routeSpec("  back:\n    domain: back.example.net\n    port: 9100\n    allow:\n"), place: "routes.back.allow", want: "is empty"},
 	{name: "allow no condition", y: routeSpec("  back: {domain: back.example.net, port: 9100, allow: [{}]}\n"), place: "routes.back.allow[0]", want: "holds no condition"},
 	{name: "allow header without token", y: routeSpec("  back: {domain: back.example.net, port: 9100, allow: [{header: X-Gate}]}\n"), place: "routes.back.allow[0].header", want: "needs a token"},
+	{name: "allow empty token", y: routeSpec("  back: {domain: back.example.net, port: 9100, allow: [{ips: [10.0.0.0/8], token: \"\"}]}\n"),
+		place: "routes.back.allow[0].token", want: "is empty: an entry holds only the conditions it names"},
+	{name: "allow null entry", y: routeSpec("  back: {domain: back.example.net, port: 9100, allow: [{ips: [10.0.0.0/8]}, ~]}\n"),
+		place: "routes.back.allow[1]", want: "is empty: write its conditions or remove it"},
 	{name: "allow tokens", y: routeSpec("  back: {domain: back.example.net, port: 9100, allow: [{token: A1}, {token: A2}, {token: A3}, {token: A4}, {token: A5}, {token: A6}, {token: A7}, {token: A8}, {token: A9}]}\n"),
 		place: "routes.back.allow", want: "holds 9 token conditions; at most 8"},
 }
@@ -231,10 +249,9 @@ func checkRefusals(t *testing.T, cases []refusal) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			a, err := Parse([]byte(c.y))
-			if err != nil {
-				t.Fatalf("parse: %v", err)
+			if err == nil {
+				err = a.Validate(sizes)
 			}
-			err = a.Validate(sizes)
 			if err == nil {
 				t.Fatal("validates")
 			}
@@ -329,11 +346,11 @@ func TestParseAllowEntryRoundTrips(t *testing.T) {
 		t.Errorf("only %d refusals have an entry", n)
 	}
 	for e, want := range map[string]string{
-		"ips":                        `"ips" is not condition=value`,
+		"ips":                        "part 1 is not condition=value",
 		"ips=":                       "ips= names nothing",
 		"token=A,token=B":            "token is given twice",
-		"ips=10.0.0.0/8,":            `"" is not condition=value`,
-		"port=80":                    `unknown condition "port"`,
+		"ips=10.0.0.0/8,":            "part 2 is not condition=value",
+		"port=80":                    "names an unknown condition",
 		"ips=10.0.0.0/8++10.0.0.0/9": `"" is not an address range`,
 	} {
 		if _, err := ParseAllowEntry(e); err == nil || !strings.Contains(err.Error(), want) {
@@ -404,5 +421,72 @@ func TestGateSecrets(t *testing.T) {
 	}
 	if got := a.GateSecrets(); !reflect.DeepEqual(got, want) {
 		t.Errorf("GateSecrets = %v, want %v", got, want)
+	}
+}
+
+// A value written where a secret's name goes is never repeated in the
+// refusal: the error reaches the CLI's output and an agent's audit entry.
+func TestRefusedTokenIsNotEchoed(t *testing.T) {
+	const value = "hunter2-Super/Secret+Value=="
+	for what, y := range map[string]string{
+		"token":  allowSpec("[{token: \"" + value + "\"}]"),
+		"header": allowSpec("[{token: GATE, header: \"Bearer " + value + "\"}]"),
+		"route":  routeSpec("  back: {domain: back.example.net, port: 9100, allow: [{token: \"" + value + "\"}]}\n"),
+	} {
+		a, err := Parse([]byte(y))
+		if err == nil {
+			err = a.Validate(sizes)
+		}
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for _, e := range []string{"token=" + value, value, "ips=10.0.0.0/8," + value, value + "=x", "token=GATE,header=Bearer " + value} {
+		if _, err := ParseAllowEntry(e); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("ParseAllowEntry(%q): %v", e, err)
+		}
+	}
+}
+
+// What YAML repeats through an alias or a merge key (<<) is read there as
+// it is where it was written: an empty list, entry or condition is refused
+// at each place it lands. The anchors sit in an env map, where the same
+// keys are plain values that mean nothing.
+func TestEmptyThroughAliasesRefused(t *testing.T) {
+	const head = "version: 2\nname: x\nservices:\n  web:\n    image: a\n    env: "
+	for _, c := range []struct{ name, y, place, want string }{
+		{"list merged", head + "&e {allow: ~}\n  api:\n    image: a\n    expose: {<<: *e, port: 80, domain: api.example.net}\n",
+			"services.api.expose.allow", "is empty: leave allow out for everybody"},
+		{"list merged from a list", head + "&e {allow: ~}\n  api:\n    image: a\n    expose: {<<: [*e], port: 80, domain: api.example.net}\n",
+			"services.api.expose.allow", "is empty: leave allow out for everybody"},
+		{"expose an alias", head + "&e {port: 80, domain: api.example.net, allow: ~}\n  api:\n    image: a\n    expose: *e\n",
+			"services.api.expose.allow", "is empty: leave allow out for everybody"},
+		{"list an alias", head + "{E: &e ~}\n  api:\n    image: a\n    expose: {port: 80, domain: api.example.net, allow: *e}\n",
+			"services.api.expose.allow", "is empty: leave allow out for everybody"},
+		{"route merged", head + "&e {allow: ~}\nroutes:\n  back: {<<: *e, domain: back.example.net, port: 9100}\n",
+			"routes.back.allow", "is empty: leave allow out for everybody"},
+		{"entry an alias", head + "{E: &e ~}\n  api:\n    image: a\n    expose: {port: 80, domain: api.example.net, allow: [{token: GATE}, *e]}\n",
+			"services.api.expose.allow[1]", "is empty: write its conditions or remove it"},
+		{"condition merged", head + "&e {ips: ~}\n  api:\n    image: a\n    expose: {port: 80, domain: api.example.net, allow: [{<<: *e, token: GATE}]}\n",
+			"services.api.expose.allow[0].ips", "is empty: an entry holds only the conditions it names"},
+		{"condition an alias", head + "{E: &e \"\"}\n  api:\n    image: a\n    expose: {port: 80, domain: api.example.net, allow: [{ips: [10.0.0.0/8], token: *e}]}\n",
+			"services.api.expose.allow[0].token", "is empty: an entry holds only the conditions it names"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, err := Parse([]byte(c.y))
+			if err == nil {
+				err = a.Validate(sizes)
+			}
+			if err == nil || !strings.Contains(err.Error(), c.place) || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%v\nwant %q at %q", err, c.want, c.place)
+			}
+		})
+	}
+	// A merge that a key of the mapping itself overrides is no empty list.
+	ok := head + "&e {allow: ~}\n  api:\n    image: a\n    expose: {<<: *e, port: 80, domain: api.example.net, allow: [{ips: [10.0.0.0/8]}]}\n"
+	if a, err := Parse([]byte(ok)); err != nil {
+		t.Errorf("an overridden merge: %v", err)
+	} else if err := a.Validate(sizes); err != nil {
+		t.Errorf("an overridden merge: %v", err)
 	}
 }

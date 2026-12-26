@@ -87,19 +87,24 @@ func ParseAllowEntry(s string) (AllowEntry, error) {
 			errs = append(errs, fmt.Sprintf(format, args...))
 		}
 	}
+	// A part that is no condition is named by its place, never quoted: it
+	// may be a token's value.
 	seen := map[string]bool{}
 	if strings.TrimSpace(s) != "" {
-		for _, part := range strings.Split(s, ",") {
+		for i, part := range strings.Split(s, ",") {
 			k, v, ok := strings.Cut(part, "=")
 			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 			switch {
 			case !ok:
-				add("%q is not condition=value: write ips=203.0.113.0/24+2001:db8::/48, token=NAME or header=NAME, joined by commas", strings.TrimSpace(part))
+				add("part %d is not condition=value: write ips=203.0.113.0/24+2001:db8::/48, token=NAME or header=NAME, joined by commas", i+1)
+				continue
+			case k != "ips" && k != "token" && k != "header":
+				add("part %d names an unknown condition: give ips=, token= or header=", i+1)
 				continue
 			case seen[k]:
 				add("%s is given twice", k)
 				continue
-			case v == "" && (k == "ips" || k == "token" || k == "header"):
+			case v == "":
 				add("%s= names nothing", k)
 				continue
 			}
@@ -113,8 +118,6 @@ func ParseAllowEntry(s string) (AllowEntry, error) {
 				e.Token = v
 			case "header":
 				e.Header = v
-			default:
-				add("unknown condition %q: give ips=, token= or header=", k)
 			}
 		}
 	}
@@ -181,15 +184,19 @@ func checkEntry(place string, e AllowEntry, add func(string, ...any)) {
 		}
 		seen[s] = true
 	}
+	// What was written is not repeated: it may be a token's value pasted
+	// in place of its name, and the error reaches output and the audit log.
 	if e.Token != "" && !secretNameRe.MatchString(e.Token) {
-		add("%s %q must match %s", field("token"), e.Token, secretNameRe)
+		add("%s is not a secret's name: a name like ADMIN_GATE matches %s; the token's value is set with `sheerglass secret set`, never written here", field("token"), secretNameRe)
 	}
 	if e.Header != "" {
 		if e.Token == "" {
 			add("%s needs a token: header names where the token comes", field("header"))
 		}
 		if !headerRe.MatchString(e.Header) {
-			add("%s %q must be letters, digits and hyphens, 1 to 64 of them", field("header"), e.Header)
+			add("%s must be letters, digits and hyphens, 1 to 64 of them, the name of a header like X-Gate", field("header"))
+		} else if CanonicalHeader(e.Header) == "Authorization" {
+			add("%s: leave header out for Authorization: Bearer; a header named here carries the token as its whole value", field("header"))
 		} else if reservedGateHeader(e.Header) {
 			add("%s %q is a header the edge sets or reads itself: name another, like X-Gate", field("header"), e.Header)
 		}
@@ -291,34 +298,118 @@ func (a *App) GateSecrets() map[string][]string {
 	return out
 }
 
-// markEmptyAllows gives an empty list to each allow the file has without
-// an entry (allow: or allow: ~, which YAML decodes as no list), so that
-// Validate refuses it: a list left empty by mistake would admit everybody.
-func markEmptyAllows(b []byte, a *App) {
+// readAllowNodes reads what YAML decodes away from each allow list of the
+// file, through aliases and merge keys, as the decode does. YAML decodes
+// allow:, allow: ~, ips:, token: and a null item as nothing, which would let
+// in more than the file says:
+//
+//   - a list without an entry is given an empty list, which Validate
+//     refuses ("leave allow out for everybody");
+//   - an empty entry (a null item), an empty condition (ips, token or header
+//     given with no value) and an empty range are refused here, at their
+//     place in the file: an entry holds only the conditions it names, so an
+//     empty one would admit more.
+//
+// It returns at most maxProblems problems, then how many more there are.
+func readAllowNodes(b []byte, a *App) []string {
 	var root yaml.Node
 	if yaml.Unmarshal(b, &root) != nil {
-		return
+		return nil
+	}
+	var errs []string
+	more := 0
+	add := func(format string, args ...any) {
+		if len(errs) == maxProblems {
+			more++
+			return
+		}
+		for i, v := range args {
+			if v, ok := v.(string); ok {
+				args[i] = cutText(v, maxQuoted)
+			}
+		}
+		errs = append(errs, fmt.Sprintf(format, args...))
+	}
+	// list reads the allow node l found at where; it reports whether the
+	// file gives the key without an entry.
+	list := func(where string, l *yaml.Node) (empty bool) {
+		l = resolveNode(l)
+		if l.Kind != yaml.SequenceNode {
+			return nullNode(l)
+		}
+		for i, item := range l.Content {
+			item = resolveNode(item)
+			if nullNode(item) {
+				add("%s[%d] is empty: write its conditions or remove it", where, i)
+				continue
+			}
+			entry := mappingOf(item)
+			for _, k := range []string{"ips", "token", "header"} {
+				v, ok := entry[k]
+				if !ok {
+					continue
+				}
+				v = resolveNode(v)
+				place := fmt.Sprintf("%s[%d].%s", where, i, k)
+				switch {
+				case nullNode(v) || v.Kind == yaml.ScalarNode && v.Value == "" || v.Kind == yaml.SequenceNode && len(v.Content) == 0:
+					add("%s is empty: an entry holds only the conditions it names, so an empty one would let in more; write it or remove %s", place, k)
+				case v.Kind == yaml.SequenceNode:
+					for _, c := range v.Content {
+						if nullNode(resolveNode(c)) {
+							add("%s holds an empty range: write the range or remove the item", place)
+						}
+					}
+				}
+			}
+		}
+		return len(l.Content) == 0
 	}
 	top := mappingOf(&root)
-	for sn, sv := range mappingOf(top["services"]) {
-		s, ok := a.Services[sn]
-		if !ok || s.Expose == nil || s.Expose.Allow != nil {
+	services := mappingOf(top["services"])
+	for _, sn := range sortedKeys(services) {
+		l, ok := mappingOf(mappingOf(services[sn])["expose"])["allow"]
+		if !ok {
 			continue
 		}
-		if _, ok := mappingOf(mappingOf(sv)["expose"])["allow"]; ok {
+		empty := list("services."+sn+".expose.allow", l)
+		if s, ok := a.Services[sn]; ok && empty && s.Expose != nil && s.Expose.Allow == nil {
 			s.Expose.Allow = []AllowEntry{}
 		}
 	}
-	for rn, rv := range mappingOf(top["routes"]) {
-		r, ok := a.Routes[rn]
-		if !ok || r.Allow != nil {
+	routes := mappingOf(top["routes"])
+	for _, rn := range sortedKeys(routes) {
+		l, ok := mappingOf(routes[rn])["allow"]
+		if !ok {
 			continue
 		}
-		if _, ok := mappingOf(rv)["allow"]; ok {
+		empty := list("routes."+rn+".allow", l)
+		if r, ok := a.Routes[rn]; ok && empty && r.Allow == nil {
 			r.Allow = []AllowEntry{}
 			a.Routes[rn] = r
 		}
 	}
+	if more > 0 {
+		errs = append(errs, fmt.Sprintf("and %d more", more))
+	}
+	return errs
+}
+
+// resolveNode is n past aliases and a document.
+func resolveNode(n *yaml.Node) *yaml.Node {
+	for n != nil && (n.Kind == yaml.AliasNode && n.Alias != nil || n.Kind == yaml.DocumentNode && len(n.Content) == 1) {
+		if n.Kind == yaml.AliasNode {
+			n = n.Alias
+		} else {
+			n = n.Content[0]
+		}
+	}
+	return n
+}
+
+// nullNode reports whether n is YAML's null (nothing, ~ or null).
+func nullNode(n *yaml.Node) bool {
+	return n == nil || n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
 }
 
 // mappingOf is the keys of the mapping n is, through a document, aliases
@@ -328,13 +419,7 @@ func mappingOf(n *yaml.Node) map[string]*yaml.Node {
 	seen := map[*yaml.Node]bool{}
 	var walk func(n *yaml.Node, out map[string]*yaml.Node)
 	walk = func(n *yaml.Node, out map[string]*yaml.Node) {
-		for n != nil && (n.Kind == yaml.AliasNode || n.Kind == yaml.DocumentNode && len(n.Content) == 1) {
-			if n.Kind == yaml.AliasNode {
-				n = n.Alias
-			} else {
-				n = n.Content[0]
-			}
-		}
+		n = resolveNode(n)
 		if n == nil || n.Kind != yaml.MappingNode || seen[n] {
 			return
 		}
