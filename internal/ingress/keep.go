@@ -10,16 +10,19 @@ import (
 )
 
 // KeepRoutes is Caddy's config conf (CaddyConfig's) with the routes of the
-// apps a node holds back as they are live: a domain whose new route dials a
-// held container keeps all it has in live, the config Caddy runs now (its
-// route, its redirect to https, its list with its 403, whether its paths
-// are logged), and a domain of live routed to a held container that conf
-// no longer has stays so. A kept list that asks the verifier keeps live's
-// errors routes too when conf has none, so that the verifier's absence
-// stays its 403. A held app is left as it was (runtime/docker), and so is
-// the way to it: its old containers keep serving where they did. held
-// reports whether a dialled host is a held app's container. The other
-// routes are conf's.
+// apps a node holds back as they are live. A held app is left as it was
+// (runtime/docker), and so is the way to it: its old containers keep
+// serving where they did. held reports whether a dialled host is a held
+// app's container. The other routes are conf's.
+//   - A domain whose new route dials a held container keeps live's proxy,
+//     the config Caddy runs now (its upstream and fallback, its redirect to
+//     https, whether its paths are logged), and takes conf's list around it
+//     (heldGroup): who may reach a service is the owner's choice and does
+//     not wait for its containers, whether the list narrows or widens.
+//   - A domain of live routed to a held container that conf no longer has
+//     stays as live has it, its list with its 403.
+//   - A kept list that asks the verifier keeps live's errors routes too when
+//     conf has none, so that the verifier's absence stays its 403.
 func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) {
 	var cfg, old map[string]any
 	if err := decodeNumbers(conf, &cfg); err != nil {
@@ -59,6 +62,7 @@ func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) 
 	// The domains of conf whose route dials a held app, kept as live has
 	// them where live has them at all.
 	inConf := map[string]bool{}
+	confBy := map[string][]any{}
 	keep := map[string]bool{}
 	for _, r := range routes {
 		d, ok := routeDomain(r)
@@ -66,6 +70,7 @@ func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) 
 			continue
 		}
 		inConf[d] = true
+		confBy[d] = append(confBy[d], r)
 		if _, dials, ok := proxyRoute(r); ok && isHeld(dials) && liveBy[d] != nil {
 			keep[d] = true
 		}
@@ -85,7 +90,7 @@ func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) 
 		d, ok := routeDomain(r)
 		if ok && keep[d] {
 			if !put[d] {
-				out = append(out, liveBy[d]...)
+				out = append(out, heldGroup(d, confBy[d], liveBy[d], cfg, old)...)
 				put[d] = true
 			}
 			continue
@@ -129,6 +134,38 @@ func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) 
 		return nil, fmt.Errorf("ingress: caddy config: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// heldGroup is domain d's routes for a held app: live's proxy (its
+// redirect, upstream and fallback) with conf's list. When either can't be
+// read as SheerGlass writes it, conf's routes as they are: the list is in
+// force whatever it costs the held app.
+func heldGroup(d string, conf, live []any, cfg, old map[string]any) []any {
+	liveTrusted, err := trustedOf(server(old))
+	if err != nil {
+		return conf
+	}
+	confTrusted, err := trustedOf(server(cfg))
+	if err != nil {
+		return conf
+	}
+	rt, _, ok, err := readGroup(d, live, liveTrusted, nil)
+	if err != nil || !ok || rt.Closed {
+		return conf
+	}
+	now, verifier, ok, err := readGroup(d, conf, confTrusted, nil)
+	if err != nil || !ok {
+		return conf
+	}
+	rt.Allow, rt.Closed = now.Allow, now.Closed
+	var out []any
+	for _, r := range live {
+		if !isRedirect(r) {
+			break
+		}
+		out = append(out, r)
+	}
+	return append(out, routeGroup(rt, confTrusted, verifier)...)
 }
 
 // routeDomain is the one host every matcher of route r names, when it

@@ -20,6 +20,10 @@ const (
 	MaxAllowPrefixes = 64 // per service or route, over all its entries
 	MaxAllowTokens   = 8  // token conditions per service or route
 	MinTokenBytes    = 32 // checked at deploy against the secret's value
+	// MaxGateHeaderHyphens caps the hyphens of a token's header: the edge
+	// deletes every spelling of it (each - written - or _) before the app,
+	// 2^hyphens names.
+	MaxGateHeaderHyphens = 4
 )
 
 // headerRe is the form of the header a token comes in.
@@ -195,6 +199,8 @@ func checkEntry(place string, e AllowEntry, add func(string, ...any)) {
 		}
 		if !headerRe.MatchString(e.Header) {
 			add("%s must be letters, digits and hyphens, 1 to 64 of them, the name of a header like X-Gate", field("header"))
+		} else if n := strings.Count(e.Header, "-"); n > MaxGateHeaderHyphens {
+			add("%s has %d hyphens; at most %d hyphens: the edge removes the header in every spelling (each - or _) before the request reaches the service", field("header"), n, MaxGateHeaderHyphens)
 		} else if CanonicalHeader(e.Header) == "Authorization" {
 			add("%s: leave header out for Authorization: Bearer; a header named here carries the token as its whole value", field("header"))
 		} else if reservedGateHeader(e.Header) {

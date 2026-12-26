@@ -59,6 +59,10 @@ type Route struct {
 	Fallback string
 	// Allow is the route's list: who may reach it. nil: everybody.
 	Allow *Allow
+	// Closed answers every request with the fixed 403 (ForbiddenBody) and
+	// dials nothing: the route's list could not be built, so its app is
+	// held back closed, and no other route with it.
+	Closed bool
 }
 
 // PublicEntry is the public entry as the ingress node's platform sees it in

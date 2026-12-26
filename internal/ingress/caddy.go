@@ -98,8 +98,10 @@ type CaddyOptions struct {
 //     request that came through cloudflared only; an entry with a token
 //     through the verifier at o.Verifier. Anything else is the fixed 403
 //     (ForbiddenBody), the verifier's absence or slowness too (errorRoutes).
-//     A route without a list, and a config without one, are exactly as
-//     before.
+//     A list that can't be written (no verifier for its token, a malformed
+//     one) and a Closed route are the fixed 403 alone for their host: one
+//     app's list never fails the config of the others. A route without a
+//     list, and a config without one, are exactly as before.
 func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 	cfdIP, alt, two, err := ConnectorAddresses(o.EdgeSubnet)
 	if err != nil {
@@ -138,6 +140,10 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 			return nil, fmt.Errorf("ingress: domain %s is routed twice", r.Domain)
 		}
 		seen[r.Domain] = true
+		if r.Closed {
+			caddyRoutes = append(caddyRoutes, closedRoute(r.Domain))
+			continue
+		}
 		if !hostPort(r.Upstream) {
 			return nil, fmt.Errorf("ingress: domain %s: upstream %q is not container:port", r.Domain, r.Upstream)
 		}
@@ -145,15 +151,13 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 			return nil, fmt.Errorf("ingress: domain %s: fallback upstream %q is not container:port", r.Domain, r.Fallback)
 		}
 		if r.Allow != nil {
-			if err := r.Allow.check(r.Domain); err != nil {
-				return nil, fmt.Errorf("ingress: domain %s: %w", r.Domain, err)
+			// A list that can't be written closes its own route, never the
+			// config: one app's list stops no other app's route.
+			if r.Allow.buildable(r.Domain, o.Verifier) != nil {
+				caddyRoutes = append(caddyRoutes, closedRoute(r.Domain))
+				continue
 			}
-			if r.Allow.NeedsVerifier() {
-				if o.Verifier == "" {
-					return nil, fmt.Errorf("ingress: domain %s: its list has a token, and there is no verifier to check it", r.Domain)
-				}
-				verifies = true
-			}
+			verifies = verifies || r.Allow.NeedsVerifier()
 		}
 		if r.LogPaths {
 			loud[r.Domain] = pathsLog

@@ -180,6 +180,8 @@ var allowRefusals = []refusal{
 	{name: "null header", y: allowSpec("[{token: GATE, header: }]"), place: "services.web.expose.allow[0].header", want: "is empty: an entry holds only the conditions it names"},
 	{name: "null entry", y: allowSpec("[{ips: [10.0.0.0/8]}, ~]"), place: "services.web.expose.allow[1]", want: "is empty: write its conditions or remove it"},
 	{name: "null entry alone", y: allowSpec("[~]"), place: "services.web.expose.allow[0]", want: "is empty: write its conditions or remove it"},
+	{name: "five hyphens", y: allowSpec("[{token: GATE, header: X-A-B-C-D-E}]"), place: "services.web.expose.allow[0].header",
+		want: "at most 4 hyphens", entry: "token=GATE,header=X-A-B-C-D-E"},
 	{name: "authorization header", y: allowSpec("[{token: GATE, header: authorization}]"), place: "services.web.expose.allow[0].header",
 		want: "leave header out for Authorization: Bearer", entry: "token=GATE,header=authorization"},
 	{name: "an address", y: allowSpec("[{ips: [10.0.0.1]}]"), place: "services.web.expose.allow[0].ips", want: `"10.0.0.1" is not an address range like 203.0.113.0/24`, entry: "ips=10.0.0.1"},

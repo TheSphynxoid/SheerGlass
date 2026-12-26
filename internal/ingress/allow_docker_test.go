@@ -10,6 +10,7 @@
 package ingress_test
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -53,6 +55,9 @@ func init() {
 	if len(os.Args) == 3 && os.Args[1] == allowReqArg {
 		os.Exit(runAllowReq(os.Args[2]))
 	}
+	if len(os.Args) == 3 && os.Args[1] == outageArg {
+		os.Exit(runOutage(os.Args[2]))
+	}
 	if addr := os.Getenv(allowAppEnv); addr != "" {
 		serveAllowApp(addr)
 	}
@@ -69,6 +74,9 @@ type allowReq struct {
 	Method  string      `json:"method,omitempty"`
 	Headers [][2]string `json:"headers,omitempty"`
 	Body    string      `json:"body,omitempty"`
+	// Raw writes the request byte for byte over TCP, its header names as
+	// given: Go's client is not the only client.
+	Raw bool `json:"raw,omitempty"`
 }
 
 type allowResp struct {
@@ -79,20 +87,27 @@ type allowResp struct {
 
 func runAllowReq(arg string) int {
 	var q allowReq
-	out := func(r allowResp) int {
-		b, _ := json.Marshal(r)
-		fmt.Println(string(b))
-		return 0
-	}
+	r := allowResp{}
 	if err := json.Unmarshal([]byte(arg), &q); err != nil {
-		return out(allowResp{Err: err.Error()})
+		r.Err = err.Error()
+	} else {
+		r = doAllowReq(q)
 	}
+	b, _ := json.Marshal(r)
+	fmt.Println(string(b))
+	return 0
+}
+
+func doAllowReq(q allowReq) allowResp {
 	if q.Method == "" {
 		q.Method = http.MethodGet
 	}
+	if q.Raw {
+		return rawAllowReq(q)
+	}
 	req, err := http.NewRequest(q.Method, q.URL, strings.NewReader(q.Body))
 	if err != nil {
-		return out(allowResp{Err: err.Error()})
+		return allowResp{Err: err.Error()}
 	}
 	if q.Body == "" {
 		req.Body = nil
@@ -105,11 +120,44 @@ func runAllowReq(arg string) int {
 	}
 	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
 	if err != nil {
-		return out(allowResp{Err: err.Error()})
+		return allowResp{Err: err.Error()}
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	return out(allowResp{Status: resp.StatusCode, Body: string(b)})
+	return allowResp{Status: resp.StatusCode, Body: string(b)}
+}
+
+func rawAllowReq(q allowReq) allowResp {
+	u, err := url.Parse(q.URL)
+	if err != nil {
+		return allowResp{Err: err.Error()}
+	}
+	addr := u.Host
+	if u.Port() == "" {
+		addr += ":80"
+	}
+	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		return allowResp{Err: err.Error()}
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Minute))
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", q.Method, u.RequestURI(), q.Host)
+	for _, h := range q.Headers {
+		fmt.Fprintf(&b, "%s: %s\r\n", h[0], h[1])
+	}
+	fmt.Fprintf(&b, "Content-Length: %d\r\n\r\n%s", len(q.Body), q.Body)
+	if _, err := io.WriteString(conn, b.String()); err != nil {
+		return allowResp{Err: err.Error()}
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		return allowResp{Err: err.Error()}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return allowResp{Status: resp.StatusCode, Body: string(body)}
 }
 
 // appSaw is what the app echoes of a request.
@@ -428,8 +476,17 @@ func TestRefusedNeverReachesTheApp(t *testing.T) {
 		r.gated("token.example.test", spec.AllowEntry{Token: "GATE"}),
 		r.gated("header.example.test", spec.AllowEntry{Token: "GATE", Header: "X-Gate"}),
 		r.gated("and.example.test", spec.AllowEntry{IPs: []string{insideRange}, Token: "GATE"}),
+		// A range that covers the edge subnet (10.253.x.0/24 here, the
+		// default 10.254.254.0/24 on a box).
+		r.gated("wide.example.test", spec.AllowEntry{IPs: []string{"10.0.0.0/8"}}),
 	)
 	refused := map[string]func() allowResp{
+		// cloudflared's slot sends no CF-Connecting-IP: the client address
+		// is cloudflared's own, inside 10.0.0.0/8, and passes nothing.
+		"wide, the entry's own address": func() allowResp { return r.send(r.clientName, r.to("wide.example.test", "")) },
+		"wide, an unparsable address": func() allowResp {
+			return r.send(r.clientName, r.to("wide.example.test", "", [2]string{"CF-Connecting-IP", "not-an-address"}))
+		},
 		"ips, outside":    func() allowResp { return r.send(r.clientName, r.to("ips.example.test", outside)) },
 		"ips, no address": func() allowResp { return r.send(r.clientName, r.to("ips.example.test", "")) },
 		"token, none":     func() allowResp { return r.send(r.clientName, r.to("token.example.test", inside)) },
@@ -468,6 +525,7 @@ func TestRefusedNeverReachesTheApp(t *testing.T) {
 		"token":  r.to("token.example.test", outside, bearer(gate)),
 		"header": r.to("header.example.test", outside, [2]string{"X-Gate", gate}),
 		"and":    r.to("and.example.test", inside, bearer(gate)),
+		"wide":   r.to("wide.example.test", "10.1.2.3"),
 	}
 	for name, q := range admitted {
 		if resp := r.send(r.clientName, q); resp.Status != http.StatusOK {
@@ -641,16 +699,38 @@ func TestTokenHeaderVariantsStripped(t *testing.T) {
 	r.startAllow(r.gated(host,
 		spec.AllowEntry{IPs: []string{insideRange}},
 		spec.AllowEntry{Token: "GATE"},
-		spec.AllowEntry{Token: "GATE", Header: "X-Gate"}))
+		spec.AllowEntry{Token: "GATE", Header: "X-Gate"},
+		spec.AllowEntry{Token: "GATE", Header: "X-Api-Key"}))
+	raw := func(q allowReq) allowReq { q.Raw = true; return q }
 	variants := [][2]string{
 		{"Authorization", "Bearer variant-marker"}, {"Authorization", "Bearer variant-marker"},
 		{"X_Gate", "variant-marker"}, {"x_gate", "variant-marker"}, {"Sg-Route", "variant-marker"},
 		{"Sg-Token-0", "variant-marker"}, {"sg_via", "variant-marker"}, {"Sg-Client", "variant-marker"},
+		{"X-Api_Key", "variant-marker"}, {"x_API-key", "variant-marker"}, {"X_api_KEY", "variant-marker"},
+		{"x-api-KEY", "variant-marker"},
+	}
+	// The spellings reach an app that is sent them (the client is raw, not
+	// Go's, which would not tell). Caddy 2.11.9 itself drops every header
+	// name with _ when it proxies; the deletes are for a Caddy that does
+	// not (its image is a setting), and the unit test holds them.
+	direct := r.send(r.upstream, allowReq{URL: "http://127.0.0.1:" + upPort + "/echo", Host: "x", Headers: variants, Raw: true})
+	var saw appSaw
+	if err := json.Unmarshal([]byte(direct.Body), &saw); err != nil {
+		t.Fatalf("direct: %+v: %v", direct, err)
+	}
+	for _, k := range []string{"X-Api_key", "X_api-Key", "X_api_key", "X_gate"} {
+		if len(saw.Headers[k]) == 0 {
+			t.Errorf("%s did not reach the app sent it directly: %v", k, saw.Headers)
+		}
+	}
+	if resp := r.send(r.clientName, raw(r.to("open.example.test", inside, variants...))); strings.Contains(resp.Body, "X_gate") {
+		t.Logf("this Caddy passes header names with _ to an app: the deletes hold them")
 	}
 	for name, q := range map[string]allowReq{
-		"by the address":   r.to(host, inside, variants...),
-		"by Authorization": r.to(host, outside, append([][2]string{bearer(gate)}, variants[2:]...)...),
-		"by X-Gate":        r.to(host, outside, append([][2]string{{"x-gate", gate}}, variants[2:]...)...),
+		"by the address":   raw(r.to(host, inside, variants...)),
+		"by Authorization": raw(r.to(host, outside, append([][2]string{bearer(gate)}, variants[2:]...)...)),
+		"by X-Gate":        raw(r.to(host, outside, append([][2]string{{"x-gate", gate}}, variants[2:]...)...)),
+		"by X-Api-Key":     raw(r.to(host, outside, append([][2]string{{"X-API-KEY", gate}}, variants[2:11]...)...)),
 	} {
 		resp := r.send(r.clientName, q)
 		if resp.Status != http.StatusOK {
@@ -662,8 +742,9 @@ func TestTokenHeaderVariantsStripped(t *testing.T) {
 			t.Fatal(err)
 		}
 		for k, v := range app.Headers {
-			l := strings.ToLower(k)
-			if l == "authorization" || l == "x-gate" || l == "x_gate" || strings.HasPrefix(l, "sg-") || strings.HasPrefix(l, "sg_") ||
+			// Any spelling: CGI-style servers read _ as -, in any case.
+			l := strings.ReplaceAll(strings.ToLower(k), "_", "-")
+			if l == "authorization" || l == "x-gate" || l == "x-api-key" || strings.HasPrefix(l, "sg-") ||
 				slices.ContainsFunc(v, func(s string) bool { return strings.Contains(s, "variant-marker") || strings.Contains(s, gate) }) {
 				t.Errorf("%s: %s %q reached the app", name, k, v)
 			}
@@ -672,7 +753,11 @@ func TestTokenHeaderVariantsStripped(t *testing.T) {
 }
 
 // The verifier away for less than the try duration (an agent's restart): a
-// request that came meanwhile waits and is admitted.
+// request that came while its port was closed waits and is admitted. The
+// outage is the test's own: the client closes the port, sends the request,
+// and opens the port again only after outageHold, while the request is
+// still waiting; without a try duration Caddy's first refused dial would
+// answer it at once.
 func TestVerifierRestartWithinTryDurationAdmits(t *testing.T) {
 	r := newRig(t)
 	const host = "gated.example.test"
@@ -681,10 +766,77 @@ func TestVerifierRestartWithinTryDurationAdmits(t *testing.T) {
 	if resp := r.send(r.clientName, q); resp.Status != http.StatusOK {
 		t.Fatalf("with the verifier up: %+v", resp)
 	}
-	r.control("/restart?ms=1000")
-	if resp := r.send(r.clientName, q); resp.Status != http.StatusOK {
-		t.Errorf("during the verifier's restart: %+v, want it admitted", resp)
+	ctl := fmt.Sprintf("http://%s:%d/mode?m=", r.verifierAddr(), verifierControl)
+	b, _ := json.Marshal(outage{Close: ctl + "closed", Open: ctl + "ok", Check: q})
+	var out bytes.Buffer
+	if err := r.d.Exec(r.ctx, r.clientName, []string{binDir + "/ingress.test", outageArg, string(b)}, &out); err != nil {
+		t.Fatalf("exec: %v %q", err, out.String())
 	}
+	var got outageResult
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &got); err != nil {
+		t.Fatalf("bad answer %q: %v", out.String(), err)
+	}
+	if got.AnsweredWhileClosed {
+		t.Errorf("answered while the verifier's port was closed: %+v", got.Resp)
+	}
+	if got.Resp.Status != http.StatusOK {
+		t.Errorf("during the verifier's restart: %+v, want it admitted", got.Resp)
+	}
+}
+
+const (
+	outageArg  = "sg-allow-outage"
+	outageHold = 1500 * time.Millisecond // within try_duration (5 s), past many try_intervals
+)
+
+// outage is one restart the client stages: Close, then Check sent, then Open
+// once outageHold has passed.
+type outage struct {
+	Close, Open string
+	Check       allowReq
+}
+
+type outageResult struct {
+	Resp                allowResp
+	AnsweredWhileClosed bool
+}
+
+func runOutage(arg string) int {
+	var o outage
+	if err := json.Unmarshal([]byte(arg), &o); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	get := func(u string) error {
+		resp, err := http.Get(u)
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	if err := get(o.Close); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	done := make(chan allowResp, 1)
+	go func() { done <- doAllowReq(o.Check) }()
+	var res outageResult
+	select {
+	case res.Resp = <-done:
+		res.AnsweredWhileClosed = true
+	case <-time.After(outageHold): // the staged outage, not a wait for an event
+	}
+	if err := get(o.Open); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	if !res.AnsweredWhileClosed {
+		res.Resp = <-done
+	}
+	b, _ := json.Marshal(res)
+	fmt.Println(string(b))
+	return 0
 }
 
 // listOnChangeOff turns a list on, changes it and turns it off on

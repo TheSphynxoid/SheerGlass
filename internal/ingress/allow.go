@@ -144,6 +144,9 @@ func (a *Allow) check(domain string) error {
 		if h == "Authorization" && i != 0 {
 			return errors.New("its list's Authorization slot is not the first")
 		}
+		if strings.Count(h, "-") > spec.MaxGateHeaderHyphens {
+			return fmt.Errorf("its list's token header %d has more than %d hyphens", i, spec.MaxGateHeaderHyphens)
+		}
 	}
 	prefixes := 0
 	for i, r := range a.Entries {
@@ -224,26 +227,43 @@ func forbidden() map[string]any {
 	}
 }
 
-// underscoreSpelling is h written with _ for -, as Go's server keeps such a header
-// (X_gate for X-Gate): some app servers read it as the header with -.
-func underscoreSpelling(h string) string {
-	return spec.CanonicalHeader(strings.ReplaceAll(h, "-", "_"))
+// spellings are every name h comes in that an app server may read as h:
+// each - written - or _, in the form Go's server keeps a name (X_api-Key
+// for x_api-KEY). CGI-style servers read all of them as HTTP_X_API_KEY.
+func spellings(h string) []string {
+	parts := strings.Split(h, "-")
+	var out []string
+	for mask := range 1 << (len(parts) - 1) {
+		var b strings.Builder
+		for i, p := range parts {
+			if i > 0 {
+				if mask&(1<<(i-1)) != 0 {
+					b.WriteByte('_')
+				} else {
+					b.WriteByte('-')
+				}
+			}
+			b.WriteString(p)
+		}
+		if s := spec.CanonicalHeader(b.String()); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // tokenHeaderDeletes are the headers a route's proxy to its app deletes
-// when its list has token conditions (Decision 3): each token header and
-// its _ spelling, and every Sg- header (and Sg_), whichever entry admitted
-// the request.
+// when its list has token conditions (Decision 3): each token header in
+// every spelling, and every Sg- header (and Sg_), whichever entry admitted
+// the request. Caddy deletes a name as Go keeps it (http.Header.Del), which
+// is the form spellings gives.
 func tokenHeaderDeletes(a *Allow) []string {
 	if a == nil || len(a.TokenHeaders) == 0 {
 		return nil
 	}
 	var out []string
 	for _, h := range a.TokenHeaders {
-		out = append(out, h)
-		if u := underscoreSpelling(h); u != h {
-			out = append(out, u)
-		}
+		out = append(out, spellings(h)...)
 	}
 	return append(out, "Sg-*", "Sg_*")
 }
@@ -252,7 +272,8 @@ func tokenHeaderDeletes(a *Allow) []string {
 // https if any: one for each entry of addresses alone (the proxy, matched
 // on the host, a peer that is an entry proxy and a client in its ranges),
 // one that asks the verifier when an entry has a token, then the fixed 403
-// for the host. The entries of addresses alone come first, in the spec's
+// for the host (closedRoute). An entry of addresses holds only when the
+// client address is not an entry proxy's own. The entries of addresses alone come first, in the spec's
 // order: the list admits a request when any entry does, and the verifier
 // decides every token entry (its addresses with them) in one call.
 func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string) []any {
@@ -271,6 +292,10 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 				"host":      []string{r.Domain},
 				"remote_ip": map[string]any{"ranges": trusted},
 				"client_ip": map[string]any{"ranges": ranges},
+				// An entry proxy that sent no client address (or one that
+				// does not parse) leaves its own as the client's: a range
+				// over the edge subnet would hold for it.
+				"not": []any{map[string]any{"client_ip": map[string]any{"ranges": trusted}}},
 			}},
 			"handle":   []any{proxy},
 			"terminal": true,
@@ -329,11 +354,29 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 			"terminal": true,
 		})
 	}
-	return append(out, map[string]any{
-		"match":    []any{map[string]any{"host": []string{r.Domain}}},
+	return append(out, closedRoute(r.Domain))
+}
+
+// closedRoute is the fixed 403 for every request to domain: the end of a
+// list's routes, and the whole of a Closed route.
+func closedRoute(domain string) map[string]any {
+	return map[string]any{
+		"match":    []any{map[string]any{"host": []string{domain}}},
 		"handle":   []any{forbidden()},
 		"terminal": true,
-	})
+	}
+}
+
+// buildable reports why r's list can't be written with the verifier at
+// verifier ("" for none), nil when it can.
+func (a *Allow) buildable(domain, verifier string) error {
+	if err := a.check(domain); err != nil {
+		return err
+	}
+	if a.NeedsVerifier() && verifier == "" {
+		return errors.New("its list has a token, and there is no verifier to check it")
+	}
+	return nil
 }
 
 // errorRoutes are the server's errors routes when a list needs the

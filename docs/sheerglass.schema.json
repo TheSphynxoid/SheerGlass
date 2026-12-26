@@ -226,7 +226,7 @@
               "minProperties": 1,
               "properties": {
                 "header": {
-                  "description": "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service.",
+                  "description": "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 4 hyphens.",
                   "pattern": "^[A-Za-z0-9-]{1,64}$",
                   "type": [
                     "string",
@@ -371,7 +371,7 @@
                   "minProperties": 1,
                   "properties": {
                     "header": {
-                      "description": "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service.",
+                      "description": "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 4 hyphens.",
                       "pattern": "^[A-Za-z0-9-]{1,64}$",
                       "type": [
                         "string",

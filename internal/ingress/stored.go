@@ -37,15 +37,9 @@ func StoredRoutes(c model.Container) ([]Route, error) {
 	}
 	rs, _ := srv["routes"].([]any)
 	loud, _ := serverLoggers(cfg)
-	var trusted []string
-	tp, _ := srv["trusted_proxies"].(map[string]any)
-	ranges, _ := tp["ranges"].([]any)
-	for _, r := range ranges {
-		s, ok := r.(string)
-		if !ok {
-			return nil, errNotOurs
-		}
-		trusted = append(trusted, s)
+	trusted, err := trustedOf(srv)
+	if err != nil {
+		return nil, err
 	}
 	var out []Route
 	read := map[string]bool{}
@@ -69,7 +63,7 @@ func StoredRoutes(c model.Container) ([]Route, error) {
 			return nil, fmt.Errorf("ingress: sg-caddy's configuration routes %s in two places", d)
 		}
 		read[d] = true
-		rt, ok, err := readGroup(d, rs[i:j], trusted, loud)
+		rt, _, ok, err := readGroup(d, rs[i:j], trusted, loud)
 		if err != nil {
 			return nil, err
 		}
@@ -89,23 +83,42 @@ func StoredRoutes(c model.Container) ([]Route, error) {
 	return out, nil
 }
 
-// readGroup reads domain d's routes rs; ok is false for a domain routed
-// nowhere (a redirect alone).
-func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route, bool, error) {
+// trustedOf is the trusted proxies' ranges of srv, a decoded server.
+func trustedOf(srv map[string]any) ([]string, error) {
+	var trusted []string
+	tp, _ := srv["trusted_proxies"].(map[string]any)
+	ranges, _ := tp["ranges"].([]any)
+	for _, r := range ranges {
+		s, ok := r.(string)
+		if !ok {
+			return nil, errNotOurs
+		}
+		trusted = append(trusted, s)
+	}
+	return trusted, nil
+}
+
+// readGroup reads domain d's routes rs, and the verifier's address they
+// dial ("" for none); ok is false for a domain routed nowhere (a redirect
+// alone).
+func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route, string, bool, error) {
 	body := rs
 	// The redirect to https of the public route (HTTPSOnly): not read back.
 	for len(body) > 0 && isRedirect(body[0]) {
 		body = body[1:]
 	}
 	if len(body) == 0 {
-		return Route{}, false, nil
+		return Route{}, "", false, nil
 	}
 	_, logged := loud[d]
+	if len(body) == 1 && jsonSame(body[0], closedRoute(d)) {
+		return Route{Domain: d, Closed: true}, "", true, nil
+	}
 	if len(body) == 1 {
 		if proxy, ok := plainProxy(body[0], d); ok {
 			rt, err := fromProxy(d, proxy)
 			rt.LogPaths = logged
-			return rt, err == nil, err
+			return rt, "", err == nil, err
 		}
 	}
 	// A route with a list: its entries of addresses alone, the verifier's
@@ -118,14 +131,14 @@ func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route
 		m, _ := r.(map[string]any)
 		handle, _ := m["handle"].([]any)
 		if len(handle) != 1 {
-			return Route{}, false, errNotOurs
+			return Route{}, "", false, errNotOurs
 		}
 		h, _ := handle[0].(map[string]any)
 		switch h["handler"] {
 		case "reverse_proxy":
 			match, _ := m["match"].([]any)
 			if len(match) != 1 {
-				return Route{}, false, errNotOurs
+				return Route{}, "", false, errNotOurs
 			}
 			mm, _ := match[0].(map[string]any)
 			ci, _ := mm["client_ip"].(map[string]any)
@@ -134,11 +147,11 @@ func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route
 			for _, s := range ranges {
 				p, ok := s.(string)
 				if !ok {
-					return Route{}, false, errNotOurs
+					return Route{}, "", false, errNotOurs
 				}
 				pp, err := netip.ParsePrefix(p)
 				if err != nil {
-					return Route{}, false, errNotOurs
+					return Route{}, "", false, errNotOurs
 				}
 				rule.Prefixes = append(rule.Prefixes, pp)
 			}
@@ -146,39 +159,39 @@ func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route
 			proxy = h
 		case "subroute":
 			if k != len(body)-2 {
-				return Route{}, false, errNotOurs
+				return Route{}, "", false, errNotOurs
 			}
 			var err error
 			if decl, routeID, verifier, proxy, err = readVerify(h); err != nil {
-				return Route{}, false, err
+				return Route{}, "", false, err
 			}
 		default:
-			return Route{}, false, errNotOurs
+			return Route{}, "", false, errNotOurs
 		}
 	}
 	if proxy == nil {
-		return Route{}, false, errNotOurs
+		return Route{}, "", false, errNotOurs
 	}
 	rt, err := fromProxy(d, proxy)
 	if err != nil {
-		return Route{}, false, err
+		return Route{}, "", false, err
 	}
 	rt.LogPaths = logged
 	if decl != nil {
 		if rt.Allow, err = decl.allow(routeID); err != nil {
-			return Route{}, false, errNotOurs
+			return Route{}, "", false, errNotOurs
 		}
 	} else {
 		rt.Allow = &Allow{RouteID: d, Entries: ipsRules}
 	}
 	if err := rt.Allow.check(d); err != nil {
-		return Route{}, false, errNotOurs
+		return Route{}, "", false, errNotOurs
 	}
 	// Written again from what was read, it must be what is stored.
 	if !jsonSame(routeGroup(rt, trusted, verifier), body) {
-		return Route{}, false, errNotOurs
+		return Route{}, "", false, errNotOurs
 	}
-	return rt, true, nil
+	return rt, verifier, true, nil
 }
 
 // readVerify reads the verifier's subroute h: the list it declares, the

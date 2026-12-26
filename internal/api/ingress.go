@@ -269,7 +269,16 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			return c.Name
 		})
 		if err != nil {
-			return nil, fmt.Errorf("spec of %s: %w", app, err)
+			// A list that can't be built (one Validate refuses, stored by
+			// an older server) holds back this app's routes alone, closed:
+			// the fixed 403 for each of its hosts. It never stops the
+			// ingress of the other apps, of any organisation.
+			for _, e := range ingress.ExposedDomains(a) {
+				if hostname.Valid(e.Route.Domain) {
+					out = append(out, hostedRoute{org: all.Org(), app: app, route: ingress.Route{Domain: e.Route.Domain, Closed: true}})
+				}
+			}
+			continue
 		}
 		for _, e := range exps {
 			i := labelled(&f, resolve.LabelService, e.Service)
@@ -304,7 +313,9 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) 
 	var nets []string
 	for _, h := range hosted {
 		routes = append(routes, h.route)
-		nets = append(nets, h.network)
+		if h.network != "" { // a closed route joins no network
+			nets = append(nets, h.network)
+		}
 	}
 	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public, rolling)
 	if err != nil {
