@@ -134,6 +134,27 @@ func allowSpec(allow string) string {
 	return "version: 2\nname: x\nservices:\n  web:\n    image: a\n    expose:\n      port: 80\n      domain: web.example.net\n      allow: " + allow + "\n"
 }
 
+// A header with six hyphens or fewer is taken, Telegram's webhook header
+// among them: it carries the secret token as its whole value.
+func TestTokenHeaderOfSixHyphens(t *testing.T) {
+	for _, h := range []string{"X-Telegram-Bot-Api-Secret-Token", "A-B-C-D-E-F-G"} {
+		src := allowSpec("[{token: GATE, header: " + h + "}]")
+		a, err := Parse([]byte(src))
+		if err == nil {
+			err = a.Validate(sizes)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", h, err)
+		}
+		if errs := checkYAML(t, src); len(errs) > 0 {
+			t.Errorf("%s: the schema refuses it: %v", h, errs)
+		}
+		if _, err := ParseAllowEntry("token=GATE,header=" + h); err != nil {
+			t.Errorf("%s: ParseAllowEntry: %v", h, err)
+		}
+	}
+}
+
 // routeSpec is a version 2 spec with a service on web.example.net and the
 // given routes (YAML, indented under routes:).
 func routeSpec(routes string) string {
@@ -180,8 +201,8 @@ var allowRefusals = []refusal{
 	{name: "null header", y: allowSpec("[{token: GATE, header: }]"), place: "services.web.expose.allow[0].header", want: "is empty: an entry holds only the conditions it names"},
 	{name: "null entry", y: allowSpec("[{ips: [10.0.0.0/8]}, ~]"), place: "services.web.expose.allow[1]", want: "is empty: write its conditions or remove it"},
 	{name: "null entry alone", y: allowSpec("[~]"), place: "services.web.expose.allow[0]", want: "is empty: write its conditions or remove it"},
-	{name: "five hyphens", y: allowSpec("[{token: GATE, header: X-A-B-C-D-E}]"), place: "services.web.expose.allow[0].header",
-		want: "at most 4 hyphens", entry: "token=GATE,header=X-A-B-C-D-E"},
+	{name: "seven hyphens", y: allowSpec("[{token: GATE, header: X-A-B-C-D-E-F-G}]"), place: "services.web.expose.allow[0].header",
+		want: "at most 6 hyphens", entry: "token=GATE,header=X-A-B-C-D-E-F-G"},
 	{name: "authorization header", y: allowSpec("[{token: GATE, header: authorization}]"), place: "services.web.expose.allow[0].header",
 		want: "leave header out for Authorization: Bearer", entry: "token=GATE,header=authorization"},
 	{name: "an address", y: allowSpec("[{ips: [10.0.0.1]}]"), place: "services.web.expose.allow[0].ips", want: `"10.0.0.1" is not an address range like 203.0.113.0/24`, entry: "ips=10.0.0.1"},

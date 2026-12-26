@@ -392,15 +392,17 @@ func TestUnbuildableListIsClosed(t *testing.T) {
 // servers read X-Api_key, X_api-Key and X_api_key all as X-Api-Key.
 func TestEverySpellingOfATokenHeaderDeleted(t *testing.T) {
 	r := Route{Domain: "a.example.net", Upstream: "sg-a:80",
-		Allow: allowOf(t, "a.example.net", spec.AllowEntry{Token: "A", Header: "x-api-key"}, spec.AllowEntry{Token: "B", Header: "X-One-Two-Three-Four"})}
+		Allow: allowOf(t, "a.example.net", spec.AllowEntry{Token: "A", Header: "x-api-key"}, spec.AllowEntry{Token: "B", Header: "X-One-Two-Three-Four"},
+			spec.AllowEntry{Token: "C", Header: "X-Telegram-Bot-Api-Secret-Token"})}
 	del := tokenHeaderDeletes(r.Allow)
 	for _, h := range []string{"X-Api-Key", "X_api-Key", "X-Api_key", "X_api_key", "x_API-kEY",
-		"X-One-Two-Three-Four", "X_one_two_three_four", "X-One_two-Three_four", "x_one-two_three-four"} {
+		"X-One-Two-Three-Four", "X_one_two_three_four", "X-One_two-Three_four", "x_one-two_three-four",
+		"X-Telegram-Bot-Api-Secret-Token", "X_telegram_bot_api_secret_token", "x-telegram_BOT-api_secret-TOKEN"} {
 		if !slices.Contains(del, http.CanonicalHeaderKey(h)) {
 			t.Errorf("%s (kept as %s) is not deleted: %v", h, http.CanonicalHeaderKey(h), del)
 		}
 	}
-	if n := len(del); n != 4+16+2 {
+	if n := len(del); n != 4+16+32+2 {
 		t.Errorf("%d deletes, want every spelling once and Sg-*, Sg_*: %v", n, del)
 	}
 }
@@ -685,6 +687,129 @@ func TestHeldAppKeepsItsAllow(t *testing.T) {
 		}
 		if j := slices.IndexFunc(rs, func(r Route) bool { return r.Domain == "crm.example.net" }); j < 0 || rs[j] != crm("9000") {
 			t.Errorf("%s: crm is %s, want the new config's", name, show(rs))
+		}
+	}
+}
+
+// A held app's list never wraps another app's container: when live's route
+// for a domain dials what the new config's route does not (its upstream
+// and its fallback), the domain is closed while held, whatever the new
+// config's list, none included. A rename (the new upstream with the old
+// name as its fallback) is the same container, and is wrapped.
+func TestHeldAppNeverWrapsAnotherApp(t *testing.T) {
+	held := func(h string) bool {
+		return h == "sg-erin-shop-web" || h == "sg-zed-site-web" || h == "sg-erin-shop-web2"
+	}
+	xList := allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}})
+	yList := allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"0.0.0.0/1"}, Token: "Y"})
+	live, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", Allow: xList}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		conf Route
+		want Route
+	}{
+		"another app with a list": {Route{Domain: "shop.example.net", Upstream: "sg-zed-site-web:80", Allow: yList},
+			Route{Domain: "shop.example.net", Closed: true}},
+		"another app without a list": {Route{Domain: "shop.example.net", Upstream: "sg-zed-site-web:80"},
+			Route{Domain: "shop.example.net", Closed: true}},
+		"another app, the old container its fallback only by port": {Route{Domain: "shop.example.net", Upstream: "sg-zed-site-web:80", Fallback: "sg-zed-site-old:80"},
+			Route{Domain: "shop.example.net", Closed: true}},
+		"the same app renamed": {Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web2:80", Fallback: "sg-erin-shop-web:80", Allow: yList},
+			Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", Allow: yList}},
+	} {
+		conf, err := CaddyConfig([]Route{tc.conf}, allowOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := KeepRoutes(conf, live, held)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		rs, err := StoredRoutes(stored(got))
+		if err != nil || len(rs) != 1 || !reflect.DeepEqual(rs[0], tc.want) {
+			t.Errorf("%s: %s, %v; want %s", name, show(rs), err, show([]Route{tc.want}))
+		}
+	}
+}
+
+// A Closed route is the fixed 403 whatever else it holds: routeGroup never
+// builds a proxy for it.
+func TestRouteGroupOfAClosedRoute(t *testing.T) {
+	for _, r := range []Route{
+		{Domain: "a.example.net", Closed: true},
+		{Domain: "a.example.net", Upstream: "sg-a:80", Closed: true},
+		{Domain: "a.example.net", Upstream: "sg-a:80", HTTPSOnly: true, Closed: true, Allow: allowOf(t, "a.example.net", spec.AllowEntry{Token: "A"})},
+	} {
+		if got := routeGroup(r, []string{"10.0.0.2/32"}, testVerifier); !jsonEq(got, []any{closedRoute("a.example.net")}) {
+			t.Errorf("%+v: %v, want the fixed 403 alone", r, got)
+		}
+	}
+}
+
+// When a held app's live routes, or the new config's, are not what
+// SheerGlass writes, the new config's routes stand as composed: its list is
+// in force.
+func TestHeldGroupFallsBackToTheNewConfig(t *testing.T) {
+	held := func(h string) bool { return h == "sg-erin-shop-web" }
+	list := allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}})
+	// Live has a list, so its routes are read whole (a route without one is
+	// read as older versions wrote it, leniently).
+	liveB, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80",
+		Allow: allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"198.51.100.0/24"}})}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	confB, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080", Allow: list}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	damage := func(b []byte, fn func(rs []any)) []byte {
+		var cfg map[string]any
+		if err := decodeNumbers(b, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		rs, _ := serverRoutes(cfg)
+		fn(rs)
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	shopRoutes := func(b []byte) []any {
+		var cfg map[string]any
+		if err := decodeNumbers(b, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		rs, _ := serverRoutes(cfg)
+		var out []any
+		for _, r := range rs {
+			if d, ok := routeDomain(r); ok && d == "shop.example.net" {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	// A stray key on a route, which no reading takes as SheerGlass's.
+	stray := func(rs []any) {
+		for _, r := range rs {
+			if d, ok := routeDomain(r); ok && d == "shop.example.net" {
+				r.(map[string]any)["group"] = "stray"
+			}
+		}
+	}
+	for name, tc := range map[string]struct{ live, conf []byte }{
+		"live unreadable": {damage(liveB, stray), confB},
+		"conf unreadable": {liveB, damage(confB, stray)},
+	} {
+		got, err := KeepRoutes(tc.conf, tc.live, held)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if g, w := shopRoutes(got), shopRoutes(tc.conf); !jsonEq(g, w) {
+			t.Errorf("%s: shop is %v, want the new config's routes %v", name, g, w)
 		}
 	}
 }

@@ -57,12 +57,18 @@ func init() {
 		schemaExtras[l+".*.ips"] = map[string]any{"minItems": 1, "maxItems": MaxAllowPrefixes, "uniqueItems": true}
 		schemaExtras[l+".*.ips.*"] = map[string]any{"pattern": cidrPattern}
 		schemaExtras[l+".*.token"] = map[string]any{"pattern": secretNameRe.String()}
-		schemaExtras[l+".*.header"] = map[string]any{"type": []string{"string", "number", "boolean"}, "pattern": headerRe.String()}
+		schemaExtras[l+".*.header"] = map[string]any{"type": []string{"string", "number", "boolean"}, "pattern": gateHeaderPattern,
+			"minLength": 1, "maxLength": 64}
 	}
 	schemaExtras["routes"] = map[string]any{"propertyNames": map[string]any{"pattern": nameRe.String(), "not": platformNameSchema}}
 	schemaExtras["routes.*"] = map[string]any{"required": []string{"domain", "port"}}
 	schemaExtras["routes.*.port"] = map[string]any{"minimum": 1, "maximum": 65535}
 }
+
+// gateHeaderPattern is the form of a token's header as a schema states it
+// (headerRe, with at most MaxGateHeaderHyphens hyphens; its length is
+// minLength and maxLength).
+var gateHeaderPattern = fmt.Sprintf(`^[A-Za-z0-9]*(-[A-Za-z0-9]*){0,%d}$`, MaxGateHeaderHyphens)
 
 // cidrPattern is the form of an address range as an allow list takes it
 // (prefixRefused): IPv4 dotted, or IPv6 in lowercase hex without a dotted

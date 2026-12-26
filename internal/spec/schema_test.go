@@ -83,7 +83,7 @@ func TestSchemaDescribesEveryKey(t *testing.T) {
 
 // checkSchema is the part of JSON Schema that Schema uses, enough to hold
 // specs against it here: type, properties, additionalProperties, items,
-// enum, pattern, propertyNames, required, minimum, maximum,
+// enum, pattern, maxLength, propertyNames, required, minimum, maximum,
 // exclusiveMinimum and minItems.
 func checkSchema(s map[string]any, n *yaml.Node, path string) []string {
 	var errs []string
@@ -176,6 +176,9 @@ func checkSchema(s map[string]any, n *yaml.Node, path string) []string {
 		if e, ok := s["enum"].([]string); ok && !slices.Contains(e, n.Value) {
 			add("%q is not one of %q", n.Value, e)
 		}
+		if m, ok := s["maxLength"].(int); ok && len([]rune(n.Value)) > m {
+			add("%q is longer than %d", n.Value, m)
+		}
 		if p, ok := s["pattern"].(string); ok && !regexp.MustCompile(p).MatchString(n.Value) {
 			add("%q does not match %s", n.Value, p)
 		}
@@ -254,6 +257,8 @@ func TestSchemaRefusesWhatValidateRefuses(t *testing.T) {
 		{"token name", allowSpec("[{token: gate}]"), "does not match"},
 		{"empty ips beside a token", allowSpec("[{token: GATE, ips: []}]"), "fewer than 1"},
 		{"header form", allowSpec("[{token: GATE, header: X_Gate}]"), "does not match"},
+		{"header of seven hyphens", allowSpec("[{token: GATE, header: X-A-B-C-D-E-F-G}]"), "does not match"},
+		{"header too long", allowSpec("[{token: GATE, header: X" + strings.Repeat("a", 64) + "}]"), "longer than 64"},
 		{"unknown condition", allowSpec("[{tls: true}]"), `unknown key "tls"`},
 		{"route name", routeSpec("  Back: {domain: back.example.net, port: 9100}\n"), `key "Back"`},
 		{"route port", routeSpec("  back: {domain: back.example.net, port: 70000}\n"), "above 65535"},

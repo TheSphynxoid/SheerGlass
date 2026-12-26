@@ -23,7 +23,7 @@ const (
 	// MaxGateHeaderHyphens caps the hyphens of a token's header: the edge
 	// deletes every spelling of it (each - written - or _) before the app,
 	// 2^hyphens names.
-	MaxGateHeaderHyphens = 4
+	MaxGateHeaderHyphens = 6
 )
 
 // headerRe is the form of the header a token comes in.

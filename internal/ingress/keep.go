@@ -139,7 +139,10 @@ func KeepRoutes(conf, live []byte, held func(host string) bool) ([]byte, error) 
 // heldGroup is domain d's routes for a held app: live's proxy (its
 // redirect, upstream and fallback) with conf's list. When either can't be
 // read as SheerGlass writes it, conf's routes as they are: the list is in
-// force whatever it costs the held app.
+// force whatever it costs the held app. When live's route dials a
+// container conf's route does not (neither its upstream nor its fallback),
+// live's is another app's route, and no list but its own may stand around
+// it: d is closed while held.
 func heldGroup(d string, conf, live []any, cfg, old map[string]any) []any {
 	liveTrusted, err := trustedOf(server(old))
 	if err != nil {
@@ -157,7 +160,16 @@ func heldGroup(d string, conf, live []any, cfg, old map[string]any) []any {
 	if err != nil || !ok {
 		return conf
 	}
-	rt.Allow, rt.Closed = now.Allow, now.Closed
+	if now.Closed {
+		return conf
+	}
+	dialled := []string{dialHost(now.Upstream), dialHost(now.Fallback)}
+	for _, up := range []string{rt.Upstream, rt.Fallback} {
+		if up != "" && !slices.Contains(dialled, dialHost(up)) {
+			return []any{closedRoute(d)}
+		}
+	}
+	rt.Allow = now.Allow
 	var out []any
 	for _, r := range live {
 		if !isRedirect(r) {
@@ -166,6 +178,15 @@ func heldGroup(d string, conf, live []any, cfg, old map[string]any) []any {
 		out = append(out, r)
 	}
 	return append(out, routeGroup(rt, confTrusted, verifier)...)
+}
+
+// dialHost is the container of upstream up ("container:port"); "" for none.
+func dialHost(up string) string {
+	h, _, err := net.SplitHostPort(up)
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 // routeDomain is the one host every matcher of route r names, when it

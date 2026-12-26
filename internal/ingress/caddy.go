@@ -214,9 +214,13 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 
 // routeGroup is the routes of r, in order: its redirect to https
 // (HTTPSOnly), then its proxy, or with a list the list's routes
-// (listRoutes). trusted are the entry proxies' ranges, verifier the
+// (listRoutes). A Closed route is the fixed 403 alone, whatever else it
+// holds. trusted are the entry proxies' ranges, verifier the
 // verifier's address.
 func routeGroup(r Route, trusted []string, verifier string) []any {
+	if r.Closed {
+		return []any{closedRoute(r.Domain)}
+	}
 	var out []any
 	if r.HTTPSOnly {
 		// Behind the tunnel the visitor may have used http (Cloudflare
