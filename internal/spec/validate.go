@@ -98,6 +98,18 @@ func (a *App) Validate(sizes []string) error {
 			}
 		}
 	}
+	// A key of version 2 in a file that doesn't say so: an older server
+	// would refuse the key itself, not name the version it lacks.
+	if v := max(a.Version, 1); v < AllowVersion {
+		for _, sn := range sortedKeys(a.Services) {
+			if e := a.Services[sn].Expose; e != nil && e.Allow != nil {
+				add("services.%s.expose.allow needs `version: %d` at the top of the file, so that an older server names the version it lacks", sn, AllowVersion)
+			}
+		}
+		if a.Routes != nil {
+			add("routes needs `version: %d` at the top of the file, so that an older server names the version it lacks", AllowVersion)
+		}
+	}
 	if a.Source != "" && a.Source != SourceFile && a.Source != SourceDashboardOnly {
 		add("source %q must be %q or %q", a.Source, SourceFile, SourceDashboardOnly)
 	}
@@ -263,8 +275,13 @@ func (a *App) Validate(sizes []string) error {
 					domains[hostname.Canonical(e.Domain)] = sn
 				}
 			}
+			if e.Allow != nil && e.Domain == "" {
+				add("services.%s.expose.allow needs expose.domain: a service without a domain is not routed", sn)
+			}
+			validateAllow("services."+sn+".expose.allow", e.Allow, add)
 		}
 	}
+	a.validateRoutes(domains, add)
 
 	for _, jn := range sortedKeys(a.Jobs) {
 		a.validateJob(jn, a.Jobs[jn], secretSets, add)

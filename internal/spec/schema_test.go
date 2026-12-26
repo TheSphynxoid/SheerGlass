@@ -206,8 +206,13 @@ func TestSchemaAcceptsValidSpecs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	allow, err := os.ReadFile("testdata/allow.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, src := range map[string]string{
 		"galerie": string(galerie),
+		"allow":   string(allow),
 		"numbers as text": "name: x\nservices:\n  api:\n    image: x:1\n    env:\n      PORT: 8080\n      DEBUG: true\n" +
 			"resources:\n  db:\n    postgres: 17\n",
 		"job": jobYAML("prune", okJob+"    timeout: 30m\n    concurrency: replace\n    secrets: [API_KEY]\n    env:\n      LOG: debug\n"),
@@ -240,6 +245,16 @@ func TestSchemaRefusesWhatValidateRefuses(t *testing.T) {
 		{"version too new", fmt.Sprintf("version: %d\nname: x\n", Version+1), "above"},
 		{"port as text", "name: x\nservices:\n  api:\n    image: x:1\n    expose: {port: http}\n", "whole number"},
 		{"list as text", "name: x\nservices:\n  api:\n    image: x:1\n    depends_on: db\n", "want a list"},
+		{"range a word", allowSpec("[{ips: [office]}]"), "does not match"},
+		{"range a mapped address", allowSpec(`[{ips: ["::ffff:10.0.0.0/104"]}]`), "does not match"},
+		{"range uppercase", allowSpec(`[{ips: ["2001:DB8::/32"]}]`), "does not match"},
+		{"token name", allowSpec("[{token: gate}]"), "does not match"},
+		{"header form", allowSpec("[{token: GATE, header: X_Gate}]"), "does not match"},
+		{"unknown condition", allowSpec("[{tls: true}]"), `unknown key "tls"`},
+		{"route name", routeSpec("  Back: {domain: back.example.net, port: 9100}\n"), `key "Back"`},
+		{"route port", routeSpec("  back: {domain: back.example.net, port: 70000}\n"), "above 65535"},
+		{"route host", routeSpec("  back: {domain: back.example.net, port: 9100, host: 127.0.0.1}\n"), `unknown key "host"`},
+		{"route without port", routeSpec("  back: {domain: back.example.net}\n"), `missing "port"`},
 	} {
 		errs := checkYAML(t, tc.src)
 		if !strings.Contains(strings.Join(errs, "\n"), tc.want) {
@@ -256,7 +271,10 @@ func TestSchemaRefusesWhatValidateRefuses(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	for _, src := range []string{"name: x\n", "version: 1\nname: x\n"} {
+	if Version != 2 || AllowVersion != 2 {
+		t.Errorf("Version %d, AllowVersion %d: v0.21.0 reads version 2, the first with allow and routes", Version, AllowVersion)
+	}
+	for _, src := range []string{"name: x\n", "version: 1\nname: x\n", "version: 2\nname: x\n"} {
 		a, err := Parse([]byte(src))
 		if err != nil {
 			t.Errorf("%q: %v", src, err)
@@ -271,6 +289,10 @@ func TestVersion(t *testing.T) {
 	_, err := Parse([]byte(newer))
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("version %d", Version+1)) || strings.Contains(err.Error(), "replicas") {
 		t.Errorf("newer spec: %v", err)
+	}
+	_, err = Parse([]byte("version: 3\nname: x\nservices:\n  api:\n    image: x:1\n    replicas: 3\n"))
+	if err == nil || !strings.Contains(err.Error(), "this spec is version 3, and this SheerGlass reads up to version 2") {
+		t.Errorf("version 3: %v", err)
 	}
 	for _, bad := range []string{"version: 0\nname: x\n", "version: one\nname: x\n", "version: 1.5\nname: x\n", "version: [1]\nname: x\n"} {
 		if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "version must be") {

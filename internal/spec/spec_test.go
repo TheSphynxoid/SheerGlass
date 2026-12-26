@@ -289,14 +289,14 @@ func yamlPaths(t reflect.Type, prefix string, out map[string]bool) {
 		return
 	}
 	for i := 0; i < t.NumField(); i++ {
-		tag := t.Field(i).Tag.Get("yaml")
+		tag := strings.Split(t.Field(i).Tag.Get("yaml"), ",")[0]
 		if tag == "" || tag == "-" {
 			continue
 		}
 		p := prefix + tag
 		out[p] = true
 		ft := t.Field(i).Type
-		if ft.Kind() == reflect.Map {
+		if ft.Kind() == reflect.Map || ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct {
 			p += ".*"
 			out[p] = true
 			ft = ft.Elem()

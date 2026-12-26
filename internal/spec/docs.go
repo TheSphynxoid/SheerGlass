@@ -13,7 +13,7 @@ import (
 // on each call.
 func FieldDocs() map[string]string {
 	return map[string]string{
-		"version": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so.",
+		"version": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so. A file that uses allow or routes says version: 2.",
 		"name":    "The app's name; it is part of the names of its containers.",
 		"source": "Where the spec comes from: \"file\" means it comes from the sheerglass.yaml in the app's repo, " +
 			"\"dashboard-only\" means it is managed here, with no file in a repo.",
@@ -40,6 +40,11 @@ func FieldDocs() map[string]string {
 		"services.*.expose.port":             "The port the service listens on inside its container; traffic from the domain is sent there.",
 		"services.*.expose.domain":           "The public address of the service; one domain can serve only one service.",
 		"services.*.expose.log_paths":        "Whether the addresses visitors request are kept in the access log; they are left out unless you turn this on.",
+		"services.*.expose.allow":            "Who may reach the service: a request is let in when any entry lets it in, and refused with 403 before it reaches the service otherwise. Leave it out to let everybody in; it needs a domain and version: 2.",
+		"services.*.expose.allow.*":          allowEntryDoc,
+		"services.*.expose.allow.*.ips":      allowIPsDoc,
+		"services.*.expose.allow.*.token":    allowTokenDoc,
+		"services.*.expose.allow.*.header":   allowHeaderDoc,
 		"services.*.health":                  "How to tell whether the service is working; until its check passes the service is not counted as healthy.",
 		"services.*.health.cmd":              "A command run inside the container to check it; the service is healthy when the command succeeds. Use this or a path, not both.",
 		"services.*.health.path":             "A web page path, like /healthz, that is requested to check the service; it is healthy when the page answers successfully. Use this or a command, not both.",
@@ -81,12 +86,30 @@ func FieldDocs() map[string]string {
 		"jobs.*.env.*":             "One extra environment variable of the job and its value.",
 		"jobs.*.env":               "Extra environment variables for the job, besides the service's own. Values are used as written, never interpolated: a value with ${ is refused (use secrets: or the service's env), and so is a name that is also one of the job's or the service's secrets.",
 
+		"routes":                  "Domains sent to a port of the machine that receives the app's traffic, for a program SheerGlass does not run; only an operator deploys them, in the default organisation (version: 2).",
+		"routes.*":                "One route: a domain, a port and who may reach it.",
+		"routes.*.domain":         "The public address of the route; it can't be a service's domain or another route's.",
+		"routes.*.port":           "The port on the machine that receives the app's traffic that requests are sent to, 1 to 65535; never a container, the machine's loopback or another machine.",
+		"routes.*.allow":          "Who may reach the route, as a service's expose.allow; leave it out to let everybody in.",
+		"routes.*.allow.*":        allowEntryDoc,
+		"routes.*.allow.*.ips":    allowIPsDoc,
+		"routes.*.allow.*.token":  allowTokenDoc,
+		"routes.*.allow.*.header": allowHeaderDoc,
+
 		"networks":               "Private networks that services use to talk to each other.",
 		"networks.*":             "One private network.",
 		"networks.*.ipv4_subnet": "The range of IPv4 addresses the network hands out, like 172.28.0.0/24: a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), a /16 or narrower, that no address, route or other network of the node overlaps.",
 		"networks.*.ipv6_subnet": "The range of IPv6 addresses the network hands out: a private range (fc00::/7, not Tailscale's fd7a:115c:a1e0::/48), a /48 or narrower, that no address, route or other network of the node overlaps.",
 	}
 }
+
+// The sentences of an allow entry, the same for a service and a route.
+const (
+	allowEntryDoc  = "One entry of who may reach it: a request is let in when every condition of the entry holds."
+	allowIPsDoc    = "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody."
+	allowTokenDoc  = "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list."
+	allowHeaderDoc = "The header the token comes in, like X-Gate; Authorization: Bearer when left out. It is removed before the request reaches the service."
+)
 
 // FieldValue is one set value of an app spec: Path is where it is, with
 // the real names ("services.api.size"), Key is the same path with * for
@@ -120,7 +143,7 @@ func walkFields(v reflect.Value, path, key string, out *[]FieldValue) {
 	case reflect.Struct:
 		t := v.Type()
 		for i := 0; i < t.NumField(); i++ {
-			tag := t.Field(i).Tag.Get("yaml")
+			tag := strings.Split(t.Field(i).Tag.Get("yaml"), ",")[0]
 			if tag == "" || tag == "-" {
 				continue
 			}
@@ -143,7 +166,12 @@ func walkFields(v reflect.Value, path, key string, out *[]FieldValue) {
 		for i := range parts {
 			parts[i] = fmt.Sprint(v.Index(i).Interface())
 		}
-		*out = append(*out, FieldValue{Path: path, Key: key, Value: strings.Join(parts, ", ")})
+		// An entry of a list of structs (allow) writes commas of its own.
+		sep := ", "
+		if v.Type().Elem().Kind() == reflect.Struct {
+			sep = "; "
+		}
+		*out = append(*out, FieldValue{Path: path, Key: key, Value: strings.Join(parts, sep)})
 	default:
 		if v.IsZero() {
 			return

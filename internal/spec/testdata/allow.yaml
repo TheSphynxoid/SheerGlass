@@ -1,0 +1,29 @@
+version: 2
+name: office
+
+services:
+  admin:
+    image: nginx:1.27
+    secrets: [ADMIN_GATE]
+    expose:
+      port: 8080
+      domain: admin.example.net
+      allow:                          # absent: everybody
+        - ips: [203.0.113.10/32, 2001:db8::/48]   # one entry, one condition
+        - ips: [198.51.100.0/24]      # an entry whose conditions all must hold
+          token: ADMIN_GATE
+        - token: PARTNER_GATE         # need not be in the service's secrets
+          header: X-Gate
+  web:
+    image: nginx:1.27
+    expose:
+      port: 80
+      domain: www.example.net
+
+routes:
+  backoffice:
+    domain: backoffice.example.net
+    port: 9100                        # on the ingress node's host
+    allow:
+      - ips: [203.0.113.10/32]
+      - token: ADMIN_GATE

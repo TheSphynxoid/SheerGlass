@@ -539,6 +539,10 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   (`this makes a new app`; `"new_app": true` in the API's answer; first in an
   agent's approval). Under another app's former name it is refused, unless
   `--new-app` asks for it: see [An app's former name](#an-apps-former-name).
+- A spec that uses `expose.allow` (who may reach a service) or `routes` (a
+  domain sent to a port of the ingress node's host) must say `version: 2`
+  at its top; without it the deploy is refused. See "Who may reach a
+  service" in [install.md](install.md).
 - `--no-wait` returns once the deploy is queued; `--timeout` bounds the wait
   (10m by default).
 - `sheerglass redeploy <app>` rolls the app out again with the latest

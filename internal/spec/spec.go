@@ -23,7 +23,7 @@ const (
 	// without version: is version 1. Raise it when a release adds a key an
 	// older server would refuse, so that older server names the version
 	// instead of the key.
-	Version = 1
+	Version = 2
 )
 
 type App struct {
@@ -33,7 +33,12 @@ type App struct {
 	Resources map[string]Resource `yaml:"resources"`
 	Networks  map[string]Network  `yaml:"networks"`
 	Jobs      map[string]Job      `yaml:"jobs"`
-	Source    string              `yaml:"source"` // "file" (default) | "dashboard-only"
+	// Routes send a domain to a port of the ingress node's host, for a
+	// program SheerGlass does not run (version 2). The keys of version 2
+	// are left out of a spec written back without them, so that it stays
+	// a spec of version 1.
+	Routes map[string]HostRoute `yaml:"routes,omitempty"`
+	Source string               `yaml:"source"` // "file" (default) | "dashboard-only"
 }
 
 type Service struct {
@@ -90,9 +95,28 @@ type Volume struct {
 }
 
 type Expose struct {
-	Port     int    `yaml:"port"`
-	Domain   string `yaml:"domain"`
-	LogPaths bool   `yaml:"log_paths"`
+	Port     int          `yaml:"port"`
+	Domain   string       `yaml:"domain"`
+	LogPaths bool         `yaml:"log_paths"`
+	Allow    []AllowEntry `yaml:"allow,omitempty"` // nil: everybody, as before (version 2)
+}
+
+// AllowEntry admits a request when every condition it holds holds; a list
+// of them admits a request when any entry does. Each condition is a field
+// of its own, so that a later condition adds a field and changes no other.
+type AllowEntry struct {
+	IPs    []string `yaml:"ips,omitempty" json:"ips,omitempty"`       // canonical CIDR prefixes
+	Token  string   `yaml:"token,omitempty" json:"token,omitempty"`   // a secret's name, never its value
+	Header string   `yaml:"header,omitempty" json:"header,omitempty"` // "" = Authorization: Bearer
+}
+
+// HostRoute sends a domain to a port of the ingress node's host, through
+// the edge network's gateway: never loopback, a container or another node,
+// so it has no key that names a host.
+type HostRoute struct {
+	Domain string       `yaml:"domain"`
+	Port   int          `yaml:"port"` // a port of the ingress node's host
+	Allow  []AllowEntry `yaml:"allow,omitempty"`
 }
 
 type Placement struct {
@@ -134,6 +158,7 @@ func Parse(b []byte) (*App, error) {
 		}
 		return nil, fmt.Errorf("spec: %w", err)
 	}
+	markEmptyAllows(b, &a)
 	if a.Source == "" {
 		a.Source = SourceFile
 	}

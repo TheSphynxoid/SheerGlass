@@ -2,7 +2,7 @@
   "$id": "urn:sheerglass:spec:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "An app's spec for SheerGlass, version 1.",
+  "description": "An app's spec for SheerGlass, version 2.",
   "properties": {
     "jobs": {
       "additionalProperties": {
@@ -213,6 +213,78 @@
       },
       "type": "object"
     },
+    "routes": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One route: a domain, a port and who may reach it.",
+        "properties": {
+          "allow": {
+            "description": "Who may reach the route, as a service's expose.allow; leave it out to let everybody in.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One entry of who may reach it: a request is let in when every condition of the entry holds.",
+              "minProperties": 1,
+              "properties": {
+                "header": {
+                  "description": "The header the token comes in, like X-Gate; Authorization: Bearer when left out. It is removed before the request reaches the service.",
+                  "pattern": "^[A-Za-z0-9-]{1,64}$",
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "ips": {
+                  "description": "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody.",
+                  "items": {
+                    "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9a-f:]+/[0-9]{1,3})$",
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "token": {
+                  "description": "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list.",
+                  "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "domain": {
+            "description": "The public address of the route; it can't be a service's domain or another route's.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "port": {
+            "description": "The port on the machine that receives the app's traffic that requests are sent to, 1 to 65535; never a container, the machine's loopback or another machine.",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain",
+          "port"
+        ],
+        "type": "object"
+      },
+      "description": "Domains sent to a port of the machine that receives the app's traffic, for a program SheerGlass does not run; only an operator deploys them, in the default organisation (version: 2).",
+      "propertyNames": {
+        "not": {
+          "pattern": "^sg-"
+        },
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "type": "object"
+    },
     "services": {
       "additionalProperties": {
         "additionalProperties": false,
@@ -290,6 +362,43 @@
             "additionalProperties": false,
             "description": "Makes the service reachable from the internet on a domain.",
             "properties": {
+              "allow": {
+                "description": "Who may reach the service: a request is let in when any entry lets it in, and refused with 403 before it reaches the service otherwise. Leave it out to let everybody in; it needs a domain and version: 2.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One entry of who may reach it: a request is let in when every condition of the entry holds.",
+                  "minProperties": 1,
+                  "properties": {
+                    "header": {
+                      "description": "The header the token comes in, like X-Gate; Authorization: Bearer when left out. It is removed before the request reaches the service.",
+                      "pattern": "^[A-Za-z0-9-]{1,64}$",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    },
+                    "ips": {
+                      "description": "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody.",
+                      "items": {
+                        "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9a-f:]+/[0-9]{1,3})$",
+                        "type": "string"
+                      },
+                      "maxItems": 64,
+                      "type": "array",
+                      "uniqueItems": true
+                    },
+                    "token": {
+                      "description": "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list.",
+                      "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
               "domain": {
                 "description": "The public address of the service; one domain can serve only one service.",
                 "type": [
@@ -511,8 +620,8 @@
       "type": "string"
     },
     "version": {
-      "description": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so.",
-      "maximum": 1,
+      "description": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so. A file that uses allow or routes says version: 2.",
+      "maximum": 2,
       "minimum": 1,
       "type": "integer"
     }

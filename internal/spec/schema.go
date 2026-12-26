@@ -50,6 +50,25 @@ var schemaExtras = map[string]map[string]any{
 	"services.*.limits.memory_mb": {"exclusiveMinimum": 0},
 }
 
+func init() {
+	for _, l := range []string{"services.*.expose.allow", "routes.*.allow"} {
+		schemaExtras[l] = map[string]any{"minItems": 1}
+		schemaExtras[l+".*"] = map[string]any{"minProperties": 1}
+		schemaExtras[l+".*.ips"] = map[string]any{"maxItems": MaxAllowPrefixes, "uniqueItems": true}
+		schemaExtras[l+".*.ips.*"] = map[string]any{"pattern": cidrPattern}
+		schemaExtras[l+".*.token"] = map[string]any{"pattern": secretNameRe.String()}
+		schemaExtras[l+".*.header"] = map[string]any{"type": []string{"string", "number", "boolean"}, "pattern": headerRe.String()}
+	}
+	schemaExtras["routes"] = map[string]any{"propertyNames": map[string]any{"pattern": nameRe.String(), "not": platformNameSchema}}
+	schemaExtras["routes.*"] = map[string]any{"required": []string{"domain", "port"}}
+	schemaExtras["routes.*.port"] = map[string]any{"minimum": 1, "maximum": 65535}
+}
+
+// cidrPattern is the form of an address range as an allow list takes it
+// (prefixRefused): IPv4 dotted, or IPv6 in lowercase hex without a dotted
+// part, so never an IPv4 range written as IPv6. Validate checks the rest.
+const cidrPattern = `^([0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9a-f:]+/[0-9]{1,3})$`
+
 // ownerPattern is the form of a volume's owner (ParseOwner), as a schema
 // states it: uid or uid:gid, decimal.
 const ownerPattern = `^[0-9]+(:[0-9]+)?$`

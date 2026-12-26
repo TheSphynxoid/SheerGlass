@@ -93,6 +93,30 @@ func TestParseWorkIsBoundedBySize(t *testing.T) {
 	if _, err := Parse([]byte(env(8000))); err != nil {
 		t.Errorf("8000 env variables: %.200v", err)
 	}
+	// An allow list is a list of small mappings: a long one parses and
+	// validates in time linear in its size, and one repeated through
+	// aliases past what the file's size may hold is refused.
+	allow := func(entries, aliases int) string {
+		var b strings.Builder
+		b.WriteString("version: 2\nname: shop\nservices:\n  web:\n    image: nginx\n    expose:\n      port: 80\n      domain: web.example.net\n      allow: &a\n")
+		for i := range entries {
+			fmt.Fprintf(&b, "        - {ips: [10.%d.%d.0/24], token: T%d}\n", i/256%256, i%256, i)
+		}
+		for i := range aliases {
+			fmt.Fprintf(&b, "  s%d: {image: nginx, expose: {port: 80, domain: s%d.example.net, allow: *a}}\n", i, i)
+		}
+		return b.String()
+	}
+	a, err := Parse([]byte(allow(20000, 0)))
+	if err != nil {
+		t.Fatalf("an allow of 20000 entries: %.200v", err)
+	}
+	if err := a.Validate(nil); err == nil || len(err.Error()) > maxErrorText {
+		t.Errorf("an allow of 20000 entries: %.300v", err)
+	}
+	if _, err := Parse([]byte(allow(1000, 3000))); err == nil || !strings.Contains(err.Error(), "more keys than") {
+		t.Errorf("an allow of 1000 entries repeated through 3000 aliases: %.200v", err)
+	}
 	merged := "name: shop\nservices:\n  web: &b {image: nginx, env: {A: b}}\n  api: {<<: *b}\n  job: {<<: *b}\n"
 	if a, err := Parse([]byte(merged)); err != nil || a.Services["api"].Image != "nginx" {
 		t.Errorf("a merge of a small anchor: %v", err)
@@ -125,5 +149,26 @@ func TestValidateErrorIsBounded(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "more") {
 		t.Errorf("Validate doesn't say that it names some problems only: %.300s", err)
+	}
+
+	// 10 000 entries of an allow, each refused, and each quoting a long value.
+	b.Reset()
+	b.WriteString("version: 2\nname: shop\nservices:\n  web:\n    image: a\n    expose:\n      port: 80\n      domain: web.example.net\n      allow:\n")
+	for i := range 10000 {
+		fmt.Fprintf(&b, "        - {ips: [%s%d], token: bad-%s, header: %s}\n", strings.Repeat("x", 300), i, strings.Repeat("y", 300), strings.Repeat("z", 300))
+	}
+	a, err = Parse([]byte(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.Validate(nil)
+	if err == nil {
+		t.Fatal("an allow of 10 000 refused entries validates")
+	}
+	if n := len(err.Error()); n > maxErrorText {
+		t.Errorf("Validate: an error of %d bytes", n)
+	}
+	if !strings.Contains(err.Error(), "more") || !strings.Contains(err.Error(), "services.web.expose.allow[0].ips") {
+		t.Errorf("Validate: %.300s", err)
 	}
 }
