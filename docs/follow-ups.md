@@ -953,7 +953,7 @@ listed.
   platform has ports. A container SheerGlass does not manage on a network
   to be made again refuses it too, and only the host's root can put one
   there. Fix: hold back the app whose name or network it is, as for a value
-  of its own (v0.20.4), and as for a run on a network to be made again.
+  of its own (v0.20.5), and as for a run on a network to be made again.
 
 - **A pin over what the node uses is refused when the node applies it, not
   when it is deployed.** The server does not know a node's addresses and
@@ -1064,7 +1064,7 @@ listed.
 
 - **An organisation's share of a node is counted on its fragments.** A
   deploy is refused past 32 MiB of its apps' fragments over the
-  organisations granted the node (v0.20.3), which leaves the other half of
+  organisations granted the node (v0.20.5), which leaves the other half of
   what a sealed value holds for the box's platform, the backup jobs and what
   sealing adds. The sealed assignment itself is not measured, and a grant
   that makes the shares smaller leaves larger parts as they are (only their
@@ -1073,7 +1073,7 @@ listed.
 - **The control plane's target has no `backup_hosts`.** A node's
   `agent.yaml` names the host of its own targets' aliases and remotes; the
   host of `backup.self_target` is told by the server's own ssh and rclone
-  config (v0.20.3), and when they can't, the box's nodes make no pin. Fix, if
+  config (v0.20.5), and when they can't, the box's nodes make no pin. Fix, if
   wanted: a server setting naming that host.
 
 ## Runs and jobs
@@ -2352,10 +2352,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   rollback.** The release check every 6 hours runs as root too, and could
   record it sooner. Fix: let `upgrade --check` record what is pending.
 
-## Ingress logs and headers (v0.20.3)
+## Ingress logs and headers (v0.20.5)
 
 - **Response headers stay in the access logs.** The logs keep no request
-  header (v0.20.3), not even the `User-Agent`: writing it needs Caddy's
+  header (v0.20.5), not even the `User-Agent`: writing it needs Caddy's
   `log_append` (2.8 and later), and an operator may name an older image.
   Of the answer's headers, `Location` is
   deleted and Caddy masks `Set-Cookie`, but an app's other headers (a token

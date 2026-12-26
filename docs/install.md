@@ -67,7 +67,7 @@ directory on the box into a managed volume (`rsync_path` in `agent.yaml`,
 default `rsync`). SheerGlass never installs it.
 
 A node's kernel must be Linux 5.10 or later (Ubuntu 22.04 has 5.15, Debian
-11 has 5.10): from v0.20.3 the agent runs restic's backup of a volume and
+11 has 5.10): from v0.20.5 the agent runs restic's backup of a volume and
 rsync's copy into one where no link inside the volume is followed, which
 needs `nosymfollow`. On an older kernel those are refused ("Links in a
 volume" under Notes).
@@ -594,7 +594,7 @@ The agent never stops or removes a run's container
 keeps its legacy names) while reconciling. While a run is using an app's
 network, a deploy that changes that network's subnet fails for that app,
 which is held back as it runs, the network and the run included; the
-node's other apps, of every organisation, are applied (before v0.20.4 the
+node's other apps, of every organisation, are applied (before v0.20.5 the
 node's whole apply was refused). The error names the run and the command
 that stops it, `sheerglass runs stop <id>`. The agent applies the change
 again on its own once the run ends (within a poll, about 30 seconds).
@@ -764,7 +764,7 @@ resource (to all its targets), one scheduled check or one prune is stopped
 after 6 hours. It then fails with that reason, raising `backup.failed`, and
 the node goes on with the next. What it ran ends with it: the dump runs in
 the database's container under `timeout`, set to what is left of the job's
-time, so it ends there and leaves no session open, and from v0.20.3 a
+time, so it ends there and leaves no session open, and from v0.20.5 a
 command the agent runs in a container (a dump among them) whose job ends
 early, or whose agent stops, is ended there at once (SIGTERM, once the
 agent checked that the process is that command's in that container; on a
@@ -776,9 +776,9 @@ on that repository removes stale locks first (`restic unlock`, never
 `--remove-all`; restic takes a lock as stale when it is over 30 minutes old,
 or when it comes from the same hostname and its process is gone, so nodes
 that share a repository need hostnames of their own), after a restart of the
-agent too: from v0.20.3 the agent
+agent too: from v0.20.5 the agent
 keeps the mark in its state folder (`restic-unlock.json`, the repository by
-a keyed name only). From v0.20.4 it writes the mark before each restic
+a keyed name only), and writes it before each restic
 command starts, and takes it away once restic exits by itself (which
 removes its lock), so one killed (the out-of-memory killer, the agent or
 the box gone) is followed by the unlock too. A full check asked for (`sheerglass backup check --full`),
@@ -1685,12 +1685,12 @@ the container stopped during that deployment and has not run since.
 **A value no node takes.** Some values a node can't apply: a volume's owner
 it can't read, an env variable it can't set (an empty name, one with `=`, a
 NUL byte in a name or a value), a mount at a relative path, a value it can't
-open. A node of v0.20.3 or before refused its whole assignment for one, every
+open. A node of v0.20.2 or before refused its whole assignment for one, every
 organisation's apps on it with it. The server refuses each first, before anything is stored, so that one organisation's value never
 stops another's deploys on a shared node: `volume.owner` is `uid` or `uid:gid`
 (decimal, below 4294967295), no value of a spec, a secret, an env override or
 a setting holds a NUL byte, an env variable is at most 128 KiB with its name,
-and a secret at most 64 KiB. An app stored before v0.20.4 with such a value
+and a secret at most 64 KiB. An app stored before v0.20.5 with such a value
 runs as it was; its next deploy is refused, naming what to change.
 
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
@@ -3457,7 +3457,7 @@ app is held back, or that backup fails, with the reason, until the pin or
 the address changes. The ingress node's `sg-edge` always pins
 `ingress.edge_subnet`, so this holds on that node whatever the apps pin.
 From v0.20.2 the node tells the host behind an `sftp:` host alias by ssh's
-own config (`ssh -G <alias>`, as root, as restic runs ssh; from v0.20.3
+own config (`ssh -G <alias>`, as root, as restic runs ssh; from v0.20.5
 with the repository's user and port, `-l <user> -p <port>`, as restic gives
 them, so that a `Match user` or `Match localuser` block sends both to the
 same host; a user or a port that isn't plain is refused), and behind an
@@ -3791,7 +3791,7 @@ the reason, changing nothing; a server's own assignments never have one.
 
 **Network names.** A container's first network is its network mode, and
 Docker reads some names as a mode, not a network: `host`, `none`, `bridge`,
-`default`, `container:<id>`. From v0.20.3 a node refuses, with the reason and
+`default`, `container:<id>`. From v0.20.5 a node refuses, with the reason and
 changing nothing, an assignment or a run with a network so named, or one
 whose name is not of Docker's form (letters, digits, `_ . -`); a server's
 own networks are always `sg-...`.
@@ -3826,7 +3826,7 @@ that swaps a directory of its volume for a link to the host (`/etc`, the
 state folder, another organisation's volume) while restic or rsync walks the
 volume could so have root read a host file into the app's backup, which the
 app's members can restore and read, or write an imported file outside the
-volume. From v0.20.3 the agent runs each such restic and rsync in a mount
+volume. From v0.20.5 the agent runs each such restic and rsync in a mount
 namespace of its own, where the volume is mounted on itself with
 `nosymfollow`, `nosuid`, `nodev` and `noexec`, and read-only for a backup.
 Paths stay as they are, so snapshots name the same paths as before and the
@@ -3837,14 +3837,14 @@ mounted so too, and is backed up, imported into and restored as the node
 sees it: a mount the host made inside the volume after a container of the
 app started is not in that container's view (Docker binds a volume
 privately), but backups, imports and restores see it, as they did before
-v0.20.3. A mount that is read-only stays so for an import or a restore. The
+v0.20.5. A mount that is read-only stays so for an import or a restore. The
 mounts are the command's alone: nothing else on the node sees them.
 
 This needs Linux 5.10 or later. On an older kernel, where the agent can't
 make a mount namespace, or where a mount inside the volume can't be mounted
 so, the node refuses every backup, import and restore of the volume, with
 that reason: a backup's failure raises `backup.failed`. Upgrade
-the kernel. To run them there all the same, as before v0.20.3, at the risk
+the kernel. To run them there all the same, as before v0.20.5, at the risk
 above, set in that node's `/etc/sheerglass/agent.yaml`
 
 ```yaml
