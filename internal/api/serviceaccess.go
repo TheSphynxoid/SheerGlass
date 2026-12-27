@@ -219,39 +219,41 @@ func accessOverrideWarnings(prev, next *spec.App, ovr []store.Override) []string
 	return out
 }
 
-// UnmarshalJSON reads an ServiceAccessRequest, its keys in their own case alone,
-// and its list as spec.ParseAllowJSON does: an empty condition or entry is
-// refused, never read as none. No error repeats a value given.
+// serviceAccessWire is ServiceAccessRequest as JSON: the list is read by
+// spec.ParseAllowJSON.
+type serviceAccessWire struct {
+	Allow     json.RawMessage `json:"allow"`
+	Everybody bool            `json:"everybody"`
+}
+
+// UnmarshalJSON reads a ServiceAccessRequest, its keys in their own case
+// alone, and its list as spec.ParseAllowJSON does: an empty condition or
+// entry is refused, never read as none. No error repeats a value given.
 func (r *ServiceAccessRequest) UnmarshalJSON(b []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(b, &fields); err != nil || fields == nil {
 		return errors.New("the body is not an object of allow and everybody")
 	}
-	*r = ServiceAccessRequest{}
-	for k, v := range fields {
-		switch k {
-		case "everybody":
-			if string(bytes.TrimSpace(v)) == "null" {
-				continue
-			}
-			if err := json.Unmarshal(v, &r.Everybody); err != nil {
-				return errors.New("everybody is not true or false")
-			}
-		case "allow":
-			switch t := string(bytes.TrimSpace(v)); t {
-			case "null":
-			case "[]":
-				r.Allow = []AccessEntry{}
-			default:
-				l, err := spec.ParseAllowJSON(v)
-				if err != nil {
-					return err
-				}
-				r.Allow = toAccessEntries(l)
-			}
-		default:
+	for k := range fields {
+		if k != "allow" && k != "everybody" {
 			return fmt.Errorf("the body names an unknown key %s: give allow and everybody, in lowercase", jsonKeyShown(k))
 		}
+	}
+	var w serviceAccessWire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return errors.New("everybody is not true or false")
+	}
+	*r = ServiceAccessRequest{Everybody: w.Everybody}
+	switch t := string(bytes.TrimSpace(w.Allow)); t {
+	case "", "null":
+	case "[]":
+		r.Allow = []AccessEntry{}
+	default:
+		l, err := spec.ParseAllowJSON(w.Allow)
+		if err != nil {
+			return err
+		}
+		r.Allow = toAccessEntries(l)
 	}
 	return nil
 }

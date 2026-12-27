@@ -164,7 +164,8 @@ func envFields(typ reflect.Type) []reflect.Type {
 // decodedAs is, for each request type with its own UnmarshalJSON, the type
 // that method decodes the body into: the one to check.
 var decodedAs = map[reflect.Type]reflect.Type{
-	reflect.TypeFor[TokenRequest](): reflect.TypeFor[tokenRequestWire](),
+	reflect.TypeFor[TokenRequest]():         reflect.TypeFor[tokenRequestWire](),
+	reflect.TypeFor[ServiceAccessRequest](): reflect.TypeFor[serviceAccessWire](),
 }
 
 // badEnv says why typ may not be a route's request type: repeatedKey takes
