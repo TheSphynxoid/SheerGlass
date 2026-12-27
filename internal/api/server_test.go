@@ -192,7 +192,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if conf.PublicListen != "" {
 		// The fixture's node reported its sg-edge gateway: public_listen's.
 		host, _, _ := net.SplitHostPort(conf.PublicListen)
-		srv.service.edgeGW.note(f.nodeID, host)
+		srv.service.edgeGW.note(f.nodeID, host, edgeGatewaysOf(config.DefaultEdgeSubnet))
 	}
 	f.node = testClient(t, hs.URL, reg.NodeToken)
 	f.nodeTok = reg.NodeToken

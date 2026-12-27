@@ -211,7 +211,7 @@ func newColumnBox(t *testing.T) *columnBox {
 	// sg-edge's gateway, as the node reported it, kept over a start.
 	f.opts.EdgeGatewaysFile = filepath.Join(t.TempDir(), EdgeGatewaysFile)
 	f.srv.service.edgeGW.load(f.opts.EdgeGatewaysFile)
-	f.srv.service.edgeGW.note(f.nodeID, listenAddr(publicListen).String())
+	f.srv.service.edgeGW.note(f.nodeID, listenAddr(publicListen).String(), edgeGatewaysOf(config.DefaultEdgeSubnet))
 	f.opts.NotifyResolver = notifyResolver
 	for _, s := range []struct {
 		org    string

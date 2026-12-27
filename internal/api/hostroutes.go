@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -35,9 +36,11 @@ import (
 // request. WarnRouteClosed's message names one in parentheses.
 const (
 	RouteGatewayUnknown  = "gateway-unknown"
+	RouteGatewayRefused  = "gateway-refused"
 	RoutePortRefused     = "port-refused"
 	RouteListUnbuildable = "list-unbuildable"
 	RouteOutsideBoxOrg   = "outside-box-org"
+	RouteSpecUnreadable  = "spec-unreadable"
 )
 
 // serverPorts are this server's own listeners: the private listener
@@ -94,16 +97,40 @@ func boxPorts(snap *settings.Snapshot, srv serverPorts) map[int]string {
 type hostRouting struct {
 	def string
 	gw  netip.Addr
-	own map[int]string
+	// gwWord is why gw is invalid: RouteGatewayUnknown or RouteGatewayRefused.
+	gwWord string
+	own    map[int]string
+}
+
+// edgeGatewayFor is sg-edge's gateway on node nodeID for what dials it (a
+// route to the host, the verifier), under edgeSubnet (ingress.edge_subnet):
+// the one the node reported, only while it is one of edgeSubnet's gateway
+// addresses and no report since was refused. why is RouteGatewayUnknown
+// when the node has reported none, RouteGatewayRefused when what it
+// reported is not one of them, "" when gw is the gateway.
+func (s *Service) edgeGatewayFor(nodeID, edgeSubnet string) (gw netip.Addr, why string) {
+	if _, refused := s.edgeGW.refusedOf(nodeID); refused {
+		return netip.Addr{}, RouteGatewayRefused
+	}
+	gw, ok := s.edgeGW.get(nodeID)
+	switch {
+	case !ok:
+		return netip.Addr{}, RouteGatewayUnknown
+	case !slices.Contains(edgeGatewaysOf(edgeSubnet), gw):
+		return netip.Addr{}, RouteGatewayRefused
+	}
+	return gw, ""
 }
 
 // hostRoutingFor is the hostRouting of the ingress node nodeID under snap,
 // the default organisation's settings.
 func (s *Service) hostRoutingFor(nodeID string, snap *settings.Snapshot) *hostRouting {
 	hr := &hostRouting{def: s.settings.DefaultOrg(), own: boxPorts(snap, s.serverPorts())}
-	if gw, ok := s.edgeGW.get(nodeID); ok {
-		hr.gw = gw
+	subnet := config.DefaultEdgeSubnet
+	if snap != nil {
+		subnet = snap.Ingress.EdgeSubnet
 	}
+	hr.gw, hr.gwWord = s.edgeGatewayFor(nodeID, subnet)
 	return hr
 }
 
@@ -114,8 +141,13 @@ func (hr *hostRouting) closedWhy(org string, a *spec.App, e ingress.Exposed) str
 	case org != hr.def:
 		return RouteOutsideBoxOrg
 	case !hr.gw.IsValid():
-		return RouteGatewayUnknown
-	case hr.own[a.Routes[e.HostRoute].Port] != "":
+		if hr.gwWord == "" {
+			return RouteGatewayUnknown
+		}
+		return hr.gwWord
+	case !ingress.DialableGateway(hr.gw):
+		return RouteGatewayRefused
+	case hr.own[a.Routes[e.HostRoute].Port] != "", a.Routes[e.HostRoute].Port < 1, a.Routes[e.HostRoute].Port > 65535:
 		return RoutePortRefused
 	case e.Route.Closed:
 		return RouteListUnbuildable
@@ -186,8 +218,11 @@ func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, or
 	if err != nil || ingID == "" {
 		return "", err
 	}
-	if _, ok := s.edgeGW.get(ingID); !ok {
+	switch _, why := s.edgeGatewayFor(ingID, box.Ingress.EdgeSubnet); why {
+	case RouteGatewayUnknown:
 		return "", errDeployConflict{fmt.Sprintf("app %s has routes, and the ingress node %s has not reported its edge gateway yet; start its agent", sp.Name, box.Ingress.Node)}
+	case RouteGatewayRefused:
+		return "", errDeployConflict{fmt.Sprintf("app %s has routes, and the ingress node %s reported an edge gateway that is none of ingress.edge_subnet's gateway addresses, so no route dials it; check the node", sp.Name, box.Ingress.Node)}
 	}
 	return "", nil
 }
@@ -261,9 +296,6 @@ func placedNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string,
 // answers the fixed 403 to every request, with its word and what to do.
 // Only the default organisation has routes.
 func (s *Service) routeClosedWarnings(ctx context.Context, sc *store.Scoped, app string) ([]Warning, error) {
-	if sc.Org() != s.settings.DefaultOrg() {
-		return nil, nil
-	}
 	box, ingID, err := s.boxIngress(ctx, s.st)
 	if err != nil || ingID == "" {
 		return nil, err
@@ -279,19 +311,40 @@ func (s *Service) routeClosedWarnings(ctx context.Context, sc *store.Scoped, app
 	}
 	hr := s.hostRoutingFor(ingID, box)
 	var out []Warning
+	warn := func(app, what, word, todo string) {
+		out = append(out, Warning{Kind: WarnRouteClosed, Key: app,
+			Message: fmt.Sprintf("app %s: %s answers 403 to every request (%s): %s", app, what, word, todo)})
+	}
 	for _, r := range rows {
 		if r.node != ingID {
 			continue
 		}
 		raw, _, err := sc.LatestSpec(ctx, r.app)
-		if err != nil {
-			continue // what can't be read tells nothing here
+		var sp *spec.App
+		if err == nil {
+			sp, err = effectiveSpec(ctx, sc, r.app, raw)
 		}
-		sp, err := effectiveSpec(ctx, sc, r.app, raw)
+		if unreadable(err) {
+			// Its routes are closed as compose carries them (carriedRoutes).
+			var f model.Assignment
+			if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil {
+				continue
+			}
+			for _, d := range f.HostRoutes {
+				warn(r.app, "the route to "+d, RouteSpecUnreadable, "the app's spec can't be read, so its routes are closed; deploy it again")
+			}
+			continue
+		}
 		if err != nil {
 			continue
 		}
-		for _, h := range hostRoutesOf(sc.Org(), r.app, sp, hr) {
+		hosted := hostRoutesOf(sc.Org(), r.app, sp, hr)
+		if _, err := ingress.Exposures(sp, nil); err != nil {
+			for i := range hosted { // as nodeRoutesAs closes them
+				hosted[i].closed = RouteListUnbuildable
+			}
+		}
+		for _, h := range hosted {
 			if h.closed == "" {
 				continue
 			}
@@ -299,14 +352,21 @@ func (s *Service) routeClosedWarnings(ctx context.Context, sc *store.Scoped, app
 			var todo string
 			switch h.closed {
 			case RouteGatewayUnknown:
-				todo = fmt.Sprintf("the ingress node %s has not reported sg-edge's gateway since sheerglassd started; start its agent", box.Ingress.Node)
+				todo = fmt.Sprintf("the ingress node %s has not reported sg-edge's gateway yet; start its agent", box.Ingress.Node)
+			case RouteGatewayRefused:
+				todo = fmt.Sprintf("the ingress node %s reported an address that is none of ingress.edge_subnet's gateway addresses as sg-edge's gateway, so no route dials it; check the node (its next report of the real gateway routes it again)", box.Ingress.Node)
 			case RoutePortRefused:
-				todo = fmt.Sprintf("its port %d is %s now; give the route another port and deploy again", p, hr.own[p])
+				if whose := hr.own[p]; whose != "" {
+					todo = fmt.Sprintf("its port %d is %s now; give the route another port and deploy again", p, whose)
+				} else {
+					todo = fmt.Sprintf("its port %d is no port from 1 to 65535; give the route another port and deploy again", p)
+				}
+			case RouteOutsideBoxOrg:
+				todo = "routes are the box's organisation's alone; take them out of the spec and deploy again"
 			default:
-				todo = "its allow list can't be built; deploy the app again"
+				todo = "a list of the app (the route's own or a service's) can't be built; deploy the app again"
 			}
-			out = append(out, Warning{Kind: WarnRouteClosed, Key: r.app,
-				Message: fmt.Sprintf("app %s: route %s to port %d of the ingress host answers 403 to every request (%s): %s", r.app, h.host, p, h.closed, todo)})
+			warn(r.app, fmt.Sprintf("route %s to port %d of the ingress host", h.host, p), h.closed, todo)
 		}
 	}
 	return out, nil

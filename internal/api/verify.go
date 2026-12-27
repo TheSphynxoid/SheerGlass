@@ -481,8 +481,8 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 	if word, err := s.gateProblem(ctx, tx, nodeID, plat.conf, keyState); err != nil || word != "" {
 		return nil, "", err
 	}
-	gw, ok := s.edgeGW.get(nodeID)
-	if !ok {
+	gw, why := s.edgeGatewayFor(nodeID, plat.conf.EdgeSubnet)
+	if why != "" {
 		return nil, "", nil
 	}
 	t := &model.VerifyTable{Port: plat.conf.VerifyPort, Key: hex.EncodeToString(plat.verifyKey), Routes: map[string][]model.VerifyEntry{}}
@@ -523,6 +523,7 @@ const (
 	GateNoNodeKey      = "no-node-key"
 	GatePortClash      = "verify-port-clash"
 	GateGatewayUnknown = "gateway-unknown"
+	GateGatewayRefused = "gateway-refused"
 	// The words of one app's gate, which the server closed itself.
 	GateClosedUntilDeploy = "closed-until-deploy"
 	GateTokenNotAdmitted  = "token-not-admitted"
@@ -552,8 +553,11 @@ func (s *Service) gateProblem(ctx context.Context, q *store.Store, nodeID string
 	case s.verifyPortClash(conf) != "":
 		return GatePortClash, nil
 	}
-	if _, ok := s.edgeGW.get(nodeID); !ok {
+	switch _, why := s.edgeGatewayFor(nodeID, conf.EdgeSubnet); why {
+	case RouteGatewayUnknown:
 		return GateGatewayUnknown, nil
+	case RouteGatewayRefused:
+		return GateGatewayRefused, nil
 	}
 	return "", nil
 }
@@ -565,7 +569,8 @@ var gateWords = map[string]string{
 	GateKeyMissing:     "the ingress node's verifier key is gone; an operator makes a new one (`sheerglass platform verifier-key replace <node>`)",
 	GateKeyUnreadable:  "the ingress node's verifier key can't be read; an operator replaces it (`sheerglass platform verifier-key replace <node>`)",
 	GatePortClash:      "ingress.verify_port is also the port of another listener; set it to a free port",
-	GateGatewayUnknown: "the ingress node has not reported sg-edge's gateway, where its verifier listens, since the server started; it does at its next report",
+	GateGatewayUnknown: "the ingress node has not reported sg-edge's gateway yet, where its verifier listens; it does at its next report",
+	GateGatewayRefused: "the ingress node reported an address that is none of ingress.edge_subnet's gateway addresses as sg-edge's gateway, where its verifier listens, so it is not dialled; check the node (its next report of the real gateway opens the gate)",
 }
 
 // appGateWords are what WarnGateClosed says of the words of one app's

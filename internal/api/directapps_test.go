@@ -518,7 +518,7 @@ func TestDirectHeldSaysTheDomainIsNotServed(t *testing.T) {
 	ctx := context.Background()
 	f, _, dns, _ := directBox(t, false)
 	dns.set("shop.example.test", boxAddr)
-	f.srv.Service().edgeGW.note(f.nodeID, "10.254.254.9")
+	f.srv.Service().edgeGW.note(f.nodeID, "10.254.254.128", edgeGatewaysOf(config.DefaultEdgeSubnet))
 	res, err := f.owner.DeployResult(ctx, "shop", shopSpec, nil)
 	if err != nil {
 		t.Fatal(err)

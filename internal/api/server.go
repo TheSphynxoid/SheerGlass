@@ -243,6 +243,16 @@ const edgeGatewayCommand = "docker network inspect sg-edge -f '{{(index .IPAM.Co
 // (ingress.EdgeAddresses), which Docker picks for a network created with
 // that range and no gateway, as SheerGlass did before 0.11.1. That network
 // is never recreated for its gateway, so both stay valid.
+// edgeGatewaysOf is edgeGateways of edgeSubnet (ingress.edge_subnet), none
+// when it is no IPv4 subnet.
+func edgeGatewaysOf(edgeSubnet string) []netip.Addr {
+	p, err := netip.ParsePrefix(edgeSubnet)
+	if err != nil || !p.Addr().Is4() {
+		return nil
+	}
+	return edgeGateways(p.Masked())
+}
+
 func edgeGateways(p netip.Prefix) []netip.Addr {
 	out := []netip.Addr{p.Addr().Next()}
 	if _, dynamic, err := ingress.EdgeAddresses(p.String()); err == nil {

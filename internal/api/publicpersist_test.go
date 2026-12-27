@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 )
 
 // publicFixtureWith is publicEntryFixture whose options extra may change.
@@ -80,7 +82,7 @@ func TestReportedGatewayOutlivesARestart(t *testing.T) {
 		}
 	}
 	// A later report still moves it, and is kept.
-	s.edgeGW.note(f.nodeID, "10.254.254.128")
+	s.edgeGW.note(f.nodeID, "10.254.254.128", edgeGatewaysOf(config.DefaultEdgeSubnet))
 	if gw, _ := restarted(f, file).edgeGW.get(f.nodeID); gw.String() != "10.254.254.128" {
 		t.Errorf("a report after the restart was not kept: %v", gw)
 	}

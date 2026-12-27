@@ -104,11 +104,21 @@ func (e Exposed) List(a *spec.App) []spec.AllowEntry {
 	return nil
 }
 
+// DialableGateway reports whether a may be dialled as sg-edge's gateway: a
+// valid address that is not loopback (Caddy's own namespace), unspecified,
+// link-local or multicast.
+func DialableGateway(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsLinkLocalUnicast() &&
+		!a.IsMulticast() && !a.IsLinkLocalMulticast() && !a.IsInterfaceLocalMulticast()
+}
+
 // HostRoutes lists a's routes to a port of the ingress host, sorted by
 // domain, each to "<gateway>:<port>" (gateway being sg-edge's, as the
-// ingress node reported it) with its list. Without a gateway (invalid), or
-// with a list Validate would refuse, a route is Closed: the fixed 403,
-// dialling nothing, never open.
+// ingress node reported it) with its list. Without a gateway (invalid, or
+// one DialableGateway refuses), with a port outside 1 to 65535 or with a
+// list Validate would refuse, a route is Closed: the fixed 403, dialling
+// nothing, never open.
 func HostRoutes(a *spec.App, gateway netip.Addr) []Exposed {
 	var out []Exposed
 	for _, e := range ExposedDomains(a) {
@@ -117,7 +127,7 @@ func HostRoutes(a *spec.App, gateway netip.Addr) []Exposed {
 		}
 		r := a.Routes[e.HostRoute]
 		allow, err := NewAllow(e.Route.Domain, r.Allow)
-		if err != nil || !gateway.IsValid() {
+		if err != nil || !DialableGateway(gateway) || r.Port < 1 || r.Port > 65535 {
 			e.Route.Closed = true
 		} else {
 			e.Route.Allow = allow

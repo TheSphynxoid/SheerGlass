@@ -70,6 +70,11 @@ type reportedGateways struct {
 	// node not heard from was last asked to report.
 	heard map[string]bool
 	asked map[string]time.Time
+	// refused is, by node, the gateway it last reported that is none of
+	// sg-edge's gateway addresses (edgeGateways): it is never recorded, and
+	// while it stands what dials the gateway (routes to the host, the
+	// verifier) is closed. Memory only: the node's next report decides again.
+	refused map[string]netip.Addr
 }
 
 // gatewaysFile is the form of EdgeGatewaysFile.
@@ -186,11 +191,15 @@ func (g *reportedGateways) askReport(nodeID string, now time.Time) bool {
 	return true
 }
 
-// note records gw for node nodeID and reports whether it is a gateway that
-// differs from the last one known. An empty or invalid gw (an older agent,
-// or sg-edge not there) changes nothing: the last known one stands until
-// another is reported.
-func (g *reportedGateways) note(nodeID, gw string) bool {
+// note records gw for node nodeID when it is one of allowed (sg-edge's
+// gateway addresses, edgeGateways) and reports whether that changes what is
+// known: a gateway newly known or moved, or a refusal made or lifted. An
+// empty or invalid gw (an older agent, or sg-edge not there) changes
+// nothing: the last known one stands until another is reported. A gw that
+// is none of allowed (loopback, 0.0.0.0, another node's, any outside
+// address) is never recorded: it is held as refused (refusedOf), and the
+// last known one stands.
+func (g *reportedGateways) note(nodeID, gw string, allowed []netip.Addr) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.m == nil {
@@ -201,6 +210,20 @@ func (g *reportedGateways) note(nodeID, gw string) bool {
 	if err != nil || !a.Is4() {
 		return false
 	}
+	if !slices.Contains(allowed, a) {
+		if g.refused == nil {
+			g.refused = map[string]netip.Addr{}
+		}
+		was, had := g.refused[k]
+		g.refused[k] = a
+		if !had || was != a {
+			g.changes++
+			return true
+		}
+		return false
+	}
+	_, lifted := g.refused[k]
+	delete(g.refused, k)
 	old, ok := g.m[k]
 	g.m[k] = a
 	if !ok || old != a {
@@ -208,7 +231,19 @@ func (g *reportedGateways) note(nodeID, gw string) bool {
 		g.save()
 		return true
 	}
-	return false
+	if lifted {
+		g.changes++
+	}
+	return lifted
+}
+
+// refusedOf returns the gateway node nodeID last reported that note
+// refused, while no allowed one was reported since.
+func (g *reportedGateways) refusedOf(nodeID string) (netip.Addr, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a, ok := g.refused[nodeID]
+	return a, ok
 }
 
 // epoch changes whenever a gateway is newly known or moves.
@@ -315,20 +350,25 @@ func (s *Service) publicGatewayProblem(ctx context.Context, org string, snap *se
 		s.publicListen, gw, snap.Ingress.Node, net.JoinHostPort(gw.String(), port)), nil
 }
 
-// noteEdgeGateway records the sg-edge gateway nodeID reported and, when it
-// is newly known or changed and nodeID is the box's ingress node with the
+// noteEdgeGateway records the sg-edge gateway nodeID reported, only when it
+// is one of ingress.edge_subnet's gateway addresses (edgeGatewaysOf), and,
+// when what is known of it changed and nodeID is the box's ingress node with the
 // public entry (the default organisation's) on, or whose agent runs the
 // verifier (which listens there, verify.go), or that hosts a route to its
 // own host (which dials it, hostroutes.go), recomposes it so the route
 // follows. Failures are logged: the report is not refused for them.
 func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
-	if !s.edgeGW.note(nodeID, gw) {
-		return
-	}
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
 	if err != nil {
+		// What sg-edge's gateway may be can't be told: nothing is recorded.
 		return
+	}
+	if !s.edgeGW.note(nodeID, gw, edgeGatewaysOf(snap.Ingress.EdgeSubnet)) {
+		return
+	}
+	if a, ok := s.edgeGW.refusedOf(nodeID); ok {
+		log.Printf("sheerglassd: node %s reported %s as sg-edge's gateway, which is none of ingress.edge_subnet's gateway addresses; it is not recorded", nodeID, a)
 	}
 	public := snap.Public.Mode != settings.PublicOff && s.publicListen != ""
 	verifies, err := s.st.NodeVerify(ctx, nodeID)

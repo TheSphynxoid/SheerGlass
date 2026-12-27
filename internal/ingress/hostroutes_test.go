@@ -37,6 +37,21 @@ func TestHostRoutes(t *testing.T) {
 			t.Errorf("without a gateway: %+v", e)
 		}
 	}
+	// A gateway that is no gateway (loopback, every address, link-local,
+	// multicast) closes them too, as a port outside 1 to 65535 does.
+	for _, bad := range []string{"127.0.0.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "::1"} {
+		for _, e := range HostRoutes(a, netip.MustParseAddr(bad)) {
+			if !e.Route.Closed || e.Route.Upstream != "" {
+				t.Errorf("gateway %s: %+v", bad, e)
+			}
+		}
+	}
+	for _, p := range []int{0, 70000, -1} {
+		got := HostRoutes(&spec.App{Routes: map[string]spec.HostRoute{"x": {Domain: "x.example.test", Port: p}}}, gw)
+		if !got[0].Route.Closed || got[0].Route.Upstream != "" {
+			t.Errorf("port %d: %+v", p, got[0])
+		}
+	}
 	// A list that can't be built closes that route alone.
 	a.Routes["back"] = spec.HostRoute{Domain: "back.example.test", Port: 9100, Allow: []spec.AllowEntry{{}}}
 	got := HostRoutes(a, gw)

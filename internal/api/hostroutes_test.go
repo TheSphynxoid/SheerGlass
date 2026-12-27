@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
@@ -32,7 +33,7 @@ func routedFixture(t *testing.T, opt func(*fixtureConf)) (*fixture, *Service) {
 	t.Helper()
 	f := newFixtureWith(t, time.Second, opt)
 	svc := f.srv.Service()
-	svc.edgeGW.note(f.nodeID, edgeGateway)
+	svc.edgeGW.note(f.nodeID, edgeGateway, edgeGatewaysOf(config.DefaultEdgeSubnet))
 	return f, svc
 }
 
@@ -373,7 +374,7 @@ func TestRedeployOfARoutedAppNeedsOperator(t *testing.T) {
 func TestMoveRefusesRoutesOutOfTheDefaultOrg(t *testing.T) {
 	ctx := context.Background()
 	r := newMoveRig(t, nil)
-	r.svc.edgeGW.note(r.nodeID, edgeGateway)
+	r.svc.edgeGW.note(r.nodeID, edgeGateway, edgeGatewaysOf(config.DefaultEdgeSubnet))
 	if _, err := r.svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: routedSpec("back.example.net", 9100)}); err != nil {
 		t.Fatal(err)
 	}
@@ -409,9 +410,9 @@ func TestRouteFollowsTheReportedGateway(t *testing.T) {
 	if w := warningOf(t, f, WarnRouteClosed); !strings.Contains(w, "("+RouteGatewayUnknown+")") || !strings.Contains(w, "back") {
 		t.Errorf("route-closed warning = %q", w)
 	}
-	svc.noteEdgeGateway(ctx, f.nodeID, "10.254.254.129")
+	svc.noteEdgeGateway(ctx, f.nodeID, "10.254.254.128")
 	conf, _ = caddyConf(t, f)
-	if !strings.Contains(conf, `"10.254.254.129:9100"`) {
+	if !strings.Contains(conf, `"10.254.254.128:9100"`) {
 		t.Errorf("the reported gateway is not dialled:\n%s", conf)
 	}
 	if w := warningOf(t, f, WarnRouteClosed); w != "" {
@@ -419,23 +420,42 @@ func TestRouteFollowsTheReportedGateway(t *testing.T) {
 	}
 }
 
-// Review Focus 1: a routed app whose spec can't be read keeps its route as
-// stored, with its list; it is never dropped for another app to take.
-func TestCarriedHostRouteKeepsItsList(t *testing.T) {
+// Review Focus 1 and 4: a routed app whose spec can't be read has its
+// routes closed with a word, never carried open to what it dialled: a
+// verifier moved onto the route's port is never reached through it. Its
+// domain stays taken.
+func TestCarriedHostRouteIsClosed(t *testing.T) {
 	ctx := context.Background()
 	f, svc := routedFixture(t, nil)
-	y := routedSpec("back.example.com", 9100) + "    allow:\n      - ips: [203.0.113.0/24]\n"
+	y := routedSpec("back.example.com", 703) + "    allow:\n      - ips: [203.0.113.0/24]\n"
 	if _, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: y}); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := caddyConf(t, f)
-	if !strings.Contains(before, "203.0.113.0/24") {
-		t.Fatalf("the route's list is not in sg-caddy:\n%s", before)
+	if conf, _ := caddyConf(t, f); !strings.Contains(conf, `"`+edgeGateway+`:703"`) {
+		t.Fatalf("the route is not served:\n%s", conf)
 	}
-	hs, err := carriedRoutes(ctx, f.st, allApps(f.st, org), "office", f.nodeID, &model.Assignment{HostRoutes: []string{"back.example.com"}})
-	if err != nil || len(hs) != 1 || hs[0].route.Allow == nil || hs[0].route.Upstream != edgeGateway+":9100" {
-		t.Errorf("carried = %+v, %v", hs, err)
+	damageSpecOf(t, f, org, "office")
+	// The save's check can't read the route's port: it is let through.
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"ingress.verify_port": 703}, false); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := svc.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ := caddyConf(t, f)
+	if strings.Contains(conf, ":703\"") {
+		t.Errorf("sg-caddy dials the verifier's new port for the unreadable app's route:\n%s", conf)
+	}
+	if !strings.Contains(conf, "back.example.com") {
+		t.Error("the closed route's host is gone (it must answer the fixed 403)")
+	}
+	if w := warningOf(t, f, WarnRouteClosed); !strings.Contains(w, "("+RouteSpecUnreadable+")") || !strings.Contains(w, "back.example.com") {
+		t.Errorf("route-closed warning = %q", w)
+	}
+	// Still the app's: no other app takes the domain.
+	copySpec := strings.NewReplacer("name: shop", "name: copy", "shop.example.test", "back.example.com").Replace(shopSpec)
+	_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "copy", DeployRequest{Spec: copySpec})
+	wantRouteRefused(t, "the closed route's domain", err, KindInvalid, "back.example.com")
 }
 
 // A token on a route is checked by the verifier as a service's is: its MAC

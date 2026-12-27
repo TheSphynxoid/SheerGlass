@@ -322,7 +322,11 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			// ingress of the other apps, of any organisation.
 			for _, e := range ingress.ExposedDomains(a) {
 				if hostname.Valid(e.Route.Domain) {
-					out = append(out, hostedRoute{org: all.Org(), app: app, route: ingress.Route{Domain: e.Route.Domain, Closed: true}})
+					h := hostedRoute{org: all.Org(), app: app, route: ingress.Route{Domain: e.Route.Domain, Closed: true}}
+					if e.HostRoute != "" {
+						h.host, h.closed = e.HostRoute, RouteListUnbuildable
+					}
+					out = append(out, h)
 				}
 			}
 			continue
