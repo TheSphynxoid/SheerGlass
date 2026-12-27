@@ -222,7 +222,7 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	if err != nil {
 		return nil, err
 	}
-	current, err := appNodeIDs(ctx, sc, app)
+	current, err := placedNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}

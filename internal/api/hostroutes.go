@@ -234,6 +234,28 @@ func routesFragment(sp *spec.App, ingID string, frags map[string]*model.Assignme
 	}
 }
 
+// placedNodeIDs are the nodes app runs on, for its placement
+// (resolve.Input.Current): the nodes of its fragments (appNodeIDs) but one
+// whose fragment holds no container, volume or network, which its routes to
+// the ingress host keep there alone (routesFragment) and which places
+// nothing. A fragment that can't be read counts as placed.
+func placedNodeIDs(ctx context.Context, sc *store.Scoped, app string) ([]string, error) {
+	rows, err := appFragmentRows(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rows {
+		var f model.Assignment
+		if r.damaged == nil && json.Unmarshal([]byte(r.fragment), &f) == nil &&
+			len(f.Containers) == 0 && len(f.Volumes) == 0 && len(f.Networks) == 0 {
+			continue
+		}
+		out = append(out, r.node)
+	}
+	return out, nil
+}
+
 // routeClosedWarnings are Status's WarnRouteClosed warnings of sc's apps
 // (only app's unless app is ""): each route to the ingress host that
 // answers the fixed 403 to every request, with its word and what to do.

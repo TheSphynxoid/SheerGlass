@@ -476,3 +476,39 @@ func TestRouteTokenIsVerified(t *testing.T) {
 		t.Errorf("the deletion plan does not name the route's gate: %+v", p.Uses)
 	}
 }
+
+// The fragment a route keeps on the ingress node places nothing: an app
+// whose service runs on another node stays there, and is not drawn onto
+// the ingress node by its routes.
+func TestRoutesFragmentPlacesNothing(t *testing.T) {
+	ctx := context.Background()
+	f, svc := routedFixture(t, nil)
+	join, err := CreateJoinToken(ctx, f.st, f.log, org, "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, join, NodeInfo{
+		Name: "laptop", Arch: "amd64", Location: "home", Availability: "best-effort", CPUs: 4, MemoryMB: 8192,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "version: 2\nname: office\nservices:\n  worker:\n    image: nginx:1.27\n%sroutes:\n  back:\n    domain: back.example.com\n    port: 9100\n"
+	op := OwnerActor(org, SourceCLI)
+	if _, err := svc.Deploy(ctx, op, "office", DeployRequest{Spec: fmt.Sprintf(base, "    placement:\n      node: laptop\n")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Deploy(ctx, op, "office", DeployRequest{Spec: fmt.Sprintf(base, "")}); err != nil {
+		t.Fatal(err)
+	}
+	frags, err := appFrags(ctx, allApps(f.st, org), "office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := frags[reg.NodeID]; l == nil || len(l.Containers) != 1 {
+		t.Errorf("the worker left laptop: %+v", frags)
+	}
+	if b := frags[f.nodeID]; b == nil || len(b.Containers) != 0 || !slices.Equal(b.HostRoutes, []string{"back.example.com"}) {
+		t.Errorf("the ingress node's fragment = %+v", b)
+	}
+}

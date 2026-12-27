@@ -497,6 +497,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// Where it runs: not the ingress node for the fragment its routes keep
+	// there alone, which would draw its services onto that node.
+	placed, err := placedNodeIDs(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
 	// The app's data identity, which its volume paths, postgres role and
 	// database and backup tags keep for good. A new app's is recorded now,
 	// with its apps row, since it may depend on the row's id.
@@ -556,7 +562,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
-		Nodes: nodes, Current: current, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), DataDriver: s.data,
+		Nodes: nodes, Current: placed, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), DataDriver: s.data,
 		Data: dataID, PlatformEnv: platformEnv(snap, a.Org, app),
 	})
 	if held := new(resolve.KeyHeldError); errors.As(err, &held) {
@@ -1338,7 +1344,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	current, err := appNodeIDs(ctx, sc, app)
+	current, err := placedNodeIDs(ctx, sc, app)
 	if err != nil {
 		return nil, err
 	}
