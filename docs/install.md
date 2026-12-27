@@ -1479,11 +1479,13 @@ routes:
 `sg-caddy` dials sg-edge's gateway (as the ingress node reported it) at that
 port, never loopback, a container or another node, and checks the route's
 `allow` list as it does a service's. Only an operator deploys an app with
-`routes` (an agent's needs an operator's approval), only in the box's
-organisation, and such an app is not moved to another one. A route never
-reaches a port of SheerGlass's own (`listen`, `public_listen`,
-`ingress.verify_port`, `ingress.local_port`, `telemetry.vm_port`,
-`telemetry.vl_port`, 80 and 443) or Docker's API (2375, 2376): the deploy is
+`routes` (an agent's needs an operator's approval), changes its routes or
+takes them away, only in the box's organisation, and such an app is not
+moved to another one. A route never reaches a port of SheerGlass's own
+(`listen`, `public_listen`, `ingress.verify_port`, `ingress.local_port`,
+`telemetry.vm_port`, `telemetry.vl_port`, a port given by its service name
+counting as its number, 80 and 443), Docker's API (2375, 2376), Docker
+swarm's port (2377) or dockerd's metrics port (9323): the deploy is
 refused, naming whose port it is, and so is a settings save that would give
 a route's port to one of them. The deploy is refused until the ingress node
 has reported sg-edge's gateway. The route's domain is an exposed domain as a

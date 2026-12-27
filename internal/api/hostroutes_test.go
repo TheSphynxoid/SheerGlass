@@ -683,3 +683,48 @@ func TestDirectModeServesARoute(t *testing.T) {
 		t.Errorf("sg-caddy does not dial the host's port:\n%s", conf)
 	}
 }
+
+// With the stored spec unreadable, only a fragment that keeps routes
+// (HostRoutes) counts as the app having had them: a damaged fragment
+// doesn't, so the recovery deploy of an app that never had routes is
+// refused to nobody for its routes. A readable fragment that keeps routes
+// still makes taking them away an operator's.
+func TestRecoveryDeployOfAnAppWithoutRoutes(t *testing.T) {
+	ctx := context.Background()
+	f, svc := routedFixture(t, nil)
+	const plain = "name: shop\nservices:\n  web:\n    image: nginx:1.27\n"
+	if _, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "shop", DeployRequest{Spec: plain}); err != nil {
+		t.Fatal(err)
+	}
+	damageSpecOf(t, f, org, "shop")
+	damageFragmentOf(t, f, org, "shop")
+	before, err := readRoutesBefore(ctx, allApps(f.st, org), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.had {
+		t.Error("a damaged fragment counts as routes the app had")
+	}
+	snap, err := svc.snapshot(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spec.Parse([]byte(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.checkRoutes(ctx, agentActor(), org, before, sp, snap); err != nil {
+		t.Errorf("an agent's recovery deploy of an app without routes: %v", err)
+	}
+	member := Actor{Org: org, Name: "ada", Source: SourceCLI, Access: orgOwnerAccess(org)}
+	if _, err := svc.Deploy(ctx, member, "shop", DeployRequest{Spec: plain}); err != nil {
+		t.Errorf("a member's recovery deploy of an app without routes: %v", err)
+	}
+
+	if _, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: routedSpec("back.example.com", 9100)}); err != nil {
+		t.Fatal(err)
+	}
+	damageSpecOf(t, f, org, "office")
+	_, err = svc.Deploy(ctx, member, "office", DeployRequest{Spec: "name: office\nservices: {}\n"})
+	wantRouteRefused(t, "a member taking unreadable routes away", err, KindForbidden, routesRefusedRemove)
+}

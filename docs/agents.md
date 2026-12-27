@@ -557,13 +557,16 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   `gate-closed`, naming the cause in parentheses; the node's `gate` field
   holds the same word. The same warning names a gate that refuses a token
   of one app: `token-not-admitted` or `closed-until-deploy`.
-- `routes` are an operator's. A deploy or redeploy of an app that has them
-  by anyone else is refused (403), and an agent's needs the approval of its
-  person, who must be an operator. Only the box's organisation may have
+- `routes` are an operator's. A deploy or redeploy of an app that has them,
+  and one that changes them or takes them away, by anyone else is refused
+  (403), and an agent's needs the approval of its person, who must be an
+  operator. Only the box's organisation may have
   them, and such an app is not moved out of it. A route's port is never one
   of SheerGlass's own (`listen`, `public_listen`, `ingress.verify_port`,
-  `ingress.local_port`, `telemetry.vm_port`, `telemetry.vl_port`), 80, 443
-  or Docker's API (2375, 2376): the refusal names whose it is, and a
+  `ingress.local_port`, `telemetry.vm_port`, `telemetry.vl_port`, a port
+  given by its service name counting as its number), 80, 443, Docker's API
+  (2375, 2376), Docker swarm's port (2377) or dockerd's metrics port (9323):
+  the refusal names whose it is, and a
   settings save that would take a route's port is refused, naming the
   route. The deploy is refused (409) until the ingress node has reported
   sg-edge's gateway. A route's domain counts as an exposed domain

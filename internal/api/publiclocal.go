@@ -361,7 +361,10 @@ func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
 	if err != nil {
-		// What sg-edge's gateway may be can't be told: nothing is recorded.
+		// What sg-edge's gateway may be can't be told: the report changes
+		// nothing, and the gateway recorded before (or its refusal) stands
+		// until a report that can be checked.
+		logOnce("sheerglassd: node " + nodeID + " reported sg-edge's gateway, and the settings can't be read to check it; the gateway recorded before stands")
 		return
 	}
 	if !s.edgeGW.note(nodeID, gw, edgeGatewaysOf(snap.Ingress.EdgeSubnet)) {

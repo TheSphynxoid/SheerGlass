@@ -202,8 +202,10 @@ type routesBefore struct {
 	// unknown: the stored spec can't be read, so the routes are compared as
 	// changed.
 	unknown bool
-	// had: it had routes; when unknown, its fragments keep some
-	// (HostRoutes) or one of them can't be read.
+	// had: it had routes; when unknown, one of its fragments that can be
+	// read keeps some (HostRoutes). A fragment that can't be read counts as
+	// none: a route it carried is closed (carriedRoutes), so taking it away
+	// stops nothing.
 	had bool
 }
 
@@ -229,7 +231,7 @@ func readRoutesBefore(ctx context.Context, sc *store.Scoped, app string) (routes
 	}
 	for _, r := range rows {
 		var f model.Assignment
-		if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil || len(f.HostRoutes) > 0 {
+		if r.damaged == nil && json.Unmarshal([]byte(r.fragment), &f) == nil && len(f.HostRoutes) > 0 {
 			b.had = true
 		}
 	}
@@ -331,7 +333,9 @@ func (s *Service) routesOperator(ctx context.Context, q *store.Store, a Actor) e
 // in frags: an app with routes and no container there (a routes-only app)
 // gets an empty one, which compose takes like any other. The fragment keeps
 // the routes' domains (HostRoutes), so an app whose spec can't be read
-// later keeps its routes as stored (carriedRoutes).
+// later keeps its routes' domains, closed with RouteSpecUnreadable
+// (carriedRoutes), and taking them away is still an operator's
+// (readRoutesBefore).
 func routesFragment(sp *spec.App, ingID string, frags map[string]*model.Assignment) {
 	if len(sp.Routes) == 0 || ingID == "" {
 		return
