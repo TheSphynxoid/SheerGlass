@@ -44,6 +44,9 @@ type IngressConf struct {
 	LocalPort        int    `yaml:"local_port"`  // Caddy on 127.0.0.1 for local checks
 	CaddyImage       string `yaml:"caddy_image"`
 	CloudflaredImage string `yaml:"cloudflared_image"`
+	// VerifyPort is the verifier's port on sg-edge's gateway (v0.21.0):
+	// below 1024, so that only root (the agent) can bind it.
+	VerifyPort int `yaml:"verify_port"`
 }
 
 // Ingress defaults.
@@ -52,6 +55,7 @@ const (
 	DefaultIngressLocalPort = 18080
 	DefaultCaddyImage       = "caddy:2"
 	DefaultCloudflaredImage = "cloudflare/cloudflared:latest"
+	DefaultVerifyPort       = 702
 )
 
 type TargetConf struct {

@@ -351,6 +351,13 @@ var registry = []Entry{
 			"It is never reachable from outside.",
 	}, "", validPort, func(s *Snapshot, v int) { s.Ingress.LocalPort = v }),
 	def(Entry{
+		Key: "ingress.verify_port", Title: "Verifier port", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "int", Default: config.DefaultVerifyPort, Example: "702",
+		Explain: "The port the ingress node's agent checks gate tokens on (an expose.allow entry with a token), at sg-edge's gateway. " +
+			"It is below 1024, so that only root can open it, and is never 80, 443 or a port of SheerGlass's own listeners. " +
+			"Caddy alone asks it; see \"Host firewall\" in docs/install.md.",
+	}, "", validVerifyPort, func(s *Snapshot, v int) { s.Ingress.VerifyPort = v }),
+	def(Entry{
 		Key: "ingress.caddy_image", Title: "Caddy image", Group: GroupIngress, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "string", Default: config.DefaultCaddyImage, Example: config.DefaultCaddyImage,
 		Explain: "The container image for Caddy, the web server that routes each domain to its app.",

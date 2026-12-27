@@ -251,6 +251,19 @@ func validPort(p int) error {
 	return nil
 }
 
+// validVerifyPort is a port the verifier may listen on: below 1024 (only
+// root binds one, so no other program can answer in its place), and never
+// 80 or 443, which sg-caddypublic publishes on every address of the host.
+func validVerifyPort(p int) error {
+	if p < 1 || p > 1023 {
+		return fmt.Errorf("%d is out of range (1-1023: the verifier listens on a port only root can open)", p)
+	}
+	if p == 80 || p == 443 {
+		return fmt.Errorf("%d is the public entry's own port; choose another below 1024", p)
+	}
+	return nil
+}
+
 func validImage(s string) error {
 	if !imageRe.MatchString(s) {
 		return fmt.Errorf("%q must be an image reference, like caddy:2", s)

@@ -4961,6 +4961,16 @@ System setting: an operator saves it.
 
 Example: `18080`
 
+#### `ingress.verify_port`
+
+Verifier port. Type: int. Default: `702`. Scope: server. Applies: recompose.
+
+The port the ingress node's agent checks gate tokens on (an expose.allow entry with a token), at sg-edge's gateway. It is below 1024, so that only root can open it, and is never 80, 443 or a port of SheerGlass's own listeners. Caddy alone asks it; see "Host firewall" in docs/install.md.
+
+System setting: an operator saves it.
+
+Example: `702`
+
 #### `ingress.caddy_image`
 
 Caddy image. Type: string. Default: `"caddy:2"`. Scope: server. Applies: recompose.

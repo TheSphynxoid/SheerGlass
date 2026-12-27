@@ -739,14 +739,30 @@ func (s *Store) NodeStats(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "stats", nodeID)
 }
 
+// SetNodeVerify stores whether a node's agent runs the verifier, which
+// checks the tokens of an allow list (verify=1 on its poll), and reports
+// whether that changed what was stored. A node that does not exist is
+// ErrNotFound.
+func (s *Store) SetNodeVerify(ctx context.Context, nodeID string, on bool) (changed bool, err error) {
+	return s.setNodeFlag(ctx, "verify", nodeID, on)
+}
+
+// NodeVerify reports whether a node's agent said it runs the verifier. A
+// node that does not exist is ErrNotFound.
+func (s *Store) NodeVerify(ctx context.Context, nodeID string) (bool, error) {
+	return s.nodeFlag(ctx, "verify", nodeID)
+}
+
 // nodeFlagQueries are, by flag column, its read and its conditional write.
 var nodeFlagQueries = map[string][2]string{
 	"rolling": {`SELECT rolling FROM nodes WHERE id=?`, `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`},
 	"renames": {`SELECT renames FROM nodes WHERE id=?`, `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`},
 	"stats":   {`SELECT stats FROM nodes WHERE id=?`, `UPDATE nodes SET stats=? WHERE id=? AND stats<>?`},
+	"verify":  {`SELECT verify FROM nodes WHERE id=?`, `UPDATE nodes SET verify=? WHERE id=? AND verify<>?`},
 }
 
-// nodeFlag reads a node's flag column col (rolling, renames or stats).
+// nodeFlag reads a node's flag column col (rolling, renames, stats or
+// verify).
 func (s *Store) nodeFlag(ctx context.Context, col, nodeID string) (bool, error) {
 	var v int
 	qs, ok := nodeFlagQueries[col]
