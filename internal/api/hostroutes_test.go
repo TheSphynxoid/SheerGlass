@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 )
 
 // Routes to a port of the ingress host (hostroutes.go).
@@ -554,6 +555,22 @@ func TestRoutesFragmentPlacesNothing(t *testing.T) {
 	}
 	if b := frags[f.nodeID]; b == nil || len(b.Containers) != 0 || !slices.Equal(b.HostRoutes, []string{"back.example.com"}) {
 		t.Errorf("the ingress node's fragment = %+v", b)
+	}
+	// An approval says what is true: the same spec again leaves no node, so
+	// an agent's deploy of it is not held for one.
+	sp, err := spec.Parse([]byte(fmt.Sprintf(base, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moves, err := svc.nodeChange(ctx, allApps(f.st, org), "office", sp); err != nil || len(moves) != 0 {
+		t.Errorf("node change = %q, %v; want none", moves, err)
+	}
+	r, err := svc.deployRisk(ctx, OwnerActor(org, SourceCLI), "office", "deploy", sp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.Summary+strings.Join(r.Lines, "\n"), "moves from") {
+		t.Errorf("the same spec again is judged %+v", r)
 	}
 }
 
