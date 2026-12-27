@@ -637,7 +637,7 @@ func TestOrgActionFamilies(t *testing.T) {
 	}
 	// The app families: an entry of these, from before app ids, is matched
 	// to an app by its target.
-	appFamilies := map[string]bool{"app": true, "backup": true, "db": true, "deploy": true, "env": true, "import": true,
+	appFamilies := map[string]bool{"access": true, "app": true, "backup": true, "db": true, "deploy": true, "env": true, "import": true,
 		"override": true, "run": true, "secret": true, "secrets": true, "spec": true, "volume": true}
 	org := map[string]bool{}
 	for _, f := range OrgActionFamilies {
