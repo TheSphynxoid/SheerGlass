@@ -259,7 +259,20 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 	}
 	// A gate token: its hashes go with the secret, so the gate refuses it
 	// at once; the next deploy is refused without it.
-	gates := gateUses(&cur, name)
+	// The lists the app is served with: a person's access override in
+	// place of the file's (serviceaccess.go). One that can't be read may
+	// name it.
+	gateApp := &cur
+	if len(accessOverrides(ovr)) > 0 && cur.Services != nil {
+		eff := cur
+		eff.Services = maps.Clone(cur.Services)
+		if err := applyAccess(&eff, ovr); err != nil {
+			u.uses = append(u.uses, SecretUse{Kind: UseUnknown, Text: "who may reach a service of the app is overridden, and the override can't be read, so its gate may use the secret"})
+		} else {
+			gateApp = &eff
+		}
+	}
+	gates := gateUses(gateApp, name)
 	for _, g := range gates {
 		if g.route != "" {
 			u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: "routes." + g.route,

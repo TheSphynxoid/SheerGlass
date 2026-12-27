@@ -206,6 +206,9 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/apps/{app}/env/confirm":           {kind: scopeApp, held: true, body: func(string) string { return `{"vars":[{"name":"web.NOTE","value_sha256":"00"}]}` }},
 		"PUT /v1/apps/{app}/domains/{service}":      {kind: scopeApp, held: true, query: "dry_run=true", body: func(app string) string { return `{"value":"new.example.net"}` }},
 		"DELETE /v1/apps/{app}/domains/{service}":   {kind: scopeApp, held: true, query: "dry_run=true"},
+		"GET /v1/apps/{app}/access":                 {kind: scopeApp, held: true},
+		"PUT /v1/apps/{app}/access/{service}":       {kind: scopeApp, held: true, query: "dry_run=true", body: func(string) string { return `{"allow":[{"ips":["203.0.113.0/24"]}]}` }},
+		"DELETE /v1/apps/{app}/access/{service}":    {kind: scopeApp, held: true, query: "dry_run=true", vars: map[string]string{"service": "worker"}}, // x's web has no override to clear: 404
 		"PUT /v1/apps/{app}/secrets/{name}":         {kind: scopeApp, body: value},
 		"GET /v1/apps/{app}/secrets/{name}/delete":  {kind: scopeApp},
 		"DELETE /v1/apps/{app}/secrets/{name}":      {kind: scopeApp, query: "plan=sha256:x"},

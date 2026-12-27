@@ -205,6 +205,7 @@ func TestTicketRefusesChangedRequest(t *testing.T) {
 		t.Errorf("hold state = %s, want used", got.State)
 	}
 	ticketRefusesAnotherApp(t)
+	accessTicketRefusesAnotherList(t)
 }
 
 func TestTicketRechecksRoleAndGrant(t *testing.T) {

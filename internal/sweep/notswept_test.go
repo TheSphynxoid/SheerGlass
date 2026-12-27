@@ -156,6 +156,11 @@ var notSwept = []struct{ why, entries string }{
 		route POST /v1/platform/notify/channels
 		route PATCH /v1/platform/notify/channels/{name}
 		route POST /v1/platform/notify/channels/{name}/test`},
+	{"who may reach a service: address ranges, a secret's name and a header's, each checked by its form as a file's list is (spec.ParseAllowJSON, spec.CheckAllow) and stored sealed (overrides.value_enc); a token is named, never its value, which stays in the vault and the verifier's hashes; then the swept deploy's own code redeploys (SetAccess, ClearAccess in internal/api/serviceaccess.go)", `
+		method SetAccess
+		method ClearAccess
+		route PUT /v1/apps/{app}/access/{service}
+		route DELETE /v1/apps/{app}/access/{service}`},
 	{"the same code as the swept deploy: a redeploy reads the sealed stored spec and deploys it through deploy() (service_redeploy.go), and its plan only reads", `
 		method Redeploy
 		method PlanRedeploy

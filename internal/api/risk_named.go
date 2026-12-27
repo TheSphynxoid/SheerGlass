@@ -59,6 +59,38 @@ func domainRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		TargetGen: "domain " + hostname.Canonical(plan.From)}, nil
 }
 
+// accessRule holds every change an agent makes to who may reach a service:
+// a list set, widened, narrowed or cleared, and everybody. A dry run is the
+// plan alone, and changes nothing. The approval says what the change closes
+// first, then what it opens (spec.AllowDiff), each range, token and header
+// as code: a first list on a public service cuts everybody else off, live
+// users included, and the last one taken away opens it to everybody. What
+// could never go through (planAccess refuses it) is refused, not held.
+func accessRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+	if dryRun(req) {
+		return Risk{}, nil
+	}
+	var body *ServiceAccessRequest
+	if req.Method != "DELETE" {
+		var b ServiceAccessRequest
+		if err := readHeld(req, &b); err != nil {
+			return Risk{}, err
+		}
+		body = &b
+	}
+	app, service := req.Path["app"], req.Path["service"]
+	ch, err := s.planAccess(ctx, a, app, service, body)
+	if err != nil {
+		return Risk{}, err
+	}
+	lines := append(slices.Clone(ch.plan.Closes), ch.plan.Opens...)
+	return Risk{Risky: true, Summary: "change who may reach " + codeIn(app, service), Lines: nonNil(lines),
+		// Void once who may reach the service changes, by an override or
+		// the file: what the approval said it opens and closes is then
+		// another change.
+		TargetGen: "access " + ch.from.stored.Value + "\x00" + describeList(ch.from.list)}, nil
+}
+
 // revealRule holds every reveal of a secret but the platform's, which the
 // method refuses whoever asks.
 func revealRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {

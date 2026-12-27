@@ -1002,3 +1002,29 @@ func TestVolumePathFromIdentity(t *testing.T) {
 		t.Errorf("Resolve of an app with no data: %v", err)
 	}
 }
+
+// Who may reach a service is the ingress's alone: its override changes no
+// container, and one for a service without expose is refused.
+func TestAllowOverrideChangesNoContainer(t *testing.T) {
+	in := input(t)
+	was, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Overrides = []store.Override{{Path: "caddy" + AllowOverrideSuffix, Value: `{"everybody":false,"allow":[{"ips":["203.0.113.0/24"]}]}`, Actor: "owner"}}
+	now, _, err := Resolve(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for node, a := range was {
+		for i, c := range a.Containers {
+			if now[node].Containers[i].ConfigHash != c.ConfigHash {
+				t.Errorf("%s changed under the override", c.Name)
+			}
+		}
+	}
+	in.Overrides = []store.Override{{Path: "api" + AllowOverrideSuffix, Value: `{"everybody":true}`}}
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "has no expose") {
+		t.Errorf("an override of a service without expose: %v", err)
+	}
+}

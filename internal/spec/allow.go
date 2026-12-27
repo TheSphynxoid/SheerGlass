@@ -713,6 +713,16 @@ func (k allowKey) describe(g allowGroup) string {
 	return "the token " + tick(k.token) + " " + in + " " + from
 }
 
+// DescribeAllow names who l admits: each entry as AllowDiff names it,
+// joined by "or", every range, token and header between backticks; nil is
+// everybody.
+func DescribeAllow(l []AllowEntry) string {
+	if l == nil {
+		return "everybody"
+	}
+	return describeAllow(l)
+}
+
 // describeAllow names each entry of l, joined by "or".
 func describeAllow(l []AllowEntry) string {
 	var parts []string

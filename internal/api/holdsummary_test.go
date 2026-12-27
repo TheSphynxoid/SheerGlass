@@ -79,7 +79,7 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 // linedRules are the functions that make a Risk with Lines, and how many each
 // makes. Their names are code in every line (TestRequestTextIsCode), and what
 // is lost comes first.
-var linedRules = map[string]int{"plannedRisk": 2, "deployRisk": 1, "saveSettingsRule": 2}
+var linedRules = map[string]int{"plannedRisk": 2, "deployRisk": 1, "saveSettingsRule": 2, "accessRule": 1}
 
 // The summary of every rule is cleaned where the hold is made, and only the
 // rules listed have lines: a rule added later can't go round either.

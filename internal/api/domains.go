@@ -57,9 +57,10 @@ func (e errUnreadOverride) Error() string {
 func (e errUnreadOverride) Unwrap() error { return e.err }
 
 // effectiveApp returns a copy of a with the domain overrides of ovr
-// applied; a is not changed. One that can't be read is errUnreadOverride. An
-// override whose service is gone or no longer
-// has expose is an error naming the override, as is a domain two services
+// applied, then the access overrides; a is not changed. A domain override
+// that can't be read is errUnreadOverride, an access override
+// errUnreadAccess. An override whose service is gone or no longer has
+// expose is an error naming the override, as is a domain two services
 // would share.
 func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 	out := *a
@@ -83,6 +84,11 @@ func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 		e.Domain = o.Value
 		s.Expose = &e
 		out.Services[sn] = s
+	}
+	// Who may reach each service, after its domain: a list follows the
+	// service, on whichever host it answers (serviceaccess.go).
+	if err := applyAccess(&out, ovr); err != nil {
+		return nil, err
 	}
 	seen := map[string]string{}
 	for _, sn := range slices.Sorted(maps.Keys(out.Services)) {

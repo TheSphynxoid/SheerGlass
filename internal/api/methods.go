@@ -152,6 +152,8 @@ var methodTable = map[string]methodDecl{
 	"MetricsSeries":      {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Runs":               {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
 	"PlanDomainChange":   {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
+	"AppAccess":          {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
+	"PlanAccessChange":   {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
 	"ListSecrets":        {check: appCheck(authz.AppRead), risk: notRisky, reads: true, member: true}, // names and masked values only
 	"Apps":               {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Status":             {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
@@ -207,6 +209,10 @@ var methodTable = map[string]methodDecl{
 	"ConfirmEnv":   {check: appCheck(authz.EnvWrite), risk: always("confirm env variables an agent set"), notForAgents: "confirm env variables an agent set"},
 	"SetDomain":    {check: appCheck(authz.DomainWrite), risk: domainRule},
 	"ResetDomain":  {check: appCheck(authz.DomainWrite), risk: domainRule},
+	// Who may reach a service: whoever may deploy the app may change it,
+	// in the file or as an override; an agent's change is always held.
+	"SetAccess":   {check: appCheck(authz.Deploy), risk: accessRule},
+	"ClearAccess": {check: appCheck(authz.Deploy), risk: accessRule},
 
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill

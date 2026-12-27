@@ -28,6 +28,72 @@
         },
         "type": "object"
       },
+      "AccessChangeResponse": {
+        "description": "AccessChangeResponse answers a change of who may reach a service: the redeploy that serves it, and the plan it carried out.",
+        "properties": {
+          "deployment_id": {
+            "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/AccessPlan"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AccessEntry": {
+        "description": "AccessEntry is one entry of who may reach a service: a request passes it when every condition it holds holds. IPs are address ranges as SheerGlass writes them (203.0.113.0/24); Token names a secret of the app, never its value, sent as a Bearer token or in the header Header names.",
+        "properties": {
+          "header": {
+            "type": "string"
+          },
+          "ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AccessPlan": {
+        "description": "AccessPlan is what changing who may reach a service does: From and To, and what the change opens and closes, a sentence each, names as code.",
+        "properties": {
+          "closes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from": {
+            "$ref": "#/components/schemas/ServiceAccess"
+          },
+          "opens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "service": {
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/ServiceAccess"
+          }
+        },
+        "type": "object"
+      },
       "AccessRequest": {
         "description": "AccessRequest asks for a member's access: a built-in role on the organisation (no apps), or on each of the named apps.",
         "properties": {
@@ -1483,8 +1549,11 @@
         "type": "object"
       },
       "ExposedDomain": {
-        "description": "ExposedDomain is an exposed service's domain: Domain is the one it answers on, FileDomain the spec file's; Overridden says the dashboard's override (Domain) replaces the file's.",
+        "description": "ExposedDomain is an exposed service's domain: Domain is the one it answers on, FileDomain the spec file's; Overridden says the dashboard's override (Domain) replaces the file's. Access is who may reach it.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ServiceAccess"
+          },
           "domain": {
             "type": "string"
           },
@@ -3768,6 +3837,57 @@
         },
         "type": "object"
       },
+      "ServiceAccess": {
+        "description": "ServiceAccess is who may reach an exposed service: Everybody, or the entries of Allow (any one admits a request). FileEverybody and FileAllow are the spec file's; Overridden says a person's override replaces them. Unreadable: the override can't be read, so who may reach the service is not known here; the route keeps the list it was served with, and the app's deploys are refused until it is set again or cleared.",
+        "properties": {
+          "allow": {
+            "items": {
+              "$ref": "#/components/schemas/AccessEntry"
+            },
+            "type": "array"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "everybody": {
+            "type": "boolean"
+          },
+          "file_allow": {
+            "items": {
+              "$ref": "#/components/schemas/AccessEntry"
+            },
+            "type": "array"
+          },
+          "file_everybody": {
+            "type": "boolean"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "service": {
+            "type": "string"
+          },
+          "unreadable": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ServiceAccessRequest": {
+        "description": "ServiceAccessRequest is the body of PUT /v1/apps/{app}/access/{service}: the list that replaces the file's (Allow), or Everybody, which lets anyone reach the service whatever the file says. One of the two, never both. Each entry is checked as a file's is; an empty condition (null, \"\", []) or entry is refused, never read as none.",
+        "properties": {
+          "allow": {
+            "items": {
+              "$ref": "#/components/schemas/AccessEntry"
+            },
+            "type": "array"
+          },
+          "everybody": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "SettingView": {
         "description": "SettingView is one platform setting as the CLI and the UI show it: what it is, its default, its value and who set it. Value is null for a secret (Set tells whether one is stored). An unset key, including a Required one, reports source \"default\" with Value equal to Default; clients flag unset required keys with Required && Source == \"default\".",
         "properties": {
@@ -5933,6 +6053,205 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "app.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/access": {
+      "get": {
+        "operationId": "AppAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceAccess"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Who may reach each exposed service of an app: the list it is served with, the file's, and whether an override replaces it.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/access/{service}": {
+      "delete": {
+        "description": "With dry_run the answer is the plan (AccessPlan). An agent's clear is held for a person's approval.",
+        "operationId": "ClearAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true: answer the plan and change nothing.",
+            "in": "query",
+            "name": "dry_run",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AccessChangeResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccessPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Go back to the spec file's list of who may reach a service, and redeploy the app.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read",
+          "deploy"
+        ]
+      },
+      "put": {
+        "description": "With dry_run the answer is the plan (AccessPlan): what the change opens and closes. An agent's change is held for a person's approval.",
+        "operationId": "SetAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true: answer the plan and change nothing.",
+            "in": "query",
+            "name": "dry_run",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AccessChangeResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccessPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Change who may reach a service, outside the spec file: the list (or everybody) is stored as an override and the app redeployed.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read",
+          "deploy"
         ]
       }
     },

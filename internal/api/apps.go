@@ -443,7 +443,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return fail(msg)
 		}
 	}
-	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
+	overrideWarnings := append(domainOverrideWarnings(prev, sp, ovr), accessOverrideWarnings(prev, sp, ovr)...)
 	// A pinned range that changes, or is taken away, on a network the app
 	// has makes the network again on the node: its containers stop and
 	// start once. A new network's pin restarts nothing.
@@ -455,6 +455,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if unread {
 		overrideWarnings = append(overrideWarnings, fmt.Sprintf("the stored spec of app %s can't be read, so what this deploy changed or removed was not compared with it; it is replaced now", app))
 	}
+	// The file as it was sent, for the secrets it adds: the overrides'
+	// tokens are a person's, checked when they were set (serviceaccess.go).
+	file := sp
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
@@ -840,7 +843,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			if err != nil {
 				return err
 			}
-			if msg := addedSecretsRefusal(mayReadSecrets, cur, sp); msg != "" {
+			if msg := addedSecretsRefusal(mayReadSecrets, cur, file); msg != "" {
 				return errDeployForbidden{msg}
 			}
 		}

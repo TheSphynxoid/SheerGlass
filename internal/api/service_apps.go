@@ -262,7 +262,7 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 			if e == nil {
 				continue
 			}
-			x := ExposedDomain{Service: sn, Domain: e.Domain, FileDomain: e.Domain}
+			x := ExposedDomain{Service: sn, Domain: e.Domain, FileDomain: e.Domain, Access: accessOf(app, sn, a.Services[sn], ovr).ServiceAccess}
 			if o, ok := dom[sn]; ok {
 				x.Domain, x.Overridden = o.Value, true // "" for one that can't be read
 			}

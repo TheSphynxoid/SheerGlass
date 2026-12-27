@@ -45,7 +45,10 @@ var namedCases = map[string][]namedCase{
 		{path: pathOf("app", "galerie", "service", "caddy"), q: url.Values{"delete_old": {"true"}}, body: ValueRequest{Value: "new.example.net"},
 			want: "change the domain of `galerie/caddy` and delete the DNS record of the old one: from `galerie.example.net` to `new.example.net`"},
 	},
-	"ResetDomain":   {{path: pathOf("app", "galerie", "service", "caddy"), want: "change the domain of `galerie/caddy` from `now.example.net` to `galerie.example.net`"}},
+	"ResetDomain": {{path: pathOf("app", "galerie", "service", "caddy"), want: "change the domain of `galerie/caddy` from `now.example.net` to `galerie.example.net`"}},
+	"SetAccess": {{path: pathOf("app", "galerie", "service", "caddy"), body: ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{"203.0.113.0/24"}}}},
+		want: "change who may reach `galerie/caddy`"}},
+	"ClearAccess":   {{path: pathOf("app", "galerie", "service", "caddy"), want: "change who may reach `galerie/caddy`"}},
 	"RevealSecret":  {{path: pathOf("app", "galerie", "name", "SESSION_SECRET"), want: "reveal the value of the secret `SESSION_SECRET` of `galerie`"}},
 	"ExportSecrets": {{path: pathOf("app", "galerie"), want: "reveal the value of every secret of `galerie`, as a .env file"}},
 	"DBQuery": {
@@ -111,7 +114,7 @@ func TestEverySummaryNamesWhatItChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := map[string]string{"RevokeToken": token.ID, "DeleteMute": mute.ID}
-	verbs := map[string]string{"ResetDomain": http.MethodDelete, "CreateChannel": http.MethodPost}
+	verbs := map[string]string{"ResetDomain": http.MethodDelete, "ClearAccess": http.MethodDelete, "CreateChannel": http.MethodPost}
 	for method, decl := range methodTable {
 		if ruleIsNotRisky(decl.risk) || decl.notForAgents != "" || decl.check.Kind == CheckOperator {
 			continue
@@ -140,10 +143,19 @@ func TestEverySummaryNamesWhatItChanges(t *testing.T) {
 				if err := allApps(f.st, org).PutOverride(ctx, "galerie", domainPath("caddy"), "now.example.net", "x"); err != nil {
 					t.Fatal(err)
 				}
+			case "ClearAccess":
+				if err := allApps(f.st, org).PutOverride(ctx, "galerie", accessPath("caddy"), `{"everybody":true}`, "x"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			r, err := f.srv.Service().assessRisk(ctx, who, method, held(t, verbs[method], "", path, c.q, c.body))
 			if method == "ResetDomain" {
 				if err := allApps(f.st, org).DeleteOverride(ctx, "galerie", domainPath("caddy")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if method == "ClearAccess" {
+				if err := allApps(f.st, org).DeleteOverride(ctx, "galerie", accessPath("caddy")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -225,6 +237,9 @@ func TestImpossibleRequestIsNotHeld(t *testing.T) {
 		{"POST", "/v1/apps/shop/rename", RenameRequest{Name: "Not a name"}, "must match"},
 		{"POST", "/v1/orgs", map[string]string{"slug": "Not a slug"}, "invalid organisation slug"},
 		{"PUT", "/v1/apps/shop/domains/web", ValueRequest{Value: "new.example.net"}, "has no expose"},
+		{"PUT", "/v1/apps/shop/access/web", ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{"203.0.113.0/24"}}}}, "has no expose"},
+		{"PUT", "/v1/apps/shop/access/web", ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{"0.0.0.0/0"}}}}, "is every address"},
+		{"PUT", "/v1/apps/shop/access/web", ServiceAccessRequest{Everybody: true, Allow: []AccessEntry{{IPs: []string{"203.0.113.0/24"}}}}, "not both"},
 		{"POST", "/v1/notify/mutes", MuteRequest{Kind: "nothing"}, "unknown notification kind"},
 		// What no node takes, which would stop its node's whole assignment.
 		{"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: with("    env:\n", "    env:\n      NUL: \"v4lue\\0\"\n")}, "holds a NUL byte"},

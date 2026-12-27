@@ -90,6 +90,60 @@ type DomainChangeResponse struct {
 	OldRecordDeleted bool `json:"old_record_deleted,omitempty"`
 }
 
+// AccessEntry is one entry of who may reach a service: a request passes it
+// when every condition it holds holds. IPs are address ranges as
+// SheerGlass writes them (203.0.113.0/24); Token names a secret of the app,
+// never its value, sent as a Bearer token or in the header Header names.
+type AccessEntry struct {
+	IPs    []string `json:"ips,omitempty"`
+	Token  string   `json:"token,omitempty"`
+	Header string   `json:"header,omitempty"`
+}
+
+// ServiceAccessRequest is the body of PUT /v1/apps/{app}/access/{service}: the
+// list that replaces the file's (Allow), or Everybody, which lets anyone
+// reach the service whatever the file says. One of the two, never both.
+// Each entry is checked as a file's is; an empty condition (null, "", [])
+// or entry is refused, never read as none.
+type ServiceAccessRequest struct {
+	Allow     []AccessEntry `json:"allow"`
+	Everybody bool          `json:"everybody"`
+}
+
+// ServiceAccess is who may reach an exposed service: Everybody, or the
+// entries of Allow (any one admits a request). FileEverybody and FileAllow
+// are the spec file's; Overridden says a person's override replaces them.
+// Unreadable: the override can't be read, so who may reach the service
+// is not known here; the route keeps the list it was served with, and the
+// app's deploys are refused until it is set again or cleared.
+type ServiceAccess struct {
+	Service       string        `json:"service"`
+	Domain        string        `json:"domain"`
+	Everybody     bool          `json:"everybody"`
+	Allow         []AccessEntry `json:"allow"`
+	FileEverybody bool          `json:"file_everybody"`
+	FileAllow     []AccessEntry `json:"file_allow"`
+	Overridden    bool          `json:"overridden"`
+	Unreadable    bool          `json:"unreadable,omitempty"`
+}
+
+// AccessPlan is what changing who may reach a service does: From and To,
+// and what the change opens and closes, a sentence each, names as code.
+type AccessPlan struct {
+	Service string        `json:"service"`
+	From    ServiceAccess `json:"from"`
+	To      ServiceAccess `json:"to"`
+	Opens   []string      `json:"opens"`
+	Closes  []string      `json:"closes"`
+}
+
+// AccessChangeResponse answers a change of who may reach a service: the
+// redeploy that serves it, and the plan it carried out.
+type AccessChangeResponse struct {
+	DeployResponse
+	Plan AccessPlan `json:"plan"`
+}
+
 // RedeployRequest is the body of POST /v1/apps/{app}/redeploy.
 type RedeployRequest struct {
 	DeploymentID string `json:"deployment_id,omitempty"` // "" = the latest
@@ -1061,12 +1115,13 @@ type AppContainer struct {
 
 // ExposedDomain is an exposed service's domain: Domain is the one it
 // answers on, FileDomain the spec file's; Overridden says the dashboard's
-// override (Domain) replaces the file's.
+// override (Domain) replaces the file's. Access is who may reach it.
 type ExposedDomain struct {
-	Service    string `json:"service"`
-	Domain     string `json:"domain"`
-	FileDomain string `json:"file_domain"`
-	Overridden bool   `json:"overridden"`
+	Service    string        `json:"service"`
+	Domain     string        `json:"domain"`
+	FileDomain string        `json:"file_domain"`
+	Overridden bool          `json:"overridden"`
+	Access     ServiceAccess `json:"access"`
 }
 
 // AppDetail answers GET /v1/apps/{app}: the latest spec version with each

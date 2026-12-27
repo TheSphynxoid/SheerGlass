@@ -127,6 +127,10 @@ var refRe = regexp.MustCompile(`\$\{(resources|secrets|expose)\.([^.}]+)(?:\.([^
 // domain: "<service>.expose.domain".
 const DomainOverrideSuffix = ".expose.domain"
 
+// AllowOverrideSuffix ends the override path of who may reach an exposed
+// service: "<service>.expose.allow", a JSON list (api's serviceaccess.go).
+const AllowOverrideSuffix = ".expose.allow"
+
 // envEntry is one resolved variable; value is the real (unmasked) value.
 type envEntry struct {
 	value                string
@@ -450,7 +454,9 @@ func (r *resolver) serviceSetup(sn string) (ServiceSetup, error) {
 
 // parseOverrides reads "<service>.env.<NAME>" overrides, and notes
 // "<service>.expose.domain" ones for ${expose.*} (the caller has already
-// applied them to the app: see api's effectiveApp).
+// applied them to the app: see api's effectiveApp). "<service>.expose.allow"
+// ones are passed over: the caller applied them too, and they change no
+// container.
 func (r *resolver) parseOverrides() error {
 	r.ovr = map[string]map[string]string{}
 	r.domOvr = map[string]string{}
@@ -463,6 +469,14 @@ func (r *resolver) parseOverrides() error {
 				return fmt.Errorf("override %q: service %q has no expose in the spec", o.Path, sn)
 			}
 			r.domOvr[sn] = o.Value
+			continue
+		}
+		// Who may reach a service is the ingress's: the caller has applied it
+		// to the app (api's effectiveApp), and no container takes it.
+		if sn, ok := strings.CutSuffix(o.Path, AllowOverrideSuffix); ok && sn != "" && !strings.Contains(sn, ".") {
+			if s, ok := r.in.App.Services[sn]; !ok || s.Expose == nil {
+				return fmt.Errorf("override %q: service %q has no expose in the spec", o.Path, sn)
+			}
 			continue
 		}
 		sn, name, ok := strings.Cut(o.Path, ".env.")
