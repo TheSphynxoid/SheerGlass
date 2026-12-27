@@ -35,8 +35,8 @@ type directLook struct {
 // memory (after a restart a name is served as the stored sg-caddypublic
 // serves it until it is looked up again); the public hostname's addresses,
 // last known for each family; whether SheerGlass could write each name's
-// tunnel record; and, kept in file, when each organisation's names were
-// first served, for the weekly limit.
+// tunnel record and, kept in file with it, when each organisation's names
+// were first served, for the weekly limit.
 type directState struct {
 	mu    sync.Mutex
 	looks map[string]directLook
@@ -62,9 +62,11 @@ func directNamesFile(gateways string) string {
 	return filepath.Join(filepath.Dir(gateways), "direct-names.json")
 }
 
-// directNamesDoc is the form of the names file.
+// directNamesDoc is the form of the names file: the names first served,
+// and the names whose record is not SheerGlass's (directState.notOurs).
 type directNamesDoc struct {
-	Orgs map[string]map[string]time.Time `json:"orgs"`
+	Orgs    map[string]map[string]time.Time `json:"orgs"`
+	NotOurs map[string]bool                 `json:"not_ours,omitempty"`
 }
 
 // load reads the names first served from file, which then keeps them. A
@@ -88,7 +90,7 @@ func (d *directState) load(file string) {
 		log.Printf("sheerglassd: %s is not usable, so the app domains served directly are counted afresh: %v", file, err)
 		return
 	}
-	d.served = doc.Orgs
+	d.served, d.notOurs = doc.Orgs, doc.NotOurs
 }
 
 // save writes served to file. Called with mu held; a failure is logged.
@@ -96,7 +98,7 @@ func (d *directState) save() {
 	if d.file == "" {
 		return
 	}
-	b, err := json.MarshalIndent(directNamesDoc{Orgs: d.served}, "", "  ")
+	b, err := json.MarshalIndent(directNamesDoc{Orgs: d.served, NotOurs: d.notOurs}, "", "  ")
 	if err == nil {
 		err = writeFileAtomic("direct names", d.file, append(b, '\n'))
 	}
@@ -168,11 +170,16 @@ func (d *directState) recent(org, name string, now time.Time) bool {
 	return ok && now.Sub(at) < directWindow
 }
 
-// reset forgets the looks and the box's addresses (direct mode is off).
+// reset forgets the looks, the box's addresses and the records found not
+// SheerGlass's (direct mode is off).
 func (d *directState) reset() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	had := len(d.notOurs) > 0
 	d.looks, d.box4, d.box6, d.boxHost, d.notOurs = nil, nil, nil, "", nil
+	if had {
+		d.save()
+	}
 }
 
 func (d *directState) get(host string) (directLook, bool) {
@@ -288,14 +295,22 @@ func (d *directState) setCert(host string, ok bool) {
 }
 
 // noteRecord records whether host's record is SheerGlass's, as a publish
-// found it.
+// found it; kept in the file, so that a restart keeps the word.
 func (d *directState) noteRecord(host string, ours bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.notOurs == nil {
-		d.notOurs = map[string]bool{}
+	if d.notOurs[host] == !ours {
+		return
 	}
-	d.notOurs[host] = !ours
+	if ours {
+		delete(d.notOurs, host)
+	} else {
+		if d.notOurs == nil {
+			d.notOurs = map[string]bool{}
+		}
+		d.notOurs[host] = true
+	}
+	d.save()
 }
 
 func (d *directState) recordNotOurs(host string) bool {

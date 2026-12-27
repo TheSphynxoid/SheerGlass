@@ -1241,3 +1241,27 @@ func TestDirectFamiliesLookedUpAtOnce(t *testing.T) {
 		t.Errorf("told %v and %v: the families were looked up one after the other", v4.told, v6.told)
 	}
 }
+
+// Whether a name's record is SheerGlass's, as the last publish found it,
+// is kept in the names file: after a restart a name held elsewhere by a
+// record SheerGlass did not write still says record-not-ours. Turning
+// direct mode off forgets it, there too.
+func TestDirectRecordNotOursSurvivesARestart(t *testing.T) {
+	file := t.TempDir() + "/direct-names.json"
+	var a directState
+	a.load(file)
+	a.noteRecord("shop.example.test", false)
+	a.noteRecord("blog.example.test", true)
+	var b directState
+	b.load(file)
+	if !b.recordNotOurs("shop.example.test") || b.recordNotOurs("blog.example.test") {
+		t.Errorf("after a restart: shop %v, blog %v; want shop's record not ours alone",
+			b.recordNotOurs("shop.example.test"), b.recordNotOurs("blog.example.test"))
+	}
+	b.reset()
+	var c directState
+	c.load(file)
+	if c.recordNotOurs("shop.example.test") {
+		t.Error("kept after direct mode was turned off")
+	}
+}
