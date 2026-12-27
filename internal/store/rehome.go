@@ -378,14 +378,6 @@ func (s *Store) resealMoved(ctx context.Context, table, src, app, dst, newName s
 				return fail(err)
 			}
 			plain, err := s.unseal(ctx, table, c.New, src, r.key, v)
-			if IsDamaged(err) && table == "overrides" {
-				// An override that will never open goes as it is, and never
-				// opens where it goes either: what reads it treats it as one
-				// that can't be read (an access override keeps its route's
-				// list, a domain override hides the host), as it did here.
-				// It stops no move: a person sets it again or clears it.
-				continue
-			}
 			if err != nil {
 				return fail(err)
 			}

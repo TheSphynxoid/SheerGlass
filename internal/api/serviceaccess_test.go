@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -857,9 +858,11 @@ func TestUnreadableAccessHasItsWord(t *testing.T) {
 }
 
 // Review M1: an access override that can't be read blocks only what needs
-// the list (the app's deploys). The app's domains are listed, the box's DNS
-// work reads its hosts, and it is moved and renamed, its override still
-// unreadable where it went.
+// the list (the app's deploys). The app's domains are listed and the box's
+// DNS work reads its hosts. A move or a rename is refused by the store alone,
+// as for any value of the app that can't be opened, so that the row can be
+// put back from a backup (internal/store's TestRehomeFailsWhole); nothing
+// about the list stops it, and once the override is cleared both go through.
 func TestDamagedAccessBlocksOnlyWhatNeedsIt(t *testing.T) {
 	r := newMoveRig(t, nil)
 	ctx := context.Background()
@@ -875,14 +878,18 @@ func TestDamagedAccessBlocksOnlyWhatNeedsIt(t *testing.T) {
 	if hosts, err := r.svc.hostAppsStrict(ctx, org); err != nil || len(hosts) == 0 {
 		t.Errorf("the hosts in use = %v, %v", hosts, err)
 	}
+	_, err = r.svc.RenameApp(ctx, r.op, "galerie", RenameRequest{Name: "gallery"})
+	if !errors.Is(err, atrest.ErrCannotOpen) || strings.Contains(err.Error(), "access override") {
+		t.Errorf("rename: %v, want the store's refusal of a value that can't be opened", err)
+	}
+	if _, err := r.svc.ClearAccess(ctx, r.op, "galerie", "caddy"); err != nil {
+		t.Fatalf("the clear of the unreadable override: %v", err)
+	}
+	markDone(t, r.fixture, "galerie")
 	r.move(t, "perline")
 	inAcme := r.actor(t, r.acme.ID, r.olga.ID, "olga", true)
 	if _, err := r.svc.RenameApp(ctx, inAcme, "perline", RenameRequest{Name: "gallery"}); err != nil {
 		t.Fatalf("rename: %v", err)
-	}
-	got, err := r.svc.AppAccess(ctx, inAcme, "gallery")
-	if i := slices.IndexFunc(got, func(a ServiceAccess) bool { return a.Service == "caddy" }); err != nil || i < 0 || !got[i].Unreadable || got[i].Everybody {
-		t.Errorf("access after the move and the rename = %+v, %v", got, err)
 	}
 }
 

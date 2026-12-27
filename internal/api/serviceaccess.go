@@ -114,7 +114,9 @@ func parseAccessValue(s string) (accessValue, error) {
 // app does not deploy, and its route keeps the list it was served with
 // (nodeRoutesAs carries it from the stored sg-caddy), never served open.
 // Status warns WarnAccessUnreadable. What reads no list goes on
-// (listsAside): the app's domains, its routes, a rename or a move.
+// (listsAside): the app's domains and routes, the box's DNS work. A rename
+// or a move is refused by the store, as for any value of the app that
+// can't be opened (the row stays where a backup can put it back).
 type errUnreadAccess struct {
 	app, service string
 	err          error
