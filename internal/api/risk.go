@@ -1834,7 +1834,7 @@ func maskTargetRepos(v any) any {
 // never their values. On the public listener a save naming a server setting
 // is not held: SaveSettings refuses it whole, as an unknown key
 // (refuseHiddenOnPublic), and so must the gate before it.
-func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body SettingsRequest
 	if !decodeBody(req, &body) || len(body.Values) == 0 {
 		return Risk{}, nil
@@ -1864,7 +1864,20 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 	if dryRun(req) {
 		return r, nil // nothing is saved
 	}
+	stops, err := s.stopsOfSave(ctx, a.Org, body.Values)
+	if err != nil {
+		return Risk{}, err
+	}
 	switch {
+	case len(stops) > 0:
+		// What can't be brought back first: each domain that stops, on a
+		// line of its own.
+		lines := make([]string, 0, len(stops)+len(risky))
+		for _, d := range stops {
+			lines = append(lines, "stops serving "+code(d))
+		}
+		return Risk{Risky: true, Summary: "turn direct mode off, which stops " + plural(len(stops), "app domain") + " the box serves itself",
+			Lines: append(append(lines, reset...), changed...), SecretFields: r.SecretFields, Shown: r.Shown}, nil
 	case len(risky) > fewMax:
 		// Each on its line. There are no more than there are settings.
 		return Risk{Risky: true, Summary: "change " + plural(len(risky), "setting"), Lines: append(reset, changed...), SecretFields: r.SecretFields, Shown: r.Shown}, nil

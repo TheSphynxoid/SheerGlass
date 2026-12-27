@@ -719,3 +719,57 @@ func boxNetRanges(a *model.Assignment) []netip.Prefix {
 	}
 	return out
 }
+
+// directStops are the app domains the box serves itself that a save of
+// org's settings from cur to proposed stops: every one, when it turns
+// direct mode off (the default organisation's public entry). Nothing else
+// can serve a name whose record points at the box, so the save needs
+// accept_stop (SettingsRequest.AcceptStop).
+func (s *Service) directStops(ctx context.Context, org string, cur, proposed *settings.Snapshot) ([]string, error) {
+	if org != s.settings.DefaultOrg() || !s.directMode(cur) || s.directMode(proposed) {
+		return nil, nil
+	}
+	return s.directServedNow(ctx)
+}
+
+// directServedNow is what sg-caddypublic serves in the ingress node's
+// stored assignment (none outside direct mode).
+func (s *Service) directServedNow(ctx context.Context) ([]string, error) {
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID == "" {
+		return nil, err
+	}
+	return s.storedDirectOf(ctx, ingID)
+}
+
+// stopsText is the refusal (and the dry run's warning) of a save that
+// stops stops.
+func stopsText(stops []string) string {
+	return fmt.Sprintf("turning direct mode off stops %s, which the box serves itself: nothing else can serve a name while its record points at the box; "+
+		"save again with accept_stop (sheerglass settings set --accept-stop, or confirm the stop in the web UI) to stop them", strings.Join(stops, ", "))
+}
+
+// stopsEffect is what an accepted stop says.
+func stopsEffect(stops []string) string {
+	return "Stops serving " + strings.Join(stops, ", ") + ": the box no longer answers for them."
+}
+
+// stopsOfSave is directStops of a save of values to org's settings, as it
+// would be proposed now (an agent's request, before it is held).
+func (s *Service) stopsOfSave(ctx context.Context, org string, values map[string]json.RawMessage) ([]string, error) {
+	_, mode := values["public.mode"]
+	_, host := values["public.hostname"]
+	if org != s.settings.DefaultOrg() || (!mode && !host) {
+		return nil, nil
+	}
+	cur, err := s.snapshot(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	sc := s.systemScope(org)
+	proposed, _, err := s.ss.Propose(ctx, sc, values)
+	if err != nil {
+		return nil, nil // refused at the save itself, with its reason
+	}
+	return s.directStops(ctx, org, cur, proposed)
+}

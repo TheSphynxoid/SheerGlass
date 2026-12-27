@@ -112,7 +112,7 @@ func (u *UI) settingsPreview(w http.ResponseWriter, r *http.Request, q *request)
 		u.settingsRefused(w, r, q, d, id, form, err)
 		return
 	}
-	pv.Effects, pv.Warnings = res.Effects, res.Warnings
+	pv.Effects, pv.Warnings, pv.Stops = res.Effects, res.Warnings, res.Stops
 	pv.SecretNote = !isHTMX(r) && hasSecret(d.groups[id], values)
 	_, targets := values["backup.targets"]
 	_, self := values["backup.self_target"]
@@ -138,7 +138,9 @@ func (u *UI) settingsSave(w http.ResponseWriter, r *http.Request, q *request) {
 			u.settingsRefused(w, r, q, d, id, form, err)
 			return
 		}
-		res, err := u.svc.SaveSettings(r.Context(), u.actor(q), api.SettingsRequest{Values: values}, false)
+		// accept_stop is the preview's confirmation of the app domains the
+		// save stops (SettingsResult.Stops).
+		res, err := u.svc.SaveSettings(r.Context(), u.actor(q), api.SettingsRequest{Values: values, AcceptStop: form.Get("accept_stop") == "1"}, false)
 		if err != nil {
 			u.settingsRefused(w, r, q, d, id, form, err)
 			return

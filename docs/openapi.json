@@ -3833,6 +3833,10 @@
       "SettingsRequest": {
         "description": "SettingsRequest is a save of one group's settings: setting key to its JSON value (null resets a key to its default).",
         "properties": {
+          "accept_stop": {
+            "description": "AcceptStop accepts that the save stops the app domains the box serves itself (SettingsResult.Stops): turning direct mode off is refused without it while it serves any.",
+            "type": "boolean"
+          },
           "values": {
             "additionalProperties": {},
             "type": "object"
@@ -3872,6 +3876,13 @@
           },
           "group": {
             "type": "string"
+          },
+          "stops": {
+            "description": "Stops are the app domains the box serves itself that the save stops (turning direct mode off): the save needs accept_stop for them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "warnings": {
             "items": {

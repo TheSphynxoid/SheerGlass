@@ -73,6 +73,12 @@ type Options struct {
 	// save of ingress.edge_subnet that would leave it outside the new
 	// subnet's gateway is refused.
 	PublicListen string
+	// DirectLookup and DirectCert, when set (tests), resolve a name in
+	// direct mode ("ip4" or "ip6") and check the box's certificate for it,
+	// in place of the system's resolver and the box's loopback
+	// (directroutes.go).
+	DirectLookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	DirectCert   func(ctx context.Context, host string) error
 	// Listen is listen from sheerglassd.yaml, the private listener's
 	// address ("" when unknown): the verifier's port (ingress.verify_port)
 	// may not be its port.
@@ -315,6 +321,7 @@ func NewService(opts Options) *Service {
 	s.toolOutput = opts.ToolOutput
 	s.edgeGW.load(opts.EdgeGatewaysFile)
 	s.direct.load(directNamesFile(opts.EdgeGatewaysFile))
+	s.directLookup, s.directCert = opts.DirectLookup, opts.DirectCert
 	s.publicAct = opts.PublicActivity
 	s.publicWatch.Store(s.now().UnixNano())
 	return s

@@ -47,6 +47,10 @@ import (
 // JSON value (null resets a key to its default).
 type SettingsRequest struct {
 	Values map[string]json.RawMessage `json:"values"`
+	// AcceptStop accepts that the save stops the app domains the box
+	// serves itself (SettingsResult.Stops): turning direct mode off is
+	// refused without it while it serves any.
+	AcceptStop bool `json:"accept_stop,omitempty"`
 }
 
 // SettingsResult is what a save did (or, with DryRun, would do): one
@@ -56,6 +60,9 @@ type SettingsResult struct {
 	Effects  []string `json:"effects"`
 	Warnings []string `json:"warnings,omitempty"`
 	DryRun   bool     `json:"dry_run"`
+	// Stops are the app domains the box serves itself that the save stops
+	// (turning direct mode off): the save needs accept_stop for them.
+	Stops []string `json:"stops,omitempty"`
 }
 
 // Effect sentences.
@@ -184,6 +191,12 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		}
 	}
 	res := SettingsResult{Group: string(g), DryRun: dryRun}
+	if res.Stops, err = s.directStops(ctx, a.Org, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
+	if len(res.Stops) > 0 && !dryRun && !req.AcceptStop {
+		return SettingsResult{}, serviceErr(KindInvalid, "%s", stopsText(res.Stops))
+	}
 	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
 	if _, given := req.Values["public.dns01_token"]; given && unreadable(err) {
 		// The preview composes with the stored token, which this save replaces.
@@ -197,6 +210,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		return SettingsResult{}, err
 	}
 	res.Effects, res.Warnings = out.effects, out.warnings
+	if len(res.Stops) > 0 && dryRun {
+		res.Warnings = append(res.Warnings, stopsText(res.Stops))
+	}
 	if dryRun {
 		return res, nil
 	}
@@ -258,6 +274,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	})
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
+	}
+	if ran && len(res.Stops) > 0 {
+		res.Effects = append(res.Effects, stopsEffect(res.Stops))
 	}
 	if len(saved.Unread) > 0 {
 		res.Effects = []string{}

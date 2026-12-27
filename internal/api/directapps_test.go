@@ -955,3 +955,75 @@ func TestDirectMarksTheBoxsOwnAddress(t *testing.T) {
 		}
 	}
 }
+
+// Turning direct mode off is a chosen stop: the dry run names every app
+// domain the box serves itself, the save is refused without accept_stop
+// and names them, and with it goes ahead and says what stops. A box that
+// serves none needs no acceptance.
+func TestTurningDirectOffIsAChosenStop(t *testing.T) {
+	ctx := context.Background()
+	svc := func(f *fixture) *Service { return f.srv.Service() }
+	off := func(t *testing.T, accept bool) map[string]json.RawMessage {
+		return settingsRequest(t, map[string]any{"public.mode": "off"}).Values
+	}
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	owner := OwnerActor(org, SourceCLI)
+	res, err := svc(f).SaveSettings(ctx, owner, SettingsRequest{Values: off(t, false)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Stops, []string{"shop.example.test"}) ||
+		!slices.ContainsFunc(res.Warnings, func(w string) bool {
+			return strings.Contains(w, "shop.example.test") && strings.Contains(w, "accept_stop")
+		}) {
+		t.Errorf("dry run: stops %v, warnings %q; want shop named, and accept_stop", res.Stops, res.Warnings)
+	}
+	_, err = svc(f).SaveSettings(ctx, owner, SettingsRequest{Values: off(t, false)}, false)
+	if err == nil || !strings.Contains(err.Error(), "shop.example.test") || !strings.Contains(err.Error(), "accept_stop") {
+		t.Fatalf("a save without accept_stop: %v, want refused naming shop and accept_stop", err)
+	}
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("the refused save stopped shop: %v", got)
+	}
+	res, err = svc(f).SaveSettings(ctx, owner, SettingsRequest{Values: off(t, true), AcceptStop: true}, false)
+	if err != nil {
+		t.Fatalf("a save with accept_stop: %v", err)
+	}
+	if !slices.ContainsFunc(res.Effects, func(e string) bool { return strings.Contains(e, "shop.example.test") }) {
+		t.Errorf("effects %q do not name what stops", res.Effects)
+	}
+	// Nothing served: nothing to accept.
+	g, _, _, _ := directBox(t, false)
+	if _, err := svc(g).SaveSettings(ctx, owner, SettingsRequest{Values: off(t, false)}, false); err != nil {
+		t.Errorf("turning direct mode off with no app domain served: %v", err)
+	}
+}
+
+// An agent's save that turns direct mode off is held, its approval naming
+// each app domain that stops, each on a line of its own.
+func TestAgentDirectOffHeldWithItsDomains(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	dns.set("blog.example.test", boxAddr)
+	for app, sp := range map[string]string{"shop": shopSpec, "blog": blogSiteSpec} {
+		if _, err := f.owner.Deploy(ctx, app, sp, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := assess(t, f, agentOf("acct"), "SaveSettings", held(t, "PUT", "PUT /v1/settings", nil, nil,
+		SettingsRequest{Values: settingsRequest(t, map[string]any{"public.mode": "off"}).Values, AcceptStop: true}))
+	if !r.Risky {
+		t.Fatal("not held")
+	}
+	text := holdSummary(r)
+	for _, d := range []string{"blog.example.test", "shop.example.test"} {
+		if !slices.ContainsFunc(r.Lines, func(l string) bool { return strings.Contains(l, code(d)) }) {
+			t.Errorf("the approval %q does not name %s on a line", text, d)
+		}
+	}
+}

@@ -84,6 +84,10 @@ type SettingsPreview struct {
 	// Proof: the change sends backups elsewhere, and the session's proof of
 	// its person lapsed: the confirmation asks for a code (ProofField).
 	Proof bool
+	// Stops are the app domains the box serves itself that the save stops
+	// (turning direct mode off): the confirmation asks for them to be
+	// accepted (accept_stop).
+	Stops []string
 }
 
 // SettingsSaved is what a save did.
@@ -298,6 +302,20 @@ templ SettingsPreviewPanel(v SettingsPreview) {
 			}
 			if v.Proof {
 				@ProofField(false, true)
+			}
+			if len(v.Stops) > 0 {
+				<div class="field">
+					<p>Saving stops these app domains, which the box serves itself; nothing else serves them while their records point at the box:</p>
+					<ul class="effects">
+						for _, d := range v.Stops {
+							<li><code>{ d }</code></li>
+						}
+					</ul>
+					<label class="check">
+						<input type="checkbox" name="accept_stop" value="1" required/>
+						<span>Stop serving them</span>
+					</label>
+				</div>
 			}
 			<div class="setting-actions">
 				<a class="btn" href={ templ.SafeURL("/settings/" + v.Group) }>Cancel</a>

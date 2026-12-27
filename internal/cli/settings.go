@@ -214,9 +214,10 @@ func errSettingSecretArgv(key string) error {
 }
 
 func (c *CLI) settingsSet(ctx context.Context, args []string) error {
-	usage := "settings set [--dry-run] <key>=<value>... | <secret-key>"
+	usage := "settings set [--dry-run] [--accept-stop] <key>=<value>... | <secret-key>"
 	f := c.newFlags("settings set", usage)
 	dry := f.Bool("dry-run", false, "report what the save would do and save nothing")
+	accept := f.Bool("accept-stop", false, "accept that the save stops the app domains the box serves itself (turning direct mode off)")
 	pos, err := f.parse(args)
 	if errors.Is(err, errHelpShown) {
 		return err
@@ -299,7 +300,7 @@ func (c *CLI) settingsSet(ctx context.Context, args []string) error {
 		b, _ := json.Marshal(s)
 		values[bareSecret] = b
 	}
-	return c.putSettings(ctx, cl, values, *dry)
+	return c.saveSettings(ctx, cl, api.SettingsRequest{Values: values, AcceptStop: *accept}, *dry)
 }
 
 func (c *CLI) settingsReset(ctx context.Context, args []string) error {
@@ -341,7 +342,11 @@ func (c *CLI) settingsReset(ctx context.Context, args []string) error {
 
 // putSettings saves one group and prints the effects, warnings marked "!".
 func (c *CLI) putSettings(ctx context.Context, cl *api.Client, values map[string]json.RawMessage, dry bool) error {
-	res, err := cl.PutSettings(ctx, values, dry)
+	return c.saveSettings(ctx, cl, api.SettingsRequest{Values: values}, dry)
+}
+
+func (c *CLI) saveSettings(ctx context.Context, cl *api.Client, req api.SettingsRequest, dry bool) error {
+	res, err := cl.SaveSettings(ctx, req, dry)
 	if err != nil {
 		return err
 	}
@@ -355,6 +360,9 @@ func (c *CLI) putSettings(ctx context.Context, cl *api.Client, values map[string
 	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(c.Stdout, "  ! %s\n", w)
+	}
+	if dry && len(res.Stops) > 0 {
+		fmt.Fprintf(c.Stdout, "  ! stops %s, which the box serves itself: save with --accept-stop to stop them\n", strings.Join(res.Stops, ", "))
 	}
 	return nil
 }

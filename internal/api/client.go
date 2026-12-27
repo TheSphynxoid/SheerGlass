@@ -958,12 +958,18 @@ func (c *Client) DeleteDNS(ctx context.Context, zoneID, id string) error {
 // PutSettings saves one group's settings (null resets a key); with dryRun
 // it only reports what the save would do.
 func (c *Client) PutSettings(ctx context.Context, values map[string]json.RawMessage, dryRun bool) (*SettingsResult, error) {
+	return c.SaveSettings(ctx, SettingsRequest{Values: values}, dryRun)
+}
+
+// SaveSettings saves req (PUT /v1/settings), or with dryRun reports what
+// the save would do.
+func (c *Client) SaveSettings(ctx context.Context, req SettingsRequest, dryRun bool) (*SettingsResult, error) {
 	path := "/v1/settings"
 	if dryRun {
 		path += "?dry_run=true"
 	}
 	var out SettingsResult
-	if _, err := c.do(ctx, http.MethodPut, path, c.Token, SettingsRequest{Values: values}, &out); err != nil {
+	if _, err := c.do(ctx, http.MethodPut, path, c.Token, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
