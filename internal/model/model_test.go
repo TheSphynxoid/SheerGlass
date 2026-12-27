@@ -1,10 +1,24 @@
 package model
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
 )
+
+// The verifier's MAC, in a form the server (which makes it) and the agent
+// (which checks it) must agree on: one fixed vector.
+func TestVerifyMACVector(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	const want = "c9880b1beb396834b57664afe8b5685399aaa39cc8e6a5e43e3ea8395d249ba1"
+	if got := hex.EncodeToString(VerifyMAC(key, "a.example.net", "Authorization", "tok-A-0123456789")); got != want {
+		t.Errorf("VerifyMAC = %s, want %s (HMAC-SHA-256 of route NUL header NUL token)", got, want)
+	}
+}
 
 func TestOldAssignmentJSONStillDecodes(t *testing.T) {
 	old := `{"generation":3,"node_id":"n1","containers":[{"name":"c","image":"i","env":{"A":"1"},"mounts":null,"networks":null,"aliases":null,"labels":null,"cpus":0,"memory_mb":0,"ports":null,"health":null,"depends_on":null,"config_hash":"h"}],"networks":null,"volumes":null,"confirm_remove_all":false}`

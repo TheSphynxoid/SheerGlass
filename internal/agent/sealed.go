@@ -246,10 +246,10 @@ func (a *Agent) openAssignment(as *model.Assignment) (*model.Assignment, error) 
 	return &out, nil
 }
 
-// openVerifierKey is t's HMAC key, opened: verifyKeyLen bytes, written as
-// hex inside its sealed value. A key that is not sealed is refused, never
-// used: one sent in the clear would be kept in the clear (the persisted
-// assignment). The error names nothing but the key.
+// openVerifierKey is t's HMAC key, opened: verifyKeyLen bytes, not all
+// zero, written as hex inside its sealed value. A key that is not sealed
+// is refused, never used: one sent in the clear would be kept in the
+// clear (the persisted assignment). The error names nothing but the key.
 func (a *Agent) openVerifierKey(t *model.VerifyTable) ([]byte, error) {
 	if !t.KeySealed || !strings.HasPrefix(t.Key, seal.Prefix) {
 		return nil, errors.New("the verifier's key is not sealed")
@@ -262,6 +262,11 @@ func (a *Agent) openVerifierKey(t *model.VerifyTable) ([]byte, error) {
 	if err != nil || len(key) != verifyKeyLen {
 		clear(key)
 		return nil, errors.New("the verifier's key is not 32 bytes")
+	}
+	if !usableKey(key) {
+		// 32 zero bytes is a key never filled in (an empty read, say):
+		// each MAC would be a plain hash of its token.
+		return nil, errors.New("the verifier's key is all zero")
 	}
 	return key, nil
 }

@@ -3,7 +3,11 @@
 // The JSON form (snake_case) is the wire and storage format.
 package model
 
-import "time"
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"time"
+)
 
 // Assignment is everything one node must run for the deployment.
 // Generation is assigned by the store; the resolver leaves it 0.
@@ -66,10 +70,32 @@ type VerifyEntry struct {
 	Prefixes []string `json:"prefixes,omitempty"`
 	// Slot is the Sg-Token slot its token comes in; -1: no token.
 	Slot int `json:"slot"`
-	// Bearer: the slot is Authorization, whose value is "Bearer <token>".
+	// Header is the header its token comes in, canonical (ingress's
+	// Allow.TokenHeaders[Slot]): one header for each slot of a route.
+	Header string `json:"header,omitempty"`
+	// Bearer is set when, and only when, Header is Authorization, whose
+	// value is "Bearer <token>".
 	Bearer bool `json:"bearer,omitempty"`
-	// MAC is the hex of HMAC-SHA-256(key, token).
+	// MAC is the hex of VerifyMAC(key, route, Header, token), route being
+	// the entry's key in VerifyTable.Routes.
 	MAC string `json:"mac,omitempty"`
+}
+
+// VerifyMAC is the MAC of a token that comes in header for the route
+// route, under key: HMAC-SHA-256(key, route || 0x00 || header || 0x00 ||
+// token), where route is the route id (Sg-Route, VerifyTable.Routes' key),
+// header the canonical header name (VerifyEntry.Header) and token the
+// token alone (no "Bearer "). A route id and a header name never hold a
+// NUL, so no two (route, header, token) give the same input: one token's
+// MAC holds for its route and its header only.
+func VerifyMAC(key []byte, route, header, token string) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(route))
+	m.Write([]byte{0})
+	m.Write([]byte(header))
+	m.Write([]byte{0})
+	m.Write([]byte(token))
+	return m.Sum(nil)
 }
 
 // Reach is a host the control plane reaches, and what it is.

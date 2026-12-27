@@ -5106,11 +5106,15 @@
         "description": "VerifyEntry is one entry of a list as the verifier decides it: each of its conditions must hold.",
         "properties": {
           "bearer": {
-            "description": "Bearer: the slot is Authorization, whose value is \"Bearer <token>\".",
+            "description": "Bearer is set when, and only when, Header is Authorization, whose value is \"Bearer <token>\".",
             "type": "boolean"
           },
+          "header": {
+            "description": "Header is the header its token comes in, canonical (ingress's Allow.TokenHeaders[Slot]): one header for each slot of a route.",
+            "type": "string"
+          },
           "mac": {
-            "description": "MAC is the hex of HMAC-SHA-256(key, token).",
+            "description": "MAC is the hex of VerifyMAC(key, route, Header, token), route being the entry's key in VerifyTable.Routes.",
             "type": "string"
           },
           "prefixes": {

@@ -129,9 +129,15 @@ type Verifier struct {
 // once, at Update.
 type verifyState struct {
 	key     []byte
-	routes  map[string][]verifyEntry
+	routes  map[string]*verifyRoute
 	peers   []string     // container names
 	proxies []netip.Addr // never a client's address
+}
+
+// verifyRoute is a route's entries, and the header each slot holds.
+type verifyRoute struct {
+	entries []verifyEntry
+	headers [spec.MaxAllowTokens]string
 }
 
 type verifyEntry struct {
@@ -182,14 +188,16 @@ func (v *Verifier) Update(t *model.VerifyTable, key []byte) {
 }
 
 // compileTable is t as the verifier decides by, nil when nothing of it may
-// be used: no table, a key of the wrong length, or an address of an entry
-// proxy that does not parse (one it can't read could be a client's). An
-// entry it can't read whole admits nothing: no part of one is read alone.
+// be used: no table, a key that is not verifyKeyLen bytes or is all zero,
+// or an address of an entry proxy that does not parse (one it can't read
+// could be a client's). An entry it can't read whole admits nothing: no
+// part of one is read alone. A route whose entries disagree on a slot's
+// header admits nothing either.
 func compileTable(t *model.VerifyTable, key []byte) *verifyState {
-	if t == nil || len(key) != verifyKeyLen {
+	if t == nil || !usableKey(key) {
 		return nil
 	}
-	st := &verifyState{key: bytes.Clone(key), routes: map[string][]verifyEntry{}}
+	st := &verifyState{key: bytes.Clone(key), routes: map[string]*verifyRoute{}}
 	for _, n := range t.Peers {
 		if n != "" && !slices.Contains(st.peers, n) {
 			st.peers = append(st.peers, n)
@@ -203,20 +211,47 @@ func compileTable(t *model.VerifyTable, key []byte) *verifyState {
 		st.proxies = append(st.proxies, a.Unmap())
 	}
 	for id, es := range t.Routes {
-		if id == "" {
-			continue
-		}
-		var out []verifyEntry
-		for _, e := range es {
-			if ce, ok := compileEntry(e); ok {
-				out = append(out, ce)
-			}
-		}
-		if len(out) > 0 {
-			st.routes[id] = out
+		if rt := compileRoute(id, es); rt != nil {
+			st.routes[id] = rt
 		}
 	}
 	return st
+}
+
+// usableKey reports whether key may be the HMAC key: verifyKeyLen bytes,
+// not all zero (a key never filled in would make each MAC a plain hash).
+func usableKey(key []byte) bool {
+	return len(key) == verifyKeyLen && slices.ContainsFunc(key, func(b byte) bool { return b != 0 })
+}
+
+// compileRoute is the entries es of the route id as the verifier decides
+// them; nil when none admits anything, or when two of them put two headers
+// in one slot, or one header in two slots (a table no list makes).
+func compileRoute(id string, es []model.VerifyEntry) *verifyRoute {
+	if id == "" || strings.ContainsRune(id, 0) {
+		return nil
+	}
+	rt := &verifyRoute{}
+	for _, e := range es {
+		ce, ok := compileEntry(e)
+		if !ok {
+			continue
+		}
+		if h := rt.headers[ce.slot]; h != "" && h != e.Header {
+			return nil
+		}
+		for i, h := range rt.headers {
+			if i != ce.slot && h == e.Header {
+				return nil
+			}
+		}
+		rt.headers[ce.slot] = e.Header
+		rt.entries = append(rt.entries, ce)
+	}
+	if len(rt.entries) == 0 {
+		return nil
+	}
+	return rt
 }
 
 // compileEntry is e as the verifier decides it; false for an entry it can't
@@ -224,6 +259,9 @@ func compileTable(t *model.VerifyTable, key []byte) *verifyState {
 // addresses alone).
 func compileEntry(e model.VerifyEntry) (verifyEntry, bool) {
 	if e.Slot < 0 || e.Slot >= spec.MaxAllowTokens || len(e.Prefixes) > spec.MaxAllowPrefixes {
+		return verifyEntry{}, false
+	}
+	if !tokenHeader(e.Header) || e.Bearer != (e.Header == "Authorization") {
 		return verifyEntry{}, false
 	}
 	m, err := hex.DecodeString(e.MAC)
@@ -239,6 +277,26 @@ func compileEntry(e model.VerifyEntry) (verifyEntry, bool) {
 		ce.prefixes = append(ce.prefixes, p)
 	}
 	return ce, true
+}
+
+// tokenHeader reports whether h is a header a token may come in, as a list
+// writes it: canonical, letters and digits in parts joined by single
+// hyphens (so never a NUL, which VerifyMAC's framing needs).
+func tokenHeader(h string) bool {
+	if h == "" || spec.CanonicalHeader(h) != h || strings.Count(h, "-") > spec.MaxGateHeaderHyphens {
+		return false
+	}
+	for _, part := range strings.Split(h, "-") {
+		if part == "" {
+			return false
+		}
+		for _, c := range part {
+			if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ServeHTTP answers one check: 200, 403 or 429, with no body.
@@ -439,8 +497,8 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs) bool {
 	if !ok {
 		return false
 	}
-	entries := st.routes[route]
-	if len(entries) == 0 {
+	rt := st.routes[route]
+	if rt == nil {
 		return false
 	}
 	via, ok := one(r.Header, "Sg-Via")
@@ -461,9 +519,10 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs) bool {
 	}) {
 		return false
 	}
-	// The MAC of each slot's token, made once for the request.
-	var macs [2 * spec.MaxAllowTokens][]byte
-	for _, e := range entries {
+	// The MAC of each slot's token, made once for the request: a slot has
+	// one header (compileRoute), and Bearer goes with it.
+	var macs [spec.MaxAllowTokens][]byte
+	for _, e := range rt.entries {
 		if len(e.prefixes) > 0 {
 			// A mapped client is in no IPv4 range: compileEntry refuses
 			// mapped ranges, and Contains compares families.
@@ -471,18 +530,13 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs) bool {
 				continue
 			}
 		}
-		i := e.slot * 2
-		if e.bearer {
-			i++
-		}
+		i := e.slot
 		if macs[i] == nil {
 			tok, ok := slotToken(r.Header, e.slot, e.bearer)
 			if !ok {
 				macs[i] = []byte{} // no token: matches no MAC
 			} else {
-				m := hmac.New(sha256.New, st.key)
-				m.Write([]byte(tok))
-				macs[i] = m.Sum(nil)
+				macs[i] = model.VerifyMAC(st.key, route, rt.headers[i], tok)
 			}
 		}
 		if len(macs[i]) == verifyMACLen && hmac.Equal(macs[i], e.mac) {

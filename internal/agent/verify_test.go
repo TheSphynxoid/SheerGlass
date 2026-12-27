@@ -51,9 +51,11 @@ const (
 	tokB   = "tok-B-0123456789"
 )
 
-func mac(key []byte, token string) string {
+// mac is the MAC of token in header for route, as model.VerifyMAC says it
+// is made: written out here, so that a change of its framing fails.
+func mac(key []byte, route, header, token string) string {
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte(token))
+	m.Write([]byte(route + "\x00" + header + "\x00" + token))
 	return hex.EncodeToString(m.Sum(nil))
 }
 
@@ -109,8 +111,8 @@ func table() *model.VerifyTable {
 	return &model.VerifyTable{
 		Port: 853,
 		Routes: map[string][]model.VerifyEntry{
-			routeA: {{Slot: 0, Bearer: true, MAC: mac(vKey, tokA)}, {Slot: 1, MAC: mac(vKey, tokX)}},
-			routeB: {{Slot: 0, MAC: mac(vKey, tokB)}},
+			routeA: {{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}, {Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)}},
+			routeB: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB)}},
 		},
 		Peers:   []string{"sg-caddy", "sg-caddypublic"},
 		Proxies: []string{cfdIP.String(), "10.9.0.5"},
@@ -252,7 +254,7 @@ func TestBearerParsing(t *testing.T) {
 
 func TestTwoTokenHeadersRefused(t *testing.T) {
 	tab := table()
-	tab.Routes[routeB] = append(tab.Routes[routeB], model.VerifyEntry{Slot: 0, MAC: mac(vKey, tokB+","+tokB)})
+	tab.Routes[routeB] = append(tab.Routes[routeB], model.VerifyEntry{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB+","+tokB)})
 	v, _, _ := newTestVerifier(t, tab)
 	for what, s := range map[string]string{
 		"two Bearer tokens joined":     "Bearer " + tokA + ", Bearer " + tokA,
@@ -285,7 +287,7 @@ func TestTwoTokenHeadersRefused(t *testing.T) {
 func TestPrefixesHoldOnlyViaTheEntry(t *testing.T) {
 	tab := table()
 	tab.Routes = map[string][]model.VerifyEntry{
-		routeA: {{Prefixes: []string{"203.0.113.0/24", "2001:db8::/32"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)}},
+		routeA: {{Prefixes: []string{"203.0.113.0/24", "2001:db8::/32"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}},
 		// An entry of addresses alone is Caddy's: it admits nothing here.
 		routeB: {{Prefixes: []string{"203.0.113.0/24"}, Slot: -1}},
 	}
@@ -314,8 +316,8 @@ func TestPrefixesHoldOnlyViaTheEntry(t *testing.T) {
 func TestAndEntryNeedsEveryCondition(t *testing.T) {
 	tab := table()
 	tab.Routes = map[string][]model.VerifyEntry{routeA: {
-		{Prefixes: []string{"203.0.113.0/24"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
-		{Slot: 1, MAC: mac(vKey, tokX)},
+		{Prefixes: []string{"203.0.113.0/24"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		{Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)},
 	}}
 	v, _, _ := newTestVerifier(t, tab)
 	in, out := "203.0.113.9", "198.51.100.7"
@@ -346,17 +348,17 @@ func TestAndEntryNeedsEveryCondition(t *testing.T) {
 func TestUnreadableEntriesAdmitNothing(t *testing.T) {
 	tok := map[string]string{"Sg-Token-0": "Bearer " + tokA}
 	for what, e := range map[string]model.VerifyEntry{
-		"a MAC that is no hex":       {Slot: 0, Bearer: true, MAC: "zz" + mac(vKey, tokA)[2:]},
-		"a short MAC":                {Slot: 0, Bearer: true, MAC: mac(vKey, tokA)[:62]},
-		"no MAC":                     {Slot: 0, Bearer: true},
-		"a slot out of range":        {Slot: 8, Bearer: true, MAC: mac(vKey, tokA)},
-		"a slot below -1":            {Slot: -2, Bearer: true, MAC: mac(vKey, tokA)},
-		"a range that won't parse":   {Prefixes: []string{"198.51.100.0/33"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
-		"a range not masked":         {Prefixes: []string{"198.51.100.7/24"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
-		"a range of everything":      {Prefixes: []string{"0.0.0.0/0"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
-		"a mapped range":             {Prefixes: []string{"::ffff:198.51.100.0/120"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
-		"a good range and a bad one": {Prefixes: []string{"198.51.100.0/24", "nonsense"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
-		"an empty range":             {Prefixes: []string{""}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"a MAC that is no hex":       {Slot: 0, Header: "Authorization", Bearer: true, MAC: "zz" + mac(vKey, routeA, "Authorization", tokA)[2:]},
+		"a short MAC":                {Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)[:62]},
+		"no MAC":                     {Slot: 0, Header: "Authorization", Bearer: true},
+		"a slot out of range":        {Slot: 8, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a slot below -1":            {Slot: -2, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a range that won't parse":   {Prefixes: []string{"198.51.100.0/33"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a range not masked":         {Prefixes: []string{"198.51.100.7/24"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a range of everything":      {Prefixes: []string{"0.0.0.0/0"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a mapped range":             {Prefixes: []string{"::ffff:198.51.100.0/120"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a good range and a bad one": {Prefixes: []string{"198.51.100.0/24", "nonsense"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"an empty range":             {Prefixes: []string{""}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
 		"no condition at all":        {Slot: -1},
 	} {
 		tab := table()
@@ -367,6 +369,7 @@ func TestUnreadableEntriesAdmitNothing(t *testing.T) {
 	// A key that is not 32 bytes, an unreadable proxy address: nothing.
 	for what, f := range map[string]func(*model.VerifyTable) []byte{
 		"a short key":     func(*model.VerifyTable) []byte { return vKey[:31] },
+		"a zero key":      func(*model.VerifyTable) []byte { return make([]byte, 32) },
 		"no key":          func(*model.VerifyTable) []byte { return nil },
 		"a bad proxy":     func(t *model.VerifyTable) []byte { t.Proxies = append(t.Proxies, "10.9.0.x"); return vKey },
 		"a zoned proxy":   func(t *model.VerifyTable) []byte { t.Proxies = []string{"fe80::1%eth0"}; return vKey },
@@ -386,6 +389,73 @@ func TestUnreadableEntriesAdmitNothing(t *testing.T) {
 		}
 		wantCode(t, v, what, req(caddyIP, h), 403)
 	}
+}
+
+// A MAC holds for its route and its header only: the same token's MAC
+// under another route or header, or of the token alone, admits nothing. A
+// route whose entries put two headers in one slot, or one header in two,
+// admits nothing at all.
+func TestMACBindsRouteAndHeader(t *testing.T) {
+	alone := func(tok string) string {
+		m := hmac.New(sha256.New, vKey)
+		m.Write([]byte(tok))
+		return hex.EncodeToString(m.Sum(nil))
+	}
+	bearer := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	named := map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}
+	for what, c := range map[string]struct {
+		e model.VerifyEntry
+		h map[string]string
+	}{
+		"the MAC of the token alone":      {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: alone(tokA)}, bearer},
+		"the MAC of another route":        {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeB, "Authorization", tokA)}, bearer},
+		"the MAC of another header":       {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "X-Gate", tokA)}, bearer},
+		"the MAC with Bearer in it":       {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", "Bearer "+tokA)}, bearer},
+		"the MAC without its separators":  {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: alone(routeA + "Authorization" + tokA)}, bearer},
+		"Authorization without Bearer":    {model.VerifyEntry{Slot: 0, Header: "Authorization", MAC: mac(vKey, routeA, "Authorization", tokA)}, bearer},
+		"Bearer in a named header":        {model.VerifyEntry{Slot: 0, Header: "X-Key", Bearer: true, MAC: mac(vKey, routeA, "X-Key", tokA)}, bearer},
+		"no header":                       {model.VerifyEntry{Slot: 0, Bearer: true, MAC: mac(vKey, routeA, "", tokA)}, bearer},
+		"a header not canonical":          {model.VerifyEntry{Slot: 0, Header: "x-key", MAC: mac(vKey, routeB, "x-key", tokB)}, named},
+		"a header with a NUL":             {model.VerifyEntry{Slot: 0, Header: "X-Key\x00", MAC: mac(vKey, routeB, "X-Key\x00", tokB)}, named},
+		"a header with two hyphens":       {model.VerifyEntry{Slot: 0, Header: "X--Key", MAC: mac(vKey, routeB, "X--Key", tokB)}, named},
+		"a header with a space":           {model.VerifyEntry{Slot: 0, Header: "X Key", MAC: mac(vKey, routeB, "X Key", tokB)}, named},
+		"a header with too many hyphens":  {model.VerifyEntry{Slot: 0, Header: "A-B-C-D-E-F-G-H", MAC: mac(vKey, routeB, "A-B-C-D-E-F-G-H", tokB)}, named},
+		"route a's MAC asked for route b": {model.VerifyEntry{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", tokB)}, named},
+	} {
+		tab := table()
+		route := routeA
+		if c.h["Sg-Route"] == routeB {
+			route = routeB
+		}
+		tab.Routes = map[string][]model.VerifyEntry{route: {c.e}}
+		v, _, _ := newTestVerifier(t, tab)
+		wantCode(t, v, what, req(caddyIP, c.h), 403)
+	}
+	// Two headers in one slot, or one header in two: the whole route is
+	// refused, its good entry too.
+	good := model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}
+	for what, other := range map[string]model.VerifyEntry{
+		"two headers in slot 0":      {Slot: 0, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)},
+		"Authorization in two slots": {Slot: 1, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokX)},
+	} {
+		tab := table()
+		tab.Routes = map[string][]model.VerifyEntry{routeA: {good, other}, routeB: tab.Routes[routeB]}
+		v, _, _ := newTestVerifier(t, tab)
+		wantCode(t, v, what, req(caddyIP, bearer), 403)
+		wantCode(t, v, what+", another route", req(caddyIP, named), 200)
+	}
+	// One token on two routes, and in two headers of one route: each MAC
+	// holds where it was made for alone.
+	const same = "the-same-token-0123"
+	tab := table()
+	tab.Routes = map[string][]model.VerifyEntry{
+		routeA: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", same)}},
+		routeB: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", same)}, {Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeB, "X-Gate", same)}},
+	}
+	v, _, _ := newTestVerifier(t, tab)
+	wantCode(t, v, "a's token for a", req(caddyIP, map[string]string{"Sg-Token-0": same}), 200)
+	wantCode(t, v, "b's entry made with a's MAC", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": same}), 403)
+	wantCode(t, v, "b's X-Gate entry", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-1": same}), 200)
 }
 
 func manyPrefixes(n int) []string {
@@ -760,6 +830,12 @@ func TestUnsealedVerifierKeyRefused(t *testing.T) {
 		"not hex": func(v *model.VerifyTable, k *seal.KeyPair) {
 			v.Key, _ = seal.Seal(k.Public, seal.VerifierBinding, seal.VerifierKeyName, strings.Repeat("z", 64))
 		},
+		"all zero": func(v *model.VerifyTable, k *seal.KeyPair) {
+			v.Key, _ = seal.Seal(k.Public, seal.VerifierBinding, seal.VerifierKeyName, strings.Repeat("0", 64))
+		},
+		"bound to another container": func(v *model.VerifyTable, k *seal.KeyPair) {
+			v.Key, _ = seal.Seal(k.Public, seal.ChallengeBinding("n-1"), seal.VerifierKeyName, hex.EncodeToString(vKey))
+		},
 	} {
 		t.Run(what, func(t *testing.T) {
 			dir := t.TempDir()
@@ -807,7 +883,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 
 	tab := loopbackTable()
-	tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Slot: 0, Bearer: true, MAC: mac(vKey, mark)})
+	tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", mark)})
 	tab.Peers = append(tab.Peers, "sg-caddytailnet")
 	p := newPeers()
 	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
@@ -857,7 +933,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 		if strings.Contains(s, mark) {
 			t.Errorf("%s holds the mark: %q", what, s)
 		}
-		if strings.Contains(s, hex.EncodeToString(vKey)) || strings.Contains(s, mac(vKey, mark)) {
+		if strings.Contains(s, hex.EncodeToString(vKey)) || strings.Contains(s, mac(vKey, routeA, "Authorization", mark)) {
 			t.Errorf("%s holds the key or a MAC", what)
 		}
 	}
