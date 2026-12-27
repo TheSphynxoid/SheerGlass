@@ -730,7 +730,7 @@ func boxNetRanges(a *model.Assignment) []netip.Prefix {
 // org's settings from cur to proposed stops: every one, when it turns
 // direct mode off (the default organisation's public entry). Nothing else
 // can serve a name whose record points at the box, so the save needs
-// accept_stop (SettingsRequest.AcceptStop).
+// accept_stop to name each (SettingsRequest.AcceptStop).
 func (s *Service) directStops(ctx context.Context, org string, cur, proposed *settings.Snapshot) ([]string, error) {
 	if org != s.settings.DefaultOrg() || !s.directMode(cur) || s.directMode(proposed) {
 		return nil, nil
@@ -752,7 +752,24 @@ func (s *Service) directServedNow(ctx context.Context) ([]string, error) {
 // stops stops.
 func stopsText(stops []string) string {
 	return fmt.Sprintf("turning direct mode off stops %s, which the box serves itself: nothing else can serve a name while its record points at the box; "+
-		"save again with accept_stop (sheerglass settings set --accept-stop, or confirm the stop in the web UI) to stop them", strings.Join(stops, ", "))
+		"save again with accept_stop naming each of them (sheerglass settings set --accept-stop=%s, or confirm the stop in the web UI) to stop them",
+		strings.Join(stops, ", "), strings.Join(stops, ","))
+}
+
+// stopsAccepted reports whether accept names every domain of stops.
+func stopsAccepted(stops, accept []string) bool {
+	return !slices.ContainsFunc(stops, func(d string) bool {
+		return !slices.ContainsFunc(accept, func(a string) bool { return hostname.Canonical(a) == d })
+	})
+}
+
+// stopsRefusal is the refusal of a save that stops stops, which accept
+// does not all name: the list as it is now (never accept's own text).
+func stopsRefusal(stops, accept []string) error {
+	if len(accept) == 0 {
+		return serviceErr(KindInvalid, "%s", stopsText(stops))
+	}
+	return serviceErr(KindInvalid, "the stop accepted does not name every app domain the save stops now: %s", stopsText(stops))
 }
 
 // stopsEffect is what an accepted stop says.

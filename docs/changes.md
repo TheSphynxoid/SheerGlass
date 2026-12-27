@@ -37,9 +37,11 @@ release you know. The whole story of a release is in
   direct mode a client on the box itself (sg-edge, Docker's default pools, an
   app network, the box's public address) passes no `ips` entry.
 - Turning direct mode off while the box serves app domains itself is
-  refused until the stop is accepted: `settings set --accept-stop` (API
-  `accept_stop`). The dry run names the domains; an agent's save is held,
-  naming them.
+  refused until the stop is accepted, naming each domain:
+  `settings set --accept-stop=<domain>,...` or `settings reset
+  --accept-stop=...` (API `accept_stop`, a list). The dry run names the
+  domains; a domain the box began serving since is refused, with the new
+  list.
 
 ## v0.20.5
 

@@ -161,7 +161,10 @@ These come before everything else in this guide.
   while sheerglassd runs: systemd refuses it with a harmless failed job),
   then `sheerglass settings set public.mode=...` (turning direct mode off
   while the box serves app domains itself stops them, and needs
-  `--accept-stop`: the dry run names them). A host firewall must allow
+  `--accept-stop=<domain>,...` naming each, as the dry run lists them; a
+  domain served since the dry run is refused, with the new list; the same
+  flag works for `settings reset`; an agent's save of it is refused, as
+  `public.mode` is a system setting). A host firewall must allow
   TCP from `ingress.edge_subnet` to `public_listen` (docs/install.md, "Host
   firewall"); `status` warns `public-entry-no-request` when the entry has
   been routed 10 minutes with no request from the proxies (no visit yet, or

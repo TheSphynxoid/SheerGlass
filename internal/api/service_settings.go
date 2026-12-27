@@ -47,10 +47,11 @@ import (
 // JSON value (null resets a key to its default).
 type SettingsRequest struct {
 	Values map[string]json.RawMessage `json:"values"`
-	// AcceptStop accepts that the save stops the app domains the box
-	// serves itself (SettingsResult.Stops): turning direct mode off is
-	// refused without it while it serves any.
-	AcceptStop bool `json:"accept_stop,omitempty"`
+	// AcceptStop names the app domains the box serves itself that the
+	// save may stop (SettingsResult.Stops, as a dry run or the web UI's
+	// preview showed them): turning direct mode off is refused while it
+	// would stop any domain this list does not name.
+	AcceptStop []string `json:"accept_stop,omitempty"`
 }
 
 // SettingsResult is what a save did (or, with DryRun, would do): one
@@ -194,8 +195,8 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if res.Stops, err = s.directStops(ctx, a.Org, cur, proposed); err != nil {
 		return SettingsResult{}, err
 	}
-	if len(res.Stops) > 0 && !dryRun && !req.AcceptStop {
-		return SettingsResult{}, serviceErr(KindInvalid, "%s", stopsText(res.Stops))
+	if !dryRun && !stopsAccepted(res.Stops, req.AcceptStop) {
+		return SettingsResult{}, stopsRefusal(res.Stops, req.AcceptStop)
 	}
 	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
 	if _, given := req.Values["public.dns01_token"]; given && unreadable(err) {
@@ -241,14 +242,16 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 			return err
 		}
 		// Under the save lock: a domain the box began serving since the
-		// check above is not stopped unnamed.
+		// check above, or since the preview the acceptance names, is not
+		// stopped unnamed.
 		stops, err := s.directStops(ctx, a.Org, old, proposed)
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(stops, func(d string) bool { return !slices.Contains(res.Stops, d) }) {
-			return serviceErr(KindInvalid, "%s", stopsText(stops))
+		if !stopsAccepted(stops, req.AcceptStop) {
+			return stopsRefusal(stops, req.AcceptStop)
 		}
+		res.Stops = stops
 		// Against the settings as they are now: a password or token saved
 		// since the check above is not sent elsewhere by this save.
 		if err := checkMailPassword(req.Values, old, proposed); err != nil {

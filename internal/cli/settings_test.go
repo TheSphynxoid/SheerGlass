@@ -368,33 +368,40 @@ func TestSettingsListJSON(t *testing.T) {
 	}
 }
 
-// --accept-stop sends accept_stop, which a save that stops the app domains
-// the box serves itself needs; without it the body has none; a dry run
-// prints the domains that would stop.
+// --accept-stop=<domain>,... sends accept_stop with the domains a dry run
+// showed, which a save that stops the app domains the box serves itself
+// needs, for settings set and settings reset alike; without it the body has
+// none; a dry run prints the domains that would stop and the flag that
+// accepts them.
 func TestSettingsSetAcceptStop(t *testing.T) {
 	h := newHarness(t)
 	var bodies []string
 	serveSettings(t, h, nil, &bodies)
-	if code := h.run("settings", "set", "--accept-stop", "ingress.node=box"); code != 0 {
+	if code := h.run("settings", "set", "--accept-stop=shop.example.test,blog.example.test", "ingress.node=box"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
 	if code := h.run("settings", "set", "ingress.node=box"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
-	if len(bodies) != 2 || !strings.Contains(bodies[0], `"accept_stop":true`) || strings.Contains(bodies[1], "accept_stop") {
-		t.Errorf("bodies %q, want accept_stop in the first alone", bodies)
+	if code := h.run("settings", "reset", "--accept-stop", "shop.example.test", "ingress.node"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	want := `"accept_stop":["shop.example.test","blog.example.test"]`
+	if len(bodies) != 3 || !strings.Contains(bodies[0], want) || strings.Contains(bodies[1], "accept_stop") ||
+		!strings.Contains(bodies[2], `"accept_stop":["shop.example.test"]`) {
+		t.Errorf("bodies %q, want accept_stop in the first and the third", bodies)
 	}
 	h2 := newHarness(t)
 	h2.mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, api.SettingsResponse{Settings: testViews()})
 	})
 	h2.mux.HandleFunc("PUT /v1/settings", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, api.SettingsResult{Group: "ingress", DryRun: true, Stops: []string{"shop.example.test"}})
+		writeJSON(w, api.SettingsResult{Group: "ingress", DryRun: true, Stops: []string{"blog.example.test", "shop.example.test"}})
 	})
 	if code := h2.run("settings", "set", "--dry-run", "ingress.node=box"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h2.stderr)
 	}
-	if out := h2.stdout.String(); !strings.Contains(out, "shop.example.test") || !strings.Contains(out, "--accept-stop") {
-		t.Errorf("the dry run says %q, want the domain and --accept-stop", out)
+	if out := h2.stdout.String(); !strings.Contains(out, "--accept-stop=blog.example.test,shop.example.test") {
+		t.Errorf("the dry run says %q, want the flag that accepts both", out)
 	}
 }

@@ -86,7 +86,8 @@ type SettingsPreview struct {
 	Proof bool
 	// Stops are the app domains the box serves itself that the save stops
 	// (turning direct mode off): the confirmation asks for them to be
-	// accepted (accept_stop).
+	// accepted (accept_stop), and names them (stop), so that one served
+	// since the preview is refused.
 	Stops []string
 }
 
@@ -311,6 +312,9 @@ templ SettingsPreviewPanel(v SettingsPreview) {
 							<li><code>{ d }</code></li>
 						}
 					</ul>
+					for _, d := range v.Stops {
+						<input type="hidden" name="stop" value={ d }/>
+					}
 					<label class="check">
 						<input type="checkbox" name="accept_stop" value="1" required/>
 						<span>Stop serving them</span>

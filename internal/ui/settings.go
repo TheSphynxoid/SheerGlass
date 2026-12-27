@@ -139,8 +139,13 @@ func (u *UI) settingsSave(w http.ResponseWriter, r *http.Request, q *request) {
 			return
 		}
 		// accept_stop is the preview's confirmation of the app domains the
-		// save stops (SettingsResult.Stops).
-		res, err := u.svc.SaveSettings(r.Context(), u.actor(q), api.SettingsRequest{Values: values, AcceptStop: form.Get("accept_stop") == "1"}, false)
+		// save stops (SettingsResult.Stops), which its stop fields name: a
+		// domain served since the preview is refused.
+		var accept []string
+		if form.Get("accept_stop") == "1" {
+			accept = form["stop"]
+		}
+		res, err := u.svc.SaveSettings(r.Context(), u.actor(q), api.SettingsRequest{Values: values, AcceptStop: accept}, false)
 		if err != nil {
 			u.settingsRefused(w, r, q, d, id, form, err)
 			return

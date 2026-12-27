@@ -214,10 +214,10 @@ func errSettingSecretArgv(key string) error {
 }
 
 func (c *CLI) settingsSet(ctx context.Context, args []string) error {
-	usage := "settings set [--dry-run] [--accept-stop] <key>=<value>... | <secret-key>"
+	usage := "settings set [--dry-run] [--accept-stop <domain>,...] <key>=<value>... | <secret-key>"
 	f := c.newFlags("settings set", usage)
 	dry := f.Bool("dry-run", false, "report what the save would do and save nothing")
-	accept := f.Bool("accept-stop", false, "accept that the save stops the app domains the box serves itself (turning direct mode off)")
+	accept := f.String("accept-stop", "", acceptStopUsage)
 	pos, err := f.parse(args)
 	if errors.Is(err, errHelpShown) {
 		return err
@@ -300,11 +300,12 @@ func (c *CLI) settingsSet(ctx context.Context, args []string) error {
 		b, _ := json.Marshal(s)
 		values[bareSecret] = b
 	}
-	return c.saveSettings(ctx, cl, api.SettingsRequest{Values: values, AcceptStop: *accept}, *dry)
+	return c.saveSettings(ctx, cl, api.SettingsRequest{Values: values, AcceptStop: acceptStops(*accept)}, *dry)
 }
 
 func (c *CLI) settingsReset(ctx context.Context, args []string) error {
-	f := c.newFlags("settings reset", "settings reset <key>...")
+	f := c.newFlags("settings reset", "settings reset [--accept-stop <domain>,...] <key>...")
+	accept := f.String("accept-stop", "", acceptStopUsage)
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -337,7 +338,21 @@ func (c *CLI) settingsReset(ctx context.Context, args []string) error {
 	if err := sameGroup(pos, views); err != nil {
 		return err
 	}
-	return c.putSettings(ctx, cl, values, false)
+	return c.saveSettings(ctx, cl, api.SettingsRequest{Values: values, AcceptStop: acceptStops(*accept)}, false)
+}
+
+// acceptStopUsage is the --accept-stop flag's help.
+const acceptStopUsage = "the app domains the box serves itself that the save may stop (turning direct mode off), as a dry run lists them, comma-separated"
+
+// acceptStops is --accept-stop's domains (none for "").
+func acceptStops(v string) []string {
+	var out []string
+	for _, d := range strings.Split(v, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // putSettings saves one group and prints the effects, warnings marked "!".
@@ -362,7 +377,7 @@ func (c *CLI) saveSettings(ctx context.Context, cl *api.Client, req api.Settings
 		fmt.Fprintf(c.Stdout, "  ! %s\n", w)
 	}
 	if dry && len(res.Stops) > 0 {
-		fmt.Fprintf(c.Stdout, "  ! stops %s, which the box serves itself: save with --accept-stop to stop them\n", strings.Join(res.Stops, ", "))
+		fmt.Fprintf(c.Stdout, "  ! stops %s, which the box serves itself: save with --accept-stop=%s to stop them\n", strings.Join(res.Stops, ", "), strings.Join(res.Stops, ","))
 	}
 	return nil
 }

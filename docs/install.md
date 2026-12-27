@@ -1307,10 +1307,13 @@ why, and a deploy says the box does not serve the name yet).
 
 Turning direct mode off is a stop you choose: nothing else can serve a name
 while its record points at the box. The dry run names every app domain the
-box serves itself, and the save is refused until you accept the stop:
-`sheerglass settings set --accept-stop public.mode=off` (in the API,
-`accept_stop: true`; in the web UI, a box to tick in the preview). An agent's
-save of it waits for your approval, which names each domain. The default
+box serves itself, and the save is refused until you accept the stop of each:
+`sheerglass settings set --accept-stop=shop.example.com,blog.example.com
+public.mode=off` (`settings reset` takes the same flag; in the API,
+`accept_stop` with the list; in the web UI, a box to tick in the preview). The
+acceptance holds only for the domains it names: a domain the box began serving
+after the dry run or the preview is refused, and the refusal gives the new
+list. An agent can't save it: `public.mode` is a system setting. The default
 certificate challenge is HTTP-01 over port 80. `public.dns01=true` proves the
 name through your Cloudflare zone instead. It needs its own secret,
 `public.dns01_token` (a Cloudflare API token with one permission, Zone > DNS >

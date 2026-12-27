@@ -1868,6 +1868,12 @@ func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest)
 	if err != nil {
 		return Risk{}, err
 	}
+	if !stopsAccepted(stops, body.AcceptStop) {
+		// It can never go through as asked: refused at once, as the save
+		// would refuse it, and again at an approval's replay once the
+		// domains served changed.
+		return Risk{}, stopsRefusal(stops, body.AcceptStop)
+	}
 	switch {
 	case len(stops) > 0:
 		// What can't be brought back first: each domain that stops, on a
