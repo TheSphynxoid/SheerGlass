@@ -2459,3 +2459,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   old and new tables admit, so a new token is refused until the apply
   ends; an unchanged one is admitted throughout, a removed one refused at
   once.
+- **While sg-edge can't be inspected after a restart, gated routes answer
+  403.** The verifier reads sg-edge's subnets before it opens its port,
+  and while it can't (engine trouble), it closes every connection: Caddy
+  dials again for 5 seconds, then answers the list's 403, which looks like
+  a wrong token on every token-gated route of the node. The agent's
+  journal says "the verifier cannot read sg-edge's subnets", at most once
+  a minute; nothing else does. Fix: report it with the node, as a word
+  the server knows.

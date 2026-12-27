@@ -455,7 +455,8 @@ func TestMACBindsRouteAndHeader(t *testing.T) {
 }
 
 // A route's entries read at most spec.MaxAllowTokens headers, as a list
-// may: a table over that is refused whole.
+// may: a route over that is refused, and said by name, and every other
+// route of the table (another organisation's, say) is answered as before.
 func TestTooManyTokenHeaders(t *testing.T) {
 	with := func(n int) *model.VerifyTable {
 		tab := table()
@@ -469,9 +470,24 @@ func TestTooManyTokenHeaders(t *testing.T) {
 	v, _, _ := newTestVerifier(t, with(spec.MaxAllowTokens))
 	wantCode(t, v, "a route of 8 headers", req(caddyIP, map[string]string{"Sg-Token-X-Extra5": tokX}), 200)
 	wantCode(t, v, "another route beside it", req(caddyIP, b), 200)
+	var logs lockedBuffer
+	v.logf = func(f string, args ...any) { fmt.Fprintf(&logs, f+"\n", args...) }
 	v.Update(with(spec.MaxAllowTokens+1), vKey)
 	wantCode(t, v, "a route of 9 headers", req(caddyIP, map[string]string{"Sg-Token-X-Extra5": tokX}), 403)
-	wantCode(t, v, "another route beside it", req(caddyIP, b), 403)
+	wantCode(t, v, "a route of 9 headers, its Bearer token", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 403)
+	wantCode(t, v, "another route beside it", req(caddyIP, b), 200)
+	want := "sheerglass-agent: the verifier refuses every check of route " + routeA + ": its entries read more than 8 token headers\n"
+	if logs.String() != want {
+		t.Errorf("said %q, want %q", logs.String(), want)
+	}
+	// During an apply too, and the route of the old table alone is kept.
+	logs = lockedBuffer{}
+	v.updateDuring(with(spec.MaxAllowTokens+1), vKey, table(), vKey)
+	wantCode(t, v, "during an apply, the route of 9 headers", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 403)
+	wantCode(t, v, "during an apply, another route", req(caddyIP, b), 200)
+	if !strings.Contains(logs.String(), routeA) || strings.Contains(logs.String(), routeB) {
+		t.Errorf("during an apply, said %q", logs.String())
+	}
 }
 
 func manyPrefixes(n int) []string {
@@ -1843,7 +1859,7 @@ func TestSubnetFailureSaidOncePerMinute(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("a minute on: %d lines, want 2: %q", len(got), got)
 	}
-	const want = "sheerglass-agent: the verifier cannot read sg-edge's subnets; it closes every connection until it can"
+	const want = "sheerglass-agent: the verifier cannot read sg-edge's subnets; while its table names no entry proxy, it closes every connection, and gated routes answer 403 once Caddy's retries end"
 	for _, l := range got {
 		if l != want {
 			t.Errorf("said %q, want %q", l, want)

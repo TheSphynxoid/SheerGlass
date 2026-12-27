@@ -161,6 +161,8 @@ type verifyState struct {
 	routes  map[string]*verifyRoute
 	peers   []string     // container names
 	proxies []netip.Addr // never a client's address
+	// refused are the routes refused whole (compileRoute), by id.
+	refused []string
 	// before, during an apply, is the table before it, under its own key:
 	// a check of a route it holds is admitted only when both admit it
 	// (verifyDuringApply).
@@ -231,6 +233,7 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 // peer's).
 func (v *Verifier) Update(t *model.VerifyTable, key []byte) {
 	st := compileTable(t, key)
+	v.sayRefused(st)
 	if st == nil {
 		v.table.Store(nil)
 		return
@@ -249,6 +252,7 @@ func (v *Verifier) updateDuring(next *model.VerifyTable, key []byte, old *model.
 		both.Proxies = append(slices.Clone(next.Proxies), old.Proxies...)
 	}
 	st := compileTable(&both, key)
+	v.sayRefused(st)
 	if st != nil && old != nil {
 		if st.before = compileTable(old, oldKey); st.before == nil {
 			st = nil
@@ -279,16 +283,28 @@ func compileTable(t *model.VerifyTable, key []byte) *verifyState {
 		}
 		st.proxies = append(st.proxies, a.Unmap())
 	}
-	for id, es := range t.Routes {
-		rt, ok := compileRoute(id, es)
+	for _, id := range slices.Sorted(maps.Keys(t.Routes)) {
+		rt, ok := compileRoute(id, t.Routes[id])
 		if !ok {
-			return nil
+			st.refused = append(st.refused, id)
+			continue
 		}
 		if rt != nil {
 			st.routes[id] = rt
 		}
 	}
 	return st
+}
+
+// sayRefused logs each route st refuses whole, by its id alone (a domain
+// the server chose).
+func (v *Verifier) sayRefused(st *verifyState) {
+	if st == nil || v.logf == nil {
+		return
+	}
+	for _, id := range st.refused {
+		v.logf("sheerglass-agent: the verifier refuses every check of route %s: its entries read more than %d token headers", id, spec.MaxAllowTokens)
+	}
 }
 
 // usableKey reports whether key may be the HMAC key: verifyKeyLen bytes,
@@ -299,8 +315,9 @@ func usableKey(key []byte) bool {
 
 // compileRoute is the entries es of the route id as the verifier decides
 // them; nil when none admits anything. false for a route whose entries read
-// more than spec.MaxAllowTokens headers, which no list has: the table is
-// refused whole (each header is a MAC for each check).
+// more than spec.MaxAllowTokens headers, which no list has (each header is
+// a MAC for each check): that route alone is refused, never another, whose
+// organisation may be another.
 func compileRoute(id string, es []model.VerifyEntry) (*verifyRoute, bool) {
 	if id == "" || strings.ContainsRune(id, 0) {
 		return nil, true
@@ -1125,7 +1142,7 @@ func (a *Agent) readEdgeSubnetOrSay(ctx context.Context, r *verifierRun) {
 	}
 	if now := v.clk.Now(); r.subnetSaid.IsZero() || now.Sub(r.subnetSaid) >= time.Minute {
 		r.subnetSaid = now
-		a.logf("sheerglass-agent: the verifier cannot read %s's subnets; it closes every connection until it can", ingress.EdgeNetwork)
+		a.logf("sheerglass-agent: the verifier cannot read %s's subnets; while its table names no entry proxy, it closes every connection, and gated routes answer 403 once Caddy's retries end", ingress.EdgeNetwork)
 	}
 }
 
