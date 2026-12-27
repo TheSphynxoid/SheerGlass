@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"net/netip"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,6 +151,13 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	}
 	if opt != nil {
 		opt(&conf)
+	}
+	if conf.DirectLookup == nil {
+		// No test asks the real resolver: in direct mode every name is
+		// unknown unless a test gives its own (useDirectFakes).
+		conf.DirectLookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
 	}
 	if conf.Cloudflare != nil && conf.Settings["cloudflare.zones"] == nil {
 		// A test client stands in for Cloudflare: the zones holding the
