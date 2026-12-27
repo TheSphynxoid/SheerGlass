@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -806,6 +807,7 @@ func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
 	if as != nil {
 		t = as.Verify
 	}
+	a.verifySynced = t
 	v := a.theVerifier()
 	if t == nil {
 		v.Update(nil, nil)
@@ -823,6 +825,90 @@ func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
 		clear(key)
 	}
 	a.listenVerifier(ctx, t.Port)
+}
+
+// verifyDuringApply makes the verifier's table, for the length of the
+// apply of as, one that both Caddy configs agree with (verifyTransition):
+// the runtime reloads Caddy at the start of an apply, and the table is as's
+// only once the apply returned (syncVerifier). A token taken away or moved
+// is refused from now on, a new route's admitted; a token added to a route
+// waits for the apply's end. A listener the new table needs is opened now.
+// It runs before the runtime, while the node is shown alive, and makes no
+// engine call.
+func (a *Agent) verifyDuringApply(ctx context.Context, as *model.Assignment) {
+	old, next := a.verifySynced, as.Verify
+	if old == nil && next == nil {
+		return
+	}
+	v := a.theVerifier()
+	if next == nil {
+		// The new config asks no verifier: nothing is admitted meanwhile,
+		// and the listener closes after the apply.
+		v.Update(nil, nil)
+		return
+	}
+	key, err := a.openVerifierKey(next)
+	if err != nil {
+		v.Update(nil, nil)
+		return
+	}
+	defer clear(key)
+	sameKey := false
+	if old != nil {
+		if was, err := a.openVerifierKey(old); err == nil {
+			sameKey = subtle.ConstantTimeCompare(was, key) == 1
+			clear(was)
+		}
+	}
+	v.Update(verifyTransition(old, next, sameKey), key)
+	a.listenVerifier(ctx, next.Port)
+}
+
+// verifyTransition is the table both old and next admit by, next's key
+// being old's when sameKey: each route of next with the entries old has
+// too, the same in every field; a route old does not have (whose checks
+// only next's config sends), with its own. A route old has under another
+// key admits nothing, nor does one next does not have. The peers and the
+// entry proxies are both tables'.
+func verifyTransition(old, next *model.VerifyTable, sameKey bool) *model.VerifyTable {
+	t := &model.VerifyTable{Port: next.Port, Routes: map[string][]model.VerifyEntry{}}
+	t.Peers = slices.Clone(next.Peers)
+	t.Proxies = slices.Clone(next.Proxies)
+	var was map[string][]model.VerifyEntry
+	if old != nil {
+		was = old.Routes
+		for _, p := range old.Peers {
+			if !slices.Contains(t.Peers, p) {
+				t.Peers = append(t.Peers, p)
+			}
+		}
+		for _, p := range old.Proxies {
+			if !slices.Contains(t.Proxies, p) {
+				t.Proxies = append(t.Proxies, p)
+			}
+		}
+	}
+	for id, es := range next.Routes {
+		before, ok := was[id]
+		if !ok {
+			t.Routes[id] = slices.Clone(es)
+			continue
+		}
+		if !sameKey {
+			continue
+		}
+		for _, e := range es {
+			if slices.ContainsFunc(before, func(b model.VerifyEntry) bool { return sameVerifyEntry(b, e) }) {
+				t.Routes[id] = append(t.Routes[id], e)
+			}
+		}
+	}
+	return t
+}
+
+// sameVerifyEntry reports whether a and b are one entry, field for field.
+func sameVerifyEntry(a, b model.VerifyEntry) bool {
+	return a.Slot == b.Slot && a.Header == b.Header && a.Bearer == b.Bearer && a.MAC == b.MAC && slices.Equal(a.Prefixes, b.Prefixes)
 }
 
 // listenVerifier keeps a verifierLoop at port: it kicks the one there is,

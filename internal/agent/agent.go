@@ -286,6 +286,7 @@ type Agent struct {
 	verifierOnce sync.Once
 	verifierV    *Verifier
 	verifyRun    *verifierRun
+	verifySynced *model.VerifyTable // the table syncVerifier gave it last
 	verifyClock  clock.Clock
 	verifyListen func(ctx context.Context, ap netip.AddrPort) (net.Listener, error)
 }
@@ -713,6 +714,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		a.report(ctx, nil)
 		return
 	}
+	// The runtime reloads Caddy first: meanwhile the verifier admits what
+	// both its tables admit.
+	a.verifyDuringApply(ctx, as)
 	rep, err := a.Runtime.Apply(ctx, opened)
 	// Docker may quote a value it was given: no secret value goes on.
 	scrub := newScrubber(opened, a.takePullPasswords()...)

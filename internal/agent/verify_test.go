@@ -927,6 +927,111 @@ func TestVerifierAnswersDuringApply(t *testing.T) {
 	wantCode(t, a.theVerifier(), "a wrong token during the apply", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer x"}), 403)
 }
 
+// During an apply (Caddy's config may be the old one or the new one), the
+// verifier admits what both tables admit: a token taken away or moved is
+// refused from the start of the apply, an unchanged one admitted, a new
+// route's admitted; a token added to a route waits for the apply's end.
+func TestRevokedTokenRefusedDuringApply(t *testing.T) {
+	const (
+		routeC = "c.example.net"
+		tokN   = "tok-N-0123456789"
+		tokC   = "tok-C-0123456789"
+	)
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	applying, release := make(chan struct{}), make(chan struct{})
+	rt := &peerRuntime{peers: newPeers()}
+	rt.onApply = func(as *model.Assignment) {
+		if as.Generation == 2 {
+			close(applying)
+			<-release
+		}
+	}
+	two := verifyAsg(t, 2, k)
+	two.Verify.Routes = map[string][]model.VerifyEntry{
+		routeA: {
+			{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+			{Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokN)},
+		},
+		routeC: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeC, "X-Key", tokC)}},
+	}
+	fs := newFakeServer(t, verifyAsg(t, 1, k), two)
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.verifyClock = clock.NewFake(vStart)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	<-applying
+	v := a.theVerifier()
+	check := func(when, what string, h map[string]string, want int) {
+		t.Helper()
+		wantCode(t, v, when+": "+what, req(caddyIP, h), want)
+	}
+	unchanged := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	revoked := map[string]string{"Sg-Token-1": tokX}
+	added := map[string]string{"Sg-Token-1": tokN}
+	gone := map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}
+	fresh := map[string]string{"Sg-Route": routeC, "Sg-Token-0": tokC}
+	check("during", "the unchanged token", unchanged, 200)
+	check("during", "the revoked token", revoked, 403)
+	check("during", "the token added to a", added, 403)
+	check("during", "the token of a route taken away", gone, 403)
+	check("during", "the token of a new route", fresh, 200)
+	close(release)
+	released = true
+	testwait.For(t, "the added token admitted after the apply", func() bool { return code(v, req(caddyIP, added)) == 200 })
+	check("after", "the unchanged token", unchanged, 200)
+	check("after", "the revoked token", revoked, 403)
+	check("after", "the token of a route taken away", gone, 403)
+	check("after", "the token of a new route", fresh, 200)
+}
+
+// The table during an apply: an entry kept only when it is in both
+// tables, field for field and under the same key.
+func TestVerifyTransition(t *testing.T) {
+	old := table()
+	old.Peers = []string{"sg-caddy", "sg-caddytailnet"}
+	next := table()
+	next.Port = 854
+	next.Routes[routeA] = []model.VerifyEntry{
+		old.Routes[routeA][0], // unchanged
+		{Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX), Prefixes: []string{"203.0.113.0/24"}}, // narrowed
+	}
+	next.Routes[routeB] = []model.VerifyEntry{{Slot: 1, Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB)}} // moved to slot 1
+	next.Routes["c.example.net"] = []model.VerifyEntry{{Slot: 0, Header: "X-Key", MAC: mac(vKey, "c.example.net", "X-Key", tokB)}}
+	got := verifyTransition(old, next, true)
+	want := map[string][]model.VerifyEntry{
+		routeA:          {old.Routes[routeA][0]},
+		"c.example.net": next.Routes["c.example.net"],
+	}
+	if fmt.Sprint(got.Routes) != fmt.Sprint(want) {
+		t.Errorf("routes during the apply:\n%v\nwant\n%v", got.Routes, want)
+	}
+	if got.Port != 854 || !slices.Equal(got.Peers, []string{"sg-caddy", "sg-caddypublic", "sg-caddytailnet"}) {
+		t.Errorf("port %d, peers %v", got.Port, got.Peers)
+	}
+	// Under another key, a route both have admits nothing; a new one its own.
+	got = verifyTransition(old, next, false)
+	if len(got.Routes) != 1 || got.Routes["c.example.net"] == nil {
+		t.Errorf("another key: %v", got.Routes)
+	}
+	// From no table, the new one whole.
+	if got := verifyTransition(nil, next, false); fmt.Sprint(got.Routes) != fmt.Sprint(next.Routes) {
+		t.Errorf("from none: %v", got.Routes)
+	}
+	// The tables given are not changed.
+	if len(old.Routes[routeA]) != 2 || len(next.Routes[routeA]) != 2 {
+		t.Error("a table was changed")
+	}
+}
+
 // peerRuntime is a fakeRuntime whose containers have addresses on sg-edge,
 // and whose sg-edge has gateway (none when invalid).
 type peerRuntime struct {
