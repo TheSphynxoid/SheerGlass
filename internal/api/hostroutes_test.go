@@ -96,16 +96,20 @@ func TestRoutesRefusals(t *testing.T) {
 
 	// An agent: never without an approval, whatever it holds; with one, only
 	// as an operator's.
-	wantRouteRefused(t, "an agent without approval", deploy(agentActor(), ctx), KindForbidden,
-		"an app with routes is deployed by an operator", "waits for an operator's approval")
+	wantRouteRefused(t, "an agent without approval", deploy(agentActor(), ctx), KindForbidden, routesRefusedAgent)
 	approved := withApproval(ctx, "deploy office")
 	agentOf := func(acc string) Actor {
 		a := agentActor()
 		a.Account, a.Operator = acc, false
 		return a
 	}
-	wantRouteRefused(t, "an approved agent of a person who is no operator", deploy(agentOf(was.ID), approved), KindForbidden,
-		"an app with routes is deployed by an operator")
+	// Until a deploy can be held for its routes (Task 10), an agent's deploy
+	// that adds or changes routes is refused at once, approved or not,
+	// whoever its person is.
+	op := putMember(t, f.st, org, "otto", RoleOwner, true)
+	for name, a := range map[string]Actor{"of a person who is no operator": agentOf(was.ID), "of an operator": agentOf(op.ID)} {
+		wantRouteRefused(t, "an approved agent "+name, deploy(a, approved), KindForbidden, routesRefusedAgent)
+	}
 
 	for _, p := range []int{2375, 2376, 80, 443} {
 		_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: routedSpec("back.example.com", p)})
@@ -124,14 +128,33 @@ func TestRoutesRefusals(t *testing.T) {
 		t.Fatalf("a refused deploy stored %s", raw)
 	}
 
-	// An operator deploys it; so does an approved agent of an operator.
+	// An operator deploys it. An approved agent of an operator may deploy
+	// it again with its routes as they are, never changed or taken away.
 	if err := deploy(OwnerActor(org, SourceCLI), ctx); err != nil {
 		t.Fatal(err)
 	}
-	op := putMember(t, f.st, org, "otto", RoleOwner, true)
 	if err := deploy(agentOf(op.ID), approved); err != nil {
-		t.Fatalf("an approved agent of an operator: %v", err)
+		t.Fatalf("an approved agent of an operator, routes unchanged: %v", err)
 	}
+	for name, y := range map[string]string{
+		"changed": routedSpec("back.example.com", 9200),
+		"removed": "name: office\nservices: {}\n",
+	} {
+		_, err := svc.Deploy(approved, agentOf(op.ID), "office", DeployRequest{Spec: y})
+		wantRouteRefused(t, "an approved agent, routes "+name, err, KindForbidden, routesRefusedAgent)
+	}
+	// Taking the routes away stops what they reach: an operator's too.
+	_, err = svc.Deploy(ctx, member, "office", DeployRequest{Spec: "name: office\nservices: {}\n"})
+	wantRouteRefused(t, "a member taking the routes away", err, KindForbidden, "taking an app's routes away is an operator's")
+	if err := deployAs2(svc, OwnerActor(org, SourceCLI), "name: office\nservices: {}\n"); err != nil {
+		t.Errorf("an operator taking the routes away: %v", err)
+	}
+}
+
+// deployAs2 is a's deploy of office as y.
+func deployAs2(svc *Service, a Actor, y string) error {
+	_, err := svc.Deploy(context.Background(), a, "office", DeployRequest{Spec: y})
+	return err
 }
 
 // Review Focus 5: no route reaches a port that controls the box. The ports

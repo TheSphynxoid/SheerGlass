@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -179,30 +180,102 @@ func hostRoutesOf(org, app string, a *spec.App, hr *hostRouting) []hostedRoute {
 	return out
 }
 
-// routesRefusedOperator is the refusal of a deploy of an app with routes by
-// anyone but an operator.
-const routesRefusedOperator = "an app with routes is deployed by an operator: a route reaches a port of the box's own host"
+// The refusals of who deploys routes: an app with routes by anyone but an
+// operator; an agent's deploy that adds, changes or takes away routes, which
+// nothing holds for an operator's approval yet; taking an app's routes away
+// by anyone but an operator.
+const (
+	routesRefusedOperator = "an app with routes is deployed by an operator: a route reaches a port of the box's own host"
+	routesRefusedAgent    = "an agent's deploy that adds, changes or takes away routes is refused for now: a route reaches a port of the box's own host, and nothing yet holds such a deploy for an operator's approval; a person who is an operator deploys it"
+	routesRefusedRemove   = "taking an app's routes away is an operator's: it stops what they reach on the box's host"
+)
 
-// checkRoutes returns why sp, the app org deploys as a, can't have its
-// routes under snap, org's settings ("" and nil when it can, or it has
-// none). A refusal of who deploys is an errDeployForbidden: outside the
-// default organisation, or by anyone but an operator (an agent only with an
-// approval, of a person who is an operator). A port of boxPorts is the
-// returned text, naming whose it is. An ingress node that has not reported
-// sg-edge's gateway is an errDeployConflict. No ingress node is
+// routesBefore is what the stored spec a deploy replaces had of routes.
+type routesBefore struct {
+	routes map[string]spec.HostRoute
+	// unknown: the stored spec can't be read, so the routes are compared as
+	// changed.
+	unknown bool
+	// had: it had routes; when unknown, its fragments keep some
+	// (HostRoutes) or one of them can't be read.
+	had bool
+}
+
+// readRoutesBefore is what app's stored spec has of routes, read through
+// sc (the store, or the deploy's transaction).
+func readRoutesBefore(ctx context.Context, sc *store.Scoped, app string) (routesBefore, error) {
+	prev, unread, err := replacedSpec(ctx, sc, app)
+	if err != nil {
+		return routesBefore{}, err
+	}
+	if !unread {
+		var b routesBefore
+		if prev != nil {
+			b.routes = prev.Routes
+		}
+		b.had = len(b.routes) > 0
+		return b, nil
+	}
+	b := routesBefore{unknown: true}
+	rows, err := appFragmentRows(ctx, sc, app)
+	if err != nil {
+		return routesBefore{}, err
+	}
+	for _, r := range rows {
+		var f model.Assignment
+		if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil || len(f.HostRoutes) > 0 {
+			b.had = true
+		}
+	}
+	return b, nil
+}
+
+// changedBy reports whether sp's routes are not the ones b had.
+func (b routesBefore) changedBy(sp *spec.App) bool {
+	if b.unknown {
+		return true
+	}
+	if len(b.routes) == 0 && len(sp.Routes) == 0 {
+		return false
+	}
+	return !reflect.DeepEqual(b.routes, sp.Routes)
+}
+
+// checkRoutes returns why sp, the app org deploys as a over the stored
+// spec's routes before, can't have its routes under snap, org's settings
+// ("" and nil when it can, or it has none and had none). A refusal of who
+// deploys is an errDeployForbidden: routes outside the default
+// organisation; an agent's deploy that adds, changes or takes them away
+// (routesRefusedAgent); taking them away by anyone but an operator; an app
+// with routes by anyone but an operator (an agent, with its routes as
+// they were, only with an approval of a person who is an operator). A port
+// of boxPorts is the returned text, naming whose it is. An ingress node
+// with no gateway to dial is an errDeployConflict. No ingress node is
 // checkExposed's to say.
-func (s *Service) checkRoutes(ctx context.Context, a Actor, org string, sp *spec.App, snap *settings.Snapshot) (string, error) {
-	return s.checkRoutesIn(ctx, s.st, a, org, sp, snap)
+func (s *Service) checkRoutes(ctx context.Context, a Actor, org string, before routesBefore, sp *spec.App, snap *settings.Snapshot) (string, error) {
+	return s.checkRoutesIn(ctx, s.st, a, org, before, sp, snap)
 }
 
 // checkRoutesIn is checkRoutes reading the operator flag and the ingress
 // node through q (the store, or the deploy's transaction).
-func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, org string, sp *spec.App, snap *settings.Snapshot) (string, error) {
-	if len(sp.Routes) == 0 {
+func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, org string, before routesBefore, sp *spec.App, snap *settings.Snapshot) (string, error) {
+	if org != s.settings.DefaultOrg() {
+		if len(sp.Routes) > 0 {
+			return "", errDeployForbidden{"routes reach the box's own host: only the box's organisation may have them"}
+		}
 		return "", nil
 	}
-	if org != s.settings.DefaultOrg() {
-		return "", errDeployForbidden{"routes reach the box's own host: only the box's organisation may have them"}
+	if len(sp.Routes) == 0 && !before.had {
+		return "", nil
+	}
+	if a.IsAgent() && before.changedBy(sp) {
+		return "", errDeployForbidden{routesRefusedAgent}
+	}
+	if len(sp.Routes) == 0 {
+		if err := freshOperator(ctx, q, a); err != nil {
+			return "", errDeployForbidden{routesRefusedRemove}
+		}
+		return "", nil
 	}
 	if err := s.routesOperator(ctx, q, a); err != nil {
 		return "", err
@@ -228,8 +301,9 @@ func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, or
 }
 
 // routesOperator refuses a's deploy of an app with routes unless a is an
-// operator, as read through q now: an agent (never an operator itself) only
-// with an approval, given by its person, who must be an operator.
+// operator, as read through q now: an agent (never an operator itself),
+// whose deploy leaves the routes as they were, only with an approval given
+// by its person, who must be an operator.
 func (s *Service) routesOperator(ctx context.Context, q *store.Store, a Actor) error {
 	if !a.IsAgent() {
 		if err := freshOperator(ctx, q, a); err != nil {

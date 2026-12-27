@@ -462,7 +462,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// default organisation alone, never to a port of SheerGlass's or
 	// Docker's, and only once the ingress node reported sg-edge's gateway
 	// (hostroutes.go). Checked again in the transaction.
-	if msg, err := s.checkRoutes(ctx, a, a.Org, sp, snap); err != nil {
+	routesWere, err := readRoutesBefore(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	if msg, err := s.checkRoutes(ctx, a, a.Org, routesWere, sp, snap); err != nil {
 		var forbidden errDeployForbidden
 		var conflict errDeployConflict
 		switch {
@@ -818,9 +822,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		} else if msg != "" {
 			return errDeployInvalid{msg}
 		}
-		// An operator's flag taken away, or a setting saved that takes a
-		// route's port, since the check above.
-		if msg, err := s.checkRoutesIn(ctx, tx, a, a.Org, sp, cur); err != nil {
+		// An operator's flag taken away, a deploy of the routes since, or a
+		// setting saved that takes a route's port, since the check above.
+		routesWere, err := readRoutesBefore(ctx, txs, app)
+		if err != nil {
+			return err
+		}
+		if msg, err := s.checkRoutesIn(ctx, tx, a, a.Org, routesWere, sp, cur); err != nil {
 			return err
 		} else if msg != "" {
 			return errDeployInvalid{msg}
