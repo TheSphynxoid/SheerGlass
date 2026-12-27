@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -510,5 +511,37 @@ func TestRoutesFragmentPlacesNothing(t *testing.T) {
 	}
 	if b := frags[f.nodeID]; b == nil || len(b.Containers) != 0 || !slices.Equal(b.HostRoutes, []string{"back.example.com"}) {
 		t.Errorf("the ingress node's fragment = %+v", b)
+	}
+}
+
+// No predictable downtime: adding, changing or removing a route reloads
+// sg-caddy (its Reload file) and recreates nothing.
+func TestRouteRecreatesNothing(t *testing.T) {
+	ctx := context.Background()
+	f, svc := routedFixture(t, nil)
+	op := OwnerActor(org, SourceCLI)
+	if _, err := svc.Deploy(ctx, op, "shop", DeployRequest{Spec: shopSpec}); err != nil {
+		t.Fatal(err)
+	}
+	hashes := func() map[string]string {
+		_, a := caddyConf(t, f)
+		out := map[string]string{}
+		for _, c := range a.Containers {
+			out[c.Name] = c.ConfigHash + " " + strings.Join(c.Networks, ",")
+		}
+		return out
+	}
+	before := hashes()
+	for _, y := range []string{
+		routedSpec("back.example.com", 9100),
+		routedSpec("back.example.com", 9200) + "    allow:\n      - ips: [203.0.113.0/24]\n",
+		"name: office\nservices: {}\n",
+	} {
+		if _, err := svc.Deploy(ctx, op, "office", DeployRequest{Spec: y}); err != nil {
+			t.Fatal(err)
+		}
+		if now := hashes(); !reflect.DeepEqual(now, before) {
+			t.Errorf("after %q the containers changed:\n%v\nwant\n%v", y, now, before)
+		}
 	}
 }
