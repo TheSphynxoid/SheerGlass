@@ -240,6 +240,15 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		if err := s.checkSystemSave(ctx, a, req.Values, old); err != nil {
 			return err
 		}
+		// Under the save lock: a domain the box began serving since the
+		// check above is not stopped unnamed.
+		stops, err := s.directStops(ctx, a.Org, old, proposed)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(stops, func(d string) bool { return !slices.Contains(res.Stops, d) }) {
+			return serviceErr(KindInvalid, "%s", stopsText(stops))
+		}
 		// Against the settings as they are now: a password or token saved
 		// since the check above is not sent elsewhere by this save.
 		if err := checkMailPassword(req.Values, old, proposed); err != nil {

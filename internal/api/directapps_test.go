@@ -1027,3 +1027,31 @@ func TestAgentDirectOffHeldWithItsDomains(t *testing.T) {
 		}
 	}
 }
+
+// An accepted stop stops only what it named: a domain the box began
+// serving after the check is refused under the save lock, named.
+func TestAcceptedStopNamesWhatBeganMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	hook := func() {
+		dns.set("blog.example.test", boxAddr)
+		if _, err := f.owner.Deploy(ctx, "blog", blogSiteSpec, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeSettingsSave.Store(&hook)
+	defer svc.beforeSettingsSave.Store(nil)
+	_, err := svc.SaveSettings(ctx, OwnerActor(org, SourceCLI), SettingsRequest{
+		Values: settingsRequest(t, map[string]any{"public.mode": "off"}).Values, AcceptStop: true}, false)
+	if err == nil || !strings.Contains(err.Error(), "blog.example.test") {
+		t.Fatalf("an accepted stop over a domain served meanwhile: %v, want refused naming blog", err)
+	}
+	if got := directServed(t, f); !slices.Contains(got, "blog.example.test") {
+		t.Errorf("served %v, want blog still served", got)
+	}
+}
