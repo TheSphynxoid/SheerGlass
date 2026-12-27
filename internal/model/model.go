@@ -42,10 +42,11 @@ type Assignment struct {
 type VerifyTable struct {
 	// Port is the verifier's port on sg-edge's gateway, below 1024.
 	Port int `json:"port"`
-	// Key is the hex of the 32-byte HMAC key, sealed when KeySealed (always:
-	// an agent refuses a table whose key is not).
-	Key       string `json:"key,omitempty"`
-	KeySealed bool   `json:"key_sealed,omitempty"`
+	// Key is the hex of the 32-byte HMAC key, sealed when KeySealed.
+	Key string `json:"key,omitempty"`
+	// KeySealed is always set: an agent refuses a table whose key is not
+	// sealed, and never keeps it.
+	KeySealed bool `json:"key_sealed,omitempty"`
 	// Routes are, by route id (Sg-Route, the canonical domain), the
 	// entries of its list that need the verifier.
 	Routes map[string][]VerifyEntry `json:"routes"`
