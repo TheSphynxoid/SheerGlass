@@ -318,7 +318,8 @@ func (s *Service) publicGatewayProblem(ctx context.Context, org string, snap *se
 // noteEdgeGateway records the sg-edge gateway nodeID reported and, when it
 // is newly known or changed and nodeID is the box's ingress node with the
 // public entry (the default organisation's) on, or whose agent runs the
-// verifier (which listens there, verify.go), recomposes it so the route
+// verifier (which listens there, verify.go), or that hosts a route to its
+// own host (which dials it, hostroutes.go), recomposes it so the route
 // follows. Failures are logged: the report is not refused for them.
 func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
 	if !s.edgeGW.note(nodeID, gw) {
@@ -331,8 +332,14 @@ func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
 	}
 	public := snap.Public.Mode != settings.PublicOff && s.publicListen != ""
 	verifies, err := s.st.NodeVerify(ctx, nodeID)
-	if err != nil || (!public && !verifies) {
+	if err != nil {
 		return
+	}
+	if !public && !verifies {
+		// A route to the node's own host dials the gateway (hostroutes.go).
+		if used, err := s.boxRoutePorts(ctx, nodeID); err != nil || len(used) == 0 {
+			return
+		}
 	}
 	nodes, err := s.boxNodes(ctx)
 	if err != nil || ingressNodeID(snap, nodes) != nodeID {

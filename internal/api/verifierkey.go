@@ -182,12 +182,12 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 				continue
 			}
 			for _, e := range ingress.ExposedDomains(sp) {
-				for _, en := range sp.Services[e.Service].Expose.Allow {
+				for _, en := range e.List(sp) {
 					if en.Token == "" {
 						continue
 					}
 					v, err := s.vault.Resolve(ctx, sc, r.app, en.Token)
-					if errors.Is(err, store.ErrNotFound) || unreadable(err) || (err == nil && tokenValueRefusal(e.Service, en.Token, v) != "") {
+					if errors.Is(err, store.ErrNotFound) || unreadable(err) || (err == nil && tokenValueRefusal(ownerOf(e).place(), en.Token, v) != "") {
 						left++
 						continue
 					}

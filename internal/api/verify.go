@@ -162,8 +162,9 @@ func decodeVerifierKey(v string) ([]byte, error) {
 	return k, nil
 }
 
-// gateTokens are the token entries of a's services' lists, by service in
-// name order, each in its list's order.
+// gateTokens are the token entries of a's lists: its services' by
+// service in name order, then its routes' by route in name order, each in
+// its list's order.
 func gateTokens(a *spec.App) []gateToken {
 	var out []gateToken
 	if a == nil {
@@ -176,7 +177,14 @@ func gateTokens(a *spec.App) []gateToken {
 		}
 		for i, e := range x.Allow {
 			if e.Token != "" {
-				out = append(out, gateToken{service: sn, entry: i, name: e.Token, header: gateHeader(e)})
+				out = append(out, gateToken{gateOwner: gateOwner{service: sn}, entry: i, name: e.Token, header: gateHeader(e)})
+			}
+		}
+	}
+	for _, rn := range slices.Sorted(maps.Keys(a.Routes)) {
+		for i, e := range a.Routes[rn].Allow {
+			if e.Token != "" {
+				out = append(out, gateToken{gateOwner: gateOwner{route: rn}, entry: i, name: e.Token, header: gateHeader(e)})
 			}
 		}
 	}
@@ -184,10 +192,47 @@ func gateTokens(a *spec.App) []gateToken {
 }
 
 type gateToken struct {
-	service string
-	entry   int
-	name    string // the secret's name
-	header  string // canonical
+	gateOwner
+	entry  int
+	name   string // the secret's name
+	header string // canonical
+}
+
+// gateOwner is whose list a gate token is in: a service's, or a route's to
+// the ingress host (route set).
+type gateOwner struct {
+	service, route string
+}
+
+// ownerOf is the owner of e's list.
+func ownerOf(e ingress.Exposed) gateOwner {
+	return gateOwner{service: e.Service, route: e.HostRoute}
+}
+
+// path is the list's path in the spec: "<service>.expose.allow" or
+// "routes.<name>.allow".
+func (g gateOwner) path() string {
+	if g.route != "" {
+		return "routes." + g.route + ".allow"
+	}
+	return g.service + ".expose.allow"
+}
+
+// place is where a refusal says the list is: `service "<s>": expose.allow`
+// or `routes.<name>.allow`.
+func (g gateOwner) place() string {
+	if g.route != "" {
+		return g.path()
+	}
+	return fmt.Sprintf("service %q: expose.allow", g.service)
+}
+
+// what names the owner in a sentence: "service <s>" or "route <name>".
+func (g gateOwner) what() string {
+	if g.route != "" {
+		return "route " + g.route
+	}
+	return "service " + g.service
 }
 
 // gateHeader is the header e's token comes in, canonical: Authorization
@@ -199,11 +244,11 @@ func gateHeader(e spec.AllowEntry) string {
 	return spec.CanonicalHeader(e.Header)
 }
 
-// missingTokenRefusal is the refusal of a list that names a secret the app
-// does not have.
-func missingTokenRefusal(service, name, app string) string {
-	return fmt.Sprintf("service %q: expose.allow names the secret %s, which app %s does not have: `sheerglass secret set %s %s`",
-		service, name, app, app, name)
+// missingTokenRefusal is the refusal of a list (at place, gateOwner.place)
+// that names a secret the app does not have.
+func missingTokenRefusal(place, name, app string) string {
+	return fmt.Sprintf("%s names the secret %s, which app %s does not have: `sheerglass secret set %s %s`",
+		place, name, app, app, name)
 }
 
 // tokenValueRefusal is why v can't be a gate token, "" when it can: at
@@ -211,16 +256,16 @@ func missingTokenRefusal(service, name, app string) string {
 // (no comma, which joins two headers into one; no space or tab at either
 // end, which a server takes off; no control character). Neither the value
 // nor a part of it is said.
-func tokenValueRefusal(service, name, v string) string {
+func tokenValueRefusal(place, name, v string) string {
 	if len(v) < spec.MinTokenBytes {
-		return fmt.Sprintf("service %q: expose.allow names the secret %s, which is %d bytes; a gate token needs %d or more (`openssl rand -base64 32`)",
-			service, name, len(v), spec.MinTokenBytes)
+		return fmt.Sprintf("%s names the secret %s, which is %d bytes; a gate token needs %d or more (`openssl rand -base64 32`)",
+			place, name, len(v), spec.MinTokenBytes)
 	}
 	bad := strings.ContainsRune(v, ',') || strings.TrimLeft(v, " \t") != v || strings.TrimRight(v, " \t") != v ||
 		strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f })
 	if bad {
-		return fmt.Sprintf("service %q: expose.allow names the secret %s, whose value has a comma, a space or tab at one end, or a control character, "+
-			"so no request carries it whole in a header; set another (`openssl rand -base64 32`)", service, name)
+		return fmt.Sprintf("%s names the secret %s, whose value has a comma, a space or tab at one end, or a control character, "+
+			"so no request carries it whole in a header; set another (`openssl rand -base64 32`)", place, name)
 	}
 	return ""
 }
@@ -240,18 +285,18 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 	}
 	out := map[string][]model.VerifyEntry{}
 	for _, e := range ingress.ExposedDomains(a) {
-		for _, en := range a.Services[e.Service].Expose.Allow {
+		for _, en := range e.List(a) {
 			if en.Token == "" {
 				continue
 			}
 			v, err := s.vault.Resolve(ctx, sc, app, en.Token)
 			if errors.Is(err, store.ErrNotFound) {
-				return nil, errDeployInvalid{missingTokenRefusal(e.Service, en.Token, app)}
+				return nil, errDeployInvalid{missingTokenRefusal(ownerOf(e).place(), en.Token, app)}
 			}
 			if err != nil {
-				return nil, fmt.Errorf("the gate token %s of service %s: %w", en.Token, e.Service, err)
+				return nil, fmt.Errorf("the gate token %s of %s: %w", en.Token, ownerOf(e).what(), err)
 			}
-			if msg := tokenValueRefusal(e.Service, en.Token, v); msg != "" {
+			if msg := tokenValueRefusal(ownerOf(e).place(), en.Token, v); msg != "" {
 				return nil, errDeployInvalid{msg}
 			}
 			h := gateHeader(en)
@@ -332,10 +377,10 @@ func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.S
 	}
 	for _, t := range toks {
 		if !slices.ContainsFunc(held, func(m secrets.Masked) bool { return m.Name == t.name }) {
-			return missingTokenRefusal(t.service, t.name, a.Name), nil
+			return missingTokenRefusal(t.place(), t.name, a.Name), nil
 		}
 	}
-	first := toks[0].service
+	first := toks[0].place()
 	node, err := tx.NodeName(ctx, ingID)
 	if err != nil {
 		return "", err
@@ -345,13 +390,13 @@ func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.S
 		return "", err
 	}
 	if !on {
-		return fmt.Sprintf("service %q: expose.allow has a token, and the ingress node %s runs an agent older than v0.21.0, which can't check tokens; "+
+		return fmt.Sprintf("%s has a token, and the ingress node %s runs an agent older than v0.21.0, which can't check tokens; "+
 			"upgrade it (see \"Upgrading\" in docs/install.md)", first, node), nil
 	}
 	if enc, _, err := tx.NodeKey(ctx, ingID); err != nil {
 		return "", err
 	} else if enc == "" {
-		return fmt.Sprintf("service %q: expose.allow has a token, and the ingress node %s has no node key, so its verifier key can't be sealed; "+
+		return fmt.Sprintf("%s has a token, and the ingress node %s has no node key, so its verifier key can't be sealed; "+
 			"its agent makes one when it starts (see \"Upgrading\" in docs/install.md)", first, node), nil
 	}
 	snap, err := s.snapshot(ctx, sc.Org())
@@ -359,7 +404,7 @@ func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.S
 		return "", err
 	}
 	if whose := s.verifyPortClash(snap.Ingress); whose != "" {
-		return fmt.Sprintf("service %q: expose.allow has a token, and ingress.verify_port %d is also %s; set ingress.verify_port to a free port",
+		return fmt.Sprintf("%s has a token, and ingress.verify_port %d is also %s; set ingress.verify_port to a free port",
 			first, snap.Ingress.VerifyPort, whose), nil
 	}
 	return "", nil
@@ -613,7 +658,7 @@ func tokenNotAdmitted(ctx context.Context, sc *store.Scoped, app string, f *mode
 		return false
 	}
 	for _, e := range ingress.ExposedDomains(sp) {
-		for _, en := range sp.Services[e.Service].Expose.Allow {
+		for _, en := range e.List(sp) {
 			if en.Token == "" {
 				continue
 			}
@@ -731,12 +776,13 @@ func sealVerify(pub seal.PublicKey, t *model.VerifyTable) error {
 	return nil
 }
 
-// gateUses are the services of a whose lists name the secret name.
-func gateUses(a *spec.App, name string) []string {
-	var out []string
+// gateUses are the services and routes of a whose lists name the secret
+// name.
+func gateUses(a *spec.App, name string) []gateOwner {
+	var out []gateOwner
 	for _, t := range gateTokens(a) {
-		if t.name == name && !slices.Contains(out, t.service) {
-			out = append(out, t.service)
+		if t.name == name && !slices.Contains(out, t.gateOwner) {
+			out = append(out, t.gateOwner)
 		}
 	}
 	return out
@@ -843,8 +889,8 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 		return o, err
 	}
 	if sp != nil {
-		for _, sn := range gateUses(sp, name) {
-			o.paths = append(o.paths, sn+".expose.allow")
+		for _, g := range gateUses(sp, name) {
+			o.paths = append(o.paths, g.path())
 		}
 	}
 	rows, err := appFragmentRows(ctx, in, app)
@@ -912,7 +958,7 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 				o.noKey = true
 			case sp != nil:
 				for _, e := range ingress.ExposedDomains(sp) {
-					for _, en := range sp.Services[e.Service].Expose.Allow {
+					for _, en := range e.List(sp) {
 						if en.Token != name {
 							continue
 						}

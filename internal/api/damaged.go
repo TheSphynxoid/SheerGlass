@@ -378,8 +378,11 @@ func carriedTarget(ctx context.Context, st *store.Store, nodeID string, j model.
 }
 
 // carriedRoutes is the routes to f's containers in the Caddy configuration of
-// nodeID's stored assignment, for an app whose latest spec can't be read. f is
-// the app's part on the node.
+// nodeID's stored assignment, for an app whose latest spec can't be read, and
+// its routes to the ingress host there (f.HostRoutes, by domain, which no
+// other app has), each with its list as stored. f is the app's part on the
+// node. A carried route to the host is named by its domain: its name can't
+// be read.
 func carriedRoutes(ctx context.Context, st *store.Store, all *store.Scoped, app, nodeID string, f *model.Assignment) ([]hostedRoute, error) {
 	a, _, err := sealedNow(ctx, st, nodeID)
 	if err != nil {
@@ -395,6 +398,10 @@ func carriedRoutes(ctx context.Context, st *store.Store, all *store.Scoped, app,
 	}
 	var out []hostedRoute
 	for _, r := range routes {
+		if slices.Contains(f.HostRoutes, r.Domain) {
+			out = append(out, hostedRoute{org: all.Org(), app: app, route: r, host: r.Domain})
+			continue
+		}
 		for _, c := range f.Containers {
 			if len(c.Networks) > 0 && (r.Dials(c.Name) || (c.PriorName != "" && r.Dials(c.PriorName))) {
 				out = append(out, hostedRoute{org: all.Org(), app: app, route: r, network: c.Networks[0]})

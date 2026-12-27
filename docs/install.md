@@ -1461,6 +1461,65 @@ Without it every request to a gated service is refused with 403, never let
 through. The verifier answers only the ingress proxies' addresses, and holds
 keyed hashes of the tokens, never a token.
 
+**A route to the host.** An app's `routes` entry sends a domain to a port of
+the ingress node's host, for something SheerGlass doesn't run, such as a
+backoffice:
+
+```yaml
+version: 2
+name: office
+routes:
+  backoffice:
+    domain: backoffice.example.com
+    port: 9100                        # on the ingress node's host
+    allow:
+      - ips: [203.0.113.10/32]
+```
+
+`sg-caddy` dials sg-edge's gateway (as the ingress node reported it) at that
+port, never loopback, a container or another node, and checks the route's
+`allow` list as it does a service's. Only an operator deploys an app with
+`routes` (an agent's needs an operator's approval), only in the box's
+organisation, and such an app is not moved to another one. A route never
+reaches a port of SheerGlass's own (`listen`, `public_listen`,
+`ingress.verify_port`, `ingress.local_port`, `telemetry.vm_port`,
+`telemetry.vl_port`, 80 and 443) or Docker's API (2375, 2376): the deploy is
+refused, naming whose port it is, and so is a settings save that would give
+a route's port to one of them. The deploy is refused until the ingress node
+has reported sg-edge's gateway. The route's domain is an exposed domain as a
+service's is: no other app may have it, with Cloudflare on it must be in a
+managed zone and gets its tunnel route and record, and in direct mode the box
+serves it when it points at the box. Adding, changing or removing a route
+reloads Caddy and recreates nothing.
+
+The program behind the route listens on the gateway's address (or on every
+address), and a firewall that drops incoming traffic by default needs the
+same rule for the route's port. Replace `<route_port>` with yours:
+
+```sh
+# ufw
+ufw allow proto tcp from <edge_subnet> to <gateway> port <route_port>
+
+# nftables
+nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <route_port> accept
+
+# iptables
+iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <route_port> -j ACCEPT
+```
+
+The list stands only in front of `sg-caddy`: a process on the host, or a
+container whose traffic the firewall lets reach the port another way, gets
+to the program without it. Keep the firewall's default to drop, with only
+this rule for the port.
+
+A route that can't be served answers 403 to every request, never lets one
+through, and `sheerglass status` and the app's page warn `route-closed` with
+a word in parentheses: `gateway-unknown` (the ingress node has not reported
+sg-edge's gateway since `sheerglassd` started: start its agent),
+`port-refused` (a listener of SheerGlass's took the route's port, as a
+changed `listen` would: give the route another port and deploy again) or
+`list-unbuildable` (deploy the app again).
+
 `sheerglass status` warns `public-entry-no-request` when the public entry
 has been on and routed for 10 minutes and no request has reached the
 listener from the proxies since it was routed (or since `sheerglassd`

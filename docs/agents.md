@@ -557,6 +557,18 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   `gate-closed`, naming the cause in parentheses; the node's `gate` field
   holds the same word. The same warning names a gate that refuses a token
   of one app: `token-not-admitted` or `closed-until-deploy`.
+- `routes` are an operator's. A deploy or redeploy of an app that has them
+  by anyone else is refused (403), and an agent's needs the approval of its
+  person, who must be an operator. Only the box's organisation may have
+  them, and such an app is not moved out of it. A route's port is never one
+  of SheerGlass's own (`listen`, `public_listen`, `ingress.verify_port`,
+  `ingress.local_port`, `telemetry.vm_port`, `telemetry.vl_port`), 80, 443
+  or Docker's API (2375, 2376): the refusal names whose it is, and a
+  settings save that would take a route's port is refused, naming the
+  route. The deploy is refused (409) until the ingress node has reported
+  sg-edge's gateway. A route's domain counts as an exposed domain
+  everywhere (taken, managed zones, records). A route that can't be served
+  later answers 403, and `status` and the app's page warn `route-closed`.
 - `--no-wait` returns once the deploy is queued; `--timeout` bounds the wait
   (10m by default).
 - `sheerglass redeploy <app>` rolls the app out again with the latest
@@ -3389,6 +3401,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | Who changed what | `sheerglass audit` |
 | A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
 | `sheerglass status` warns `gate-closed` | The word in parentheses says why the services with a token in `expose.allow` answer 403: `agent-too-old` (upgrade the ingress node's agent), `no-node-key` (restart its agent), `verifier-key-unreadable` or `verifier-key-missing` (tell an operator: look for the damage first, then `sheerglass platform verifier-key replace <node>`), `verify-port-clash` (set `ingress.verify_port` to a free port), `gateway-unknown` (the node reports it at its next report); for one app, `closed-until-deploy` (SheerGlass closed its gate as a token changed while its record or spec couldn't be read: deploy it again) or `token-not-admitted` (a token its list names was deleted or set to a value that can be no token: set it again) |
+| `sheerglass status` warns `route-closed` | A route to the ingress host answers 403 to every request. The word in parentheses says why: `gateway-unknown` (the ingress node has not reported sg-edge's gateway since `sheerglassd` started: start its agent; its report routes it again), `port-refused` (a listener of SheerGlass's now has the route's port: give the route another port and deploy again) or `list-unbuildable` (deploy the app again) |
 | `sheerglass status` warns `direct-route` | Direct mode: an app domain is not served as it should be. The word in parentheses says why: `waiting-for-record` (point a DNS-only A or AAAA record for it at the box, a proxied one never counts; with Cloudflare on, deploy again for the tunnel's record, or add its zone; for a host an operator assigned, ask the operator), `served-directly` (Cloudflare is on, and a record SheerGlass did not write points it at the box, which serves it: delete that record and deploy again to move it onto the tunnel), `record-not-ours` (Cloudflare is on, and a record SheerGlass did not write points it elsewhere, a proxied one too: make it DNS-only at the box, or delete it and deploy again), `over-cap` (more than 25 names of the organisation point at the box), `weekly-limit` (10 of the organisation's names were newly served in the last 7 days: it waits), `certificate-missing` (Caddy has no valid certificate for it yet: check that ports 80 and 443 reach the box; it clears at a later look, every 5 minutes) or `public-entry-held` (`sg-caddypublic` is held back: `status` names why, usually `public_listen`) |
 | A node's Docker disk stays full | `sheerglass platform cleanup` (what the last runs removed, and why the rest was kept), `journalctl -u sheerglass-agent` on the node |
 | `sheerglassd` says `this database was written by a newer SheerGlass` | An older binary is on a newer release's database; nothing was changed. Run the newer release, or `sheerglass rollback` (it puts the older release's database back too) |

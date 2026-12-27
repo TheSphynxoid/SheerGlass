@@ -83,10 +83,49 @@ func PublicRoute(hostname, publicListen string) Route {
 	return Route{Domain: hostname, Upstream: publicListen, HTTPSOnly: true}
 }
 
-// Exposed is an app service published on a domain.
+// Exposed is an app service, or a route to a port of the ingress host
+// (spec.App.Routes), published on a domain.
 type Exposed struct {
 	Service string
-	Route   Route
+	// HostRoute is the route's name under routes; "" for a service.
+	HostRoute string
+	Route     Route
+}
+
+// List is e's list as a, the app it was read from, has it: the service's
+// expose.allow, or the route's allow. nil: everybody.
+func (e Exposed) List(a *spec.App) []spec.AllowEntry {
+	if e.HostRoute != "" {
+		return a.Routes[e.HostRoute].Allow
+	}
+	if x := a.Services[e.Service].Expose; x != nil {
+		return x.Allow
+	}
+	return nil
+}
+
+// HostRoutes lists a's routes to a port of the ingress host, sorted by
+// domain, each to "<gateway>:<port>" (gateway being sg-edge's, as the
+// ingress node reported it) with its list. Without a gateway (invalid), or
+// with a list Validate would refuse, a route is Closed: the fixed 403,
+// dialling nothing, never open.
+func HostRoutes(a *spec.App, gateway netip.Addr) []Exposed {
+	var out []Exposed
+	for _, e := range ExposedDomains(a) {
+		if e.HostRoute == "" {
+			continue
+		}
+		r := a.Routes[e.HostRoute]
+		allow, err := NewAllow(e.Route.Domain, r.Allow)
+		if err != nil || !gateway.IsValid() {
+			e.Route.Closed = true
+		} else {
+			e.Route.Allow = allow
+			e.Route.Upstream = netip.AddrPortFrom(gateway.Unmap(), uint16(r.Port)).String()
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // Exposures lists a's services that expose a domain, sorted by domain,
@@ -96,7 +135,7 @@ type Exposed struct {
 // refuse is an error: a's spec was validated, so it is never served
 // without it.
 func Exposures(a *spec.App, container func(service string) string) ([]Exposed, error) {
-	out := ExposedDomains(a)
+	out := slices.DeleteFunc(ExposedDomains(a), func(e Exposed) bool { return e.HostRoute != "" })
 	for i := range out {
 		e := a.Services[out[i].Service].Expose
 		allow, err := NewAllow(out[i].Route.Domain, e.Allow)
@@ -111,9 +150,10 @@ func Exposures(a *spec.App, container func(service string) string) ([]Exposed, e
 	return out, nil
 }
 
-// ExposedDomains lists a's services that expose a domain, sorted by domain,
-// for callers that want the domains alone: a route has no upstream and no
-// list, so it routes nothing.
+// ExposedDomains lists a's services that expose a domain and its routes to
+// the ingress host (HostRoute set), sorted by domain, for callers that want
+// the domains alone: a route has no upstream and no list, so it routes
+// nothing. A route's domain is an exposed domain for every check.
 func ExposedDomains(a *spec.App) []Exposed {
 	var out []Exposed
 	for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
@@ -124,6 +164,11 @@ func ExposedDomains(a *spec.App) []Exposed {
 		// Every route carries its host in one form (hostname.Canonical):
 		// the routes, Caddy's sites and the records compare equal.
 		out = append(out, Exposed{Service: sn, Route: Route{Domain: hostname.Canonical(e.Domain), LogPaths: e.LogPaths}})
+	}
+	for _, rn := range slices.Sorted(maps.Keys(a.Routes)) {
+		if d := a.Routes[rn].Domain; d != "" {
+			out = append(out, Exposed{HostRoute: rn, Route: Route{Domain: hostname.Canonical(d)}})
+		}
 	}
 	slices.SortFunc(out, func(x, y Exposed) int {
 		switch {

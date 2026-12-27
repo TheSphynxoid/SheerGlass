@@ -640,8 +640,18 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	if plat != nil && plat.nodeID == nodeID {
 		// An organisation with no fragment on the node has no route there.
 		var hosted []hostedRoute
+		// Routes to the node's own host dial sg-edge's gateway, as the node
+		// reported it, and never a port of SheerGlass's (hostroutes.go),
+		// under the ingress settings as composed now.
+		var hostSnap *settings.Snapshot
+		if plat.snap != nil {
+			c := *plat.snap
+			c.Ingress = plat.conf
+			hostSnap = &c
+		}
+		hr := s.hostRoutingFor(nodeID, hostSnap)
 		for _, p := range parts {
-			hs, err := nodeRoutesAs(ctx, tx, p.all, nodeID, "", renames)
+			hs, err := nodeRoutesAs(ctx, tx, p.all, nodeID, "", renames, hr)
 			if err != nil {
 				return nil, nil, err
 			}

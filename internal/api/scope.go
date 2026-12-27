@@ -75,6 +75,7 @@ var systemScopeCallers = map[string]string{
 	"Service.directHosted":       "direct mode looks up every app domain the ingress node serves, of every organisation granted it, as the tunnel's route list does",
 	"Service.stopsOfSave":        "an agent's save that turns direct mode off is held naming every app domain the box serves itself, which the save proposes over every setting of the organisation",
 	"Service.directWarnings":     "the cap on the app domains the box serves itself counts every app of the organisation; only the apps the caller reads are named",
+	"Service.boxRoutePorts":      "the routes to the ingress host are the box's organisation's: a gateway reported anew recomposes the node for them, and an operator's save is refused naming the route whose port it takes",
 	"Service.PlatformAuditProof": "an operator reads what continues the platform's log, which has no apps and no members",
 	// A node keeps the heads of the logs of the organisations it is granted:
 	// numbers and hashes of whole logs, never an entry.

@@ -178,6 +178,11 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, gate...)
+	closedRoutes, err := s.routeClosedWarnings(ctx, sc, "")
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, closedRoutes...)
 	direct, err := s.directWarnings(ctx, sc, "")
 	if err != nil {
 		return Status{}, err
@@ -291,6 +296,11 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, gate...)
+	closedRoutes, err := s.routeClosedWarnings(ctx, sc, "")
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, closedRoutes...)
 	direct, err := s.directWarnings(ctx, sc, "")
 	if err != nil {
 		return Status{}, err

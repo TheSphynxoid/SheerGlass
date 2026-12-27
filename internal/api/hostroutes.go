@@ -1,0 +1,365 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// Routes to a port of the ingress host (spec.App.Routes, v0.21.0): a domain
+// sg-caddy sends to "<edge gateway>:<port>", for something SheerGlass does
+// not run (an owner's backoffice), behind the route's own list. The edge
+// gateway is the one the ingress node reported (publiclocal.go), never
+// loopback (Caddy's own), a container or another node. Only an operator
+// deploys an app that has routes, and only in the default organisation:
+// the host is the box's. A route never reaches a port of SheerGlass's own
+// listeners or Docker's API (boxPorts). A route that can't be served (no
+// gateway known, a port refused since, a list that can't be built) is
+// closed, the fixed 403, and Status says why (WarnRouteClosed).
+
+// The words of a closed route: why it answers the fixed 403 to every
+// request. WarnRouteClosed's message names one in parentheses.
+const (
+	RouteGatewayUnknown  = "gateway-unknown"
+	RoutePortRefused     = "port-refused"
+	RouteListUnbuildable = "list-unbuildable"
+	RouteOutsideBoxOrg   = "outside-box-org"
+)
+
+// serverPorts are this server's own listeners: the private listener
+// (listen) and the public one (public_listen), as sheerglassd.yaml gives
+// them.
+type serverPorts struct {
+	listen, publicListen string
+}
+
+// serverPorts are s's listeners.
+func (s *Service) serverPorts() serverPorts {
+	return serverPorts{listen: s.listen, publicListen: s.publicListen}
+}
+
+// boxPorts are the ports no route may reach, each with whose it is: the
+// server's listeners (srv), the verifier's, Caddy's local port and the
+// telemetry stores' under snap (the default organisation's settings; nil
+// for none), the public entry's 80 and 443, and Docker's API (2375, 2376),
+// which a host may have opened.
+func boxPorts(snap *settings.Snapshot, srv serverPorts) map[int]string {
+	out := map[int]string{}
+	add := func(p int, whose string) {
+		if _, ok := out[p]; p > 0 && p <= 65535 && !ok {
+			out[p] = whose
+		}
+	}
+	listener := func(addr string) int {
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return 0
+		}
+		p, _ := strconv.Atoi(port)
+		return p
+	}
+	add(listener(srv.listen), "the private listener's port (listen)")
+	add(listener(srv.publicListen), "the public listener's port (public_listen)")
+	if snap != nil {
+		add(snap.Ingress.VerifyPort, "the verifier's port (ingress.verify_port)")
+		add(snap.Ingress.LocalPort, "Caddy's local port (ingress.local_port)")
+		add(snap.Telemetry.VMPort, "the metrics store's port (telemetry.vm_port)")
+		add(snap.Telemetry.VLPort, "the logs store's port (telemetry.vl_port)")
+	}
+	add(80, "the public entry's port 80")
+	add(443, "the public entry's port 443")
+	add(2375, "Docker's API port")
+	add(2376, "Docker's API port (TLS)")
+	return out
+}
+
+// hostRouting is what a route to the ingress host is built with: the
+// default organisation (the only one whose routes are served), sg-edge's
+// gateway as the ingress node reported it (invalid when unknown) and the
+// ports no route may reach.
+type hostRouting struct {
+	def string
+	gw  netip.Addr
+	own map[int]string
+}
+
+// hostRoutingFor is the hostRouting of the ingress node nodeID under snap,
+// the default organisation's settings.
+func (s *Service) hostRoutingFor(nodeID string, snap *settings.Snapshot) *hostRouting {
+	hr := &hostRouting{def: s.settings.DefaultOrg(), own: boxPorts(snap, s.serverPorts())}
+	if gw, ok := s.edgeGW.get(nodeID); ok {
+		hr.gw = gw
+	}
+	return hr
+}
+
+// closedWhy is the word of why org's route e (its HostRoutes entry) of a
+// can't be served under hr, "" when it can be.
+func (hr *hostRouting) closedWhy(org string, a *spec.App, e ingress.Exposed) string {
+	switch {
+	case org != hr.def:
+		return RouteOutsideBoxOrg
+	case !hr.gw.IsValid():
+		return RouteGatewayUnknown
+	case hr.own[a.Routes[e.HostRoute].Port] != "":
+		return RoutePortRefused
+	case e.Route.Closed:
+		return RouteListUnbuildable
+	}
+	return ""
+}
+
+// hostRoutesOf are the hosted routes of org's app a to the ingress host:
+// with hr, each to the edge gateway, or closed with its word (closedWhy);
+// with hr nil, the domains alone (no upstream), for the checks.
+func hostRoutesOf(org, app string, a *spec.App, hr *hostRouting) []hostedRoute {
+	gw := netip.Addr{}
+	if hr != nil {
+		gw = hr.gw
+	}
+	var out []hostedRoute
+	for _, e := range ingress.HostRoutes(a, gw) {
+		if !hostname.Valid(e.Route.Domain) {
+			continue // Validate refuses it; never routed
+		}
+		h := hostedRoute{org: org, app: app, host: e.HostRoute, route: e.Route}
+		if hr == nil {
+			h.route = ingress.Route{Domain: e.Route.Domain}
+		} else if h.closed = hr.closedWhy(org, a, e); h.closed != "" {
+			h.route = ingress.Route{Domain: e.Route.Domain, Closed: true}
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// routesRefusedOperator is the refusal of a deploy of an app with routes by
+// anyone but an operator.
+const routesRefusedOperator = "an app with routes is deployed by an operator: a route reaches a port of the box's own host"
+
+// checkRoutes returns why sp, the app org deploys as a, can't have its
+// routes under snap, org's settings ("" and nil when it can, or it has
+// none). A refusal of who deploys is an errDeployForbidden: outside the
+// default organisation, or by anyone but an operator (an agent only with an
+// approval, of a person who is an operator). A port of boxPorts is the
+// returned text, naming whose it is. An ingress node that has not reported
+// sg-edge's gateway is an errDeployConflict. No ingress node is
+// checkExposed's to say.
+func (s *Service) checkRoutes(ctx context.Context, a Actor, org string, sp *spec.App, snap *settings.Snapshot) (string, error) {
+	return s.checkRoutesIn(ctx, s.st, a, org, sp, snap)
+}
+
+// checkRoutesIn is checkRoutes reading the operator flag and the ingress
+// node through q (the store, or the deploy's transaction).
+func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, org string, sp *spec.App, snap *settings.Snapshot) (string, error) {
+	if len(sp.Routes) == 0 {
+		return "", nil
+	}
+	if org != s.settings.DefaultOrg() {
+		return "", errDeployForbidden{"routes reach the box's own host: only the box's organisation may have them"}
+	}
+	if err := s.routesOperator(ctx, q, a); err != nil {
+		return "", err
+	}
+	own := boxPorts(snap, s.serverPorts())
+	for _, rn := range slices.Sorted(maps.Keys(sp.Routes)) {
+		p := sp.Routes[rn].Port
+		if whose := own[p]; whose != "" {
+			return fmt.Sprintf("routes.%s.port %d is %s, which a route never reaches; give the route another port of the ingress host", rn, p, whose), nil
+		}
+	}
+	box, ingID, err := s.boxIngress(ctx, q)
+	if err != nil || ingID == "" {
+		return "", err
+	}
+	if _, ok := s.edgeGW.get(ingID); !ok {
+		return "", errDeployConflict{fmt.Sprintf("app %s has routes, and the ingress node %s has not reported its edge gateway yet; start its agent", sp.Name, box.Ingress.Node)}
+	}
+	return "", nil
+}
+
+// routesOperator refuses a's deploy of an app with routes unless a is an
+// operator, as read through q now: an agent (never an operator itself) only
+// with an approval, given by its person, who must be an operator.
+func (s *Service) routesOperator(ctx context.Context, q *store.Store, a Actor) error {
+	if !a.IsAgent() {
+		if err := freshOperator(ctx, q, a); err != nil {
+			return errDeployForbidden{routesRefusedOperator}
+		}
+		return nil
+	}
+	if _, ok := approvalSummary(ctx); !ok || a.Account == "" {
+		return errDeployForbidden{routesRefusedOperator + "; an agent's deploy of one waits for an operator's approval"}
+	}
+	acc, err := q.Account(ctx, a.Account)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !acc.Operator {
+		return errDeployForbidden{routesRefusedOperator}
+	}
+	return err
+}
+
+// routesFragment gives sp's routes their fragment on the ingress node ingID
+// in frags: an app with routes and no container there (a routes-only app)
+// gets an empty one, which compose takes like any other. The fragment keeps
+// the routes' domains (HostRoutes), so an app whose spec can't be read
+// later keeps its routes as stored (carriedRoutes).
+func routesFragment(sp *spec.App, ingID string, frags map[string]*model.Assignment) {
+	if len(sp.Routes) == 0 || ingID == "" {
+		return
+	}
+	f := frags[ingID]
+	if f == nil {
+		f = &model.Assignment{NodeID: ingID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
+		frags[ingID] = f
+	}
+	f.HostRoutes = nil
+	for _, e := range ingress.ExposedDomains(sp) {
+		if e.HostRoute != "" {
+			f.HostRoutes = append(f.HostRoutes, e.Route.Domain)
+		}
+	}
+}
+
+// routeClosedWarnings are Status's WarnRouteClosed warnings of sc's apps
+// (only app's unless app is ""): each route to the ingress host that
+// answers the fixed 403 to every request, with its word and what to do.
+// Only the default organisation has routes.
+func (s *Service) routeClosedWarnings(ctx context.Context, sc *store.Scoped, app string) ([]Warning, error) {
+	if sc.Org() != s.settings.DefaultOrg() {
+		return nil, nil
+	}
+	box, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID == "" {
+		return nil, err
+	}
+	var rows []fragmentRow
+	if app != "" {
+		rows, err = appFragmentRows(ctx, sc, app)
+	} else {
+		rows, err = fragmentRows(ctx, sc)
+	}
+	if err != nil {
+		return nil, err
+	}
+	hr := s.hostRoutingFor(ingID, box)
+	var out []Warning
+	for _, r := range rows {
+		if r.node != ingID {
+			continue
+		}
+		raw, _, err := sc.LatestSpec(ctx, r.app)
+		if err != nil {
+			continue // what can't be read tells nothing here
+		}
+		sp, err := effectiveSpec(ctx, sc, r.app, raw)
+		if err != nil {
+			continue
+		}
+		for _, h := range hostRoutesOf(sc.Org(), r.app, sp, hr) {
+			if h.closed == "" {
+				continue
+			}
+			p := sp.Routes[h.host].Port
+			var todo string
+			switch h.closed {
+			case RouteGatewayUnknown:
+				todo = fmt.Sprintf("the ingress node %s has not reported sg-edge's gateway since sheerglassd started; start its agent", box.Ingress.Node)
+			case RoutePortRefused:
+				todo = fmt.Sprintf("its port %d is %s now; give the route another port and deploy again", p, hr.own[p])
+			default:
+				todo = "its allow list can't be built; deploy the app again"
+			}
+			out = append(out, Warning{Kind: WarnRouteClosed, Key: r.app,
+				Message: fmt.Sprintf("app %s: route %s to port %d of the ingress host answers 403 to every request (%s): %s", r.app, h.host, p, h.closed, todo)})
+		}
+	}
+	return out, nil
+}
+
+// boxRoutePorts are the ports of the routes to the host of node nodeID (the
+// ingress node) that the default organisation's apps there have, each with
+// "route <name> of app <app>": a gateway the node reports anew recomposes
+// it when there is one, and a save that would give one of them to
+// SheerGlass is refused. An app whose fragment or spec can't be read is
+// passed over (its routes are kept as stored, carriedRoutes).
+func (s *Service) boxRoutePorts(ctx context.Context, nodeID string) (map[int]string, error) {
+	all := s.systemScope(s.settings.DefaultOrg())
+	rows, err := nodeFragmentRows(ctx, all, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int]string{}
+	for _, r := range rows {
+		if r.damaged != nil {
+			continue
+		}
+		raw, _, err := all.LatestSpec(ctx, r.app)
+		if err != nil {
+			continue
+		}
+		sp, err := effectiveSpec(ctx, all, r.app, raw)
+		if err != nil {
+			continue
+		}
+		for _, rn := range slices.Sorted(maps.Keys(sp.Routes)) {
+			if p := sp.Routes[rn].Port; out[p] == "" {
+				out[p] = fmt.Sprintf("route %s of app %s", rn, r.app)
+			}
+		}
+	}
+	return out, nil
+}
+
+// routePortKeys are the settings that name a port no route may reach.
+var routePortKeys = []string{"ingress.verify_port", "ingress.local_port", "telemetry.vm_port", "telemetry.vl_port"}
+
+// checkRoutePortSave refuses a save (values, of org) that gives a port a
+// route to the ingress host reaches to SheerGlass under proposed: the route
+// would be closed, a stop nobody chose. Only the default organisation's
+// saves carry these settings' values.
+func (s *Service) checkRoutePortSave(ctx context.Context, org string, values map[string]json.RawMessage, proposed *settings.Snapshot) error {
+	if org != s.settings.DefaultOrg() || !slices.ContainsFunc(routePortKeys, func(k string) bool { _, ok := values[k]; return ok }) {
+		return nil
+	}
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID == "" {
+		return err
+	}
+	used, err := s.boxRoutePorts(ctx, ingID)
+	if err != nil {
+		return err
+	}
+	own := boxPorts(proposed, s.serverPorts())
+	for _, p := range slices.Sorted(maps.Keys(used)) {
+		if whose := own[p]; whose != "" {
+			return serviceErr(KindInvalid, "the save makes port %d %s, which %s reaches on the ingress host, and the route would answer 403; give the route another port first, or choose another port",
+				p, whose, used[p])
+		}
+	}
+	return nil
+}
+
+// routesStayRefusal is the refusal of moving app, whose spec sp has routes,
+// out of the default organisation ("" when it has none).
+func routesStayRefusal(app string, sp *spec.App) string {
+	if sp == nil || len(sp.Routes) == 0 {
+		return ""
+	}
+	names := slices.Sorted(maps.Keys(sp.Routes))
+	return fmt.Sprintf("app %q has routes (%s), which reach the box's own host, so it stays in the box's organisation: remove them and deploy it before the move",
+		app, strings.Join(names, ", "))
+}

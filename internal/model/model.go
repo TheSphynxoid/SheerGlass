@@ -37,6 +37,11 @@ type Assignment struct {
 	// while some route's allow list has an entry the verifier decides, is
 	// the verifier's table. nil elsewhere: no verifier listens.
 	Verify *VerifyTable `json:"verify,omitempty"`
+	// HostRoutes, in an app's fragment on the ingress node, are the domains
+	// of its routes to the ingress host (spec.App.Routes), so that they are
+	// kept as stored while its spec can't be read. Never in a node's
+	// assignment.
+	HostRoutes []string `json:"host_routes,omitempty"`
 }
 
 // VerifyTable is what the node's verifier decides by: the routes whose

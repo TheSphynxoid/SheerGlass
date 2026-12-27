@@ -589,6 +589,18 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err := s.refuseChanging(ctx, from, app, id); err != nil {
 			return err
 		}
+		// Routes reach the box's own host: the app stays in the box's
+		// organisation (hostroutes.go). A spec that can't be read is refused
+		// at the hosts below.
+		if raw, _, err := from.LatestSpec(ctx, app); err == nil {
+			if sp, err := effectiveSpec(ctx, from, app, raw); err == nil {
+				if msg := routesStayRefusal(app, sp); msg != "" {
+					return serviceErr(KindConflict, "%s", msg)
+				}
+			}
+		} else if !errors.Is(err, store.ErrNotFound) && !unreadable(err) {
+			return err
+		}
 		if b, err := from.AppBusy(ctx, app, staleBefore); err != nil {
 			return err
 		} else if err := inFlightRefusal(app, "move", b); err != nil {

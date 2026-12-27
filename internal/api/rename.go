@@ -655,7 +655,7 @@ func (s *Service) exposedOn(ctx context.Context, all *store.Scoped, app, ingID s
 		return nil, fmt.Errorf("spec of %s: %w", app, err)
 	}
 	for _, e := range ingress.ExposedDomains(a) {
-		if labelled(f, resolve.LabelService, e.Service) >= 0 {
+		if e.HostRoute == "" && labelled(f, resolve.LabelService, e.Service) >= 0 {
 			out[e.Service] = true
 		}
 	}

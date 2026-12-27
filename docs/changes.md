@@ -44,6 +44,14 @@ release you know. The whole story of a release is in
   list. Moving `public.hostname` in direct mode needs the same acceptance
   for each app domain that doesn't resolve to the new hostname's addresses
   alone.
+- `routes` (a domain sent to a port of the ingress node's host) are an
+  operator's, in the box's organisation alone: any deploy or redeploy of an
+  app that has them by anyone else is refused, an agent's needs an
+  operator's approval, and such an app is not moved to another
+  organisation. A route to a port of SheerGlass's own or Docker's API is
+  refused, naming whose it is, and so is a settings save that would give a
+  route's port to SheerGlass. `status` warns `route-closed` for a route
+  that answers 403 to every request, naming why in parentheses.
 
 ## v0.20.5
 

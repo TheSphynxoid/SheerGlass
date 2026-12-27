@@ -630,6 +630,11 @@ func (s *Service) hostInUse(ctx context.Context, tx *store.Store, a Actor, app, 
 				return fmt.Sprintf("domain %s is already exposed by service %q of app %q", host, sn, app), nil
 			}
 		}
+		for _, rn := range slices.Sorted(maps.Keys(sp.Routes)) {
+			if hostname.Canonical(sp.Routes[rn].Domain) == host {
+				return fmt.Sprintf("domain %s is already the domain of route %q of app %q", host, rn, app), nil
+			}
+		}
 	case !errors.Is(err, store.ErrNotFound):
 		return "", err
 	}

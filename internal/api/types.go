@@ -563,6 +563,11 @@ const (
 	// tunnel. Key is the app; Message names the word (DirectWaitingForRecord
 	// and the others in directroutes.go) in parentheses and what to do.
 	WarnDirectRoute = "direct-route"
+	// WarnRouteClosed: a route of an app to a port of the ingress host
+	// answers 403 to every request. Key is the app; Message names the word
+	// (RouteGatewayUnknown and the others in hostroutes.go) in parentheses
+	// and what to do.
+	WarnRouteClosed = "route-closed"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

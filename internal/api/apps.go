@@ -458,6 +458,23 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
+	// Routes reach a port of the box's own host: an operator's, in the
+	// default organisation alone, never to a port of SheerGlass's or
+	// Docker's, and only once the ingress node reported sg-edge's gateway
+	// (hostroutes.go). Checked again in the transaction.
+	if msg, err := s.checkRoutes(ctx, a, a.Org, sp, snap); err != nil {
+		var forbidden errDeployForbidden
+		var conflict errDeployConflict
+		switch {
+		case errors.As(err, &forbidden):
+			return failKind(KindForbidden, forbidden.msg)
+		case errors.As(err, &conflict):
+			return failKind(KindConflict, conflict.msg)
+		}
+		return DeployResponse{}, err
+	} else if msg != "" {
+		return fail(msg)
+	}
 	// The app is placed on the nodes granted to its organisation.
 	nodes, err := s.st.Nodes(ctx, a.Org)
 	if err != nil {
@@ -573,6 +590,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	ingID := ingressNodeID(snap, plat)
+	// Its routes to the ingress host have their fragment there, with no
+	// container when the app runs none there.
+	routesFragment(sp, ingID, frags)
 	msg, err = s.checkExposed(ctx, s.st, a, all, snap, sp, frags, nodes, ingID)
 	if err != nil {
 		return DeployResponse{}, err
@@ -788,6 +808,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return errDeployInvalid{msg}
 		}
 		if msg, err := s.allowRefusal(ctx, tx, txs, sp, ingID); err != nil {
+			return err
+		} else if msg != "" {
+			return errDeployInvalid{msg}
+		}
+		// An operator's flag taken away, or a setting saved that takes a
+		// route's port, since the check above.
+		if msg, err := s.checkRoutesIn(ctx, tx, a, a.Org, sp, cur); err != nil {
 			return err
 		} else if msg != "" {
 			return errDeployInvalid{msg}

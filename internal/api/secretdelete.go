@@ -47,7 +47,7 @@ const (
 	UseRun      = "run"      // a run that waits to start
 	UseApproval = "approval" // an agent's request that waits for approval
 	UseTunnel   = "tunnel"   // the box's Cloudflare tunnel
-	UseGate     = "gate"     // a service's expose.allow, as a gate token
+	UseGate     = "gate"     // a service's expose.allow or a route's allow (Name routes.<name>), as a gate token
 	UseUnknown  = "unknown"  // a stored spec can't be read
 )
 
@@ -260,9 +260,14 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 	// A gate token: its hashes go with the secret, so the gate refuses it
 	// at once; the next deploy is refused without it.
 	gates := gateUses(&cur, name)
-	for _, sn := range gates {
-		u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: sn,
-			Text: "service " + code(sn) + "'s gate, as a token of " + code(sn+".expose.allow")})
+	for _, g := range gates {
+		if g.route != "" {
+			u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: "routes." + g.route,
+				Text: "route " + code(g.route) + "'s gate, as a token of " + code(g.path())})
+			continue
+		}
+		u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: g.service,
+			Text: "service " + code(g.service) + "'s gate, as a token of " + code(g.path())})
 	}
 	older := false
 	for _, sn := range slices.Sorted(maps.Keys(was.Services)) {
@@ -303,8 +308,8 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 	}
 	if len(gates) > 0 {
 		paths := make([]string, len(gates))
-		for i, sn := range gates {
-			paths[i] = code(sn + ".expose.allow")
+		for i, g := range gates {
+			paths[i] = code(g.path())
 		}
 		u.after = append(u.after, "The gate of "+joinAnd(paths)+" refuses the token from the moment it is deleted; the other entries of its list stay. "+
 			"The next deploy is refused until the token is set again or the entry is removed from the list.")

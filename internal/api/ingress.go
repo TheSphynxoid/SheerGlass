@@ -184,12 +184,17 @@ func ingressNodeID(snap *settings.Snapshot, nodes []store.Node) string {
 }
 
 // hostedRoute is a route with the organisation and app that own it and the
-// network its upstream container is on.
+// network its upstream container is on ("" for a route to the ingress
+// host, which joins none). host is the name of a route to the ingress host
+// (spec.App.Routes), "" for a service's; closed is the word of why such a
+// route is closed (hostroutes.go), "" when it is served.
 type hostedRoute struct {
 	org     string
 	app     string
 	route   ingress.Route
 	network string
+	host    string
+	closed  string
 }
 
 // nodeRoutes lists the routes of every app of all's organisation with a
@@ -207,7 +212,7 @@ type hostedRoute struct {
 // routes have no upstream, and compose, which refuses such an app, never gets
 // them.
 func nodeRoutes(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
-	return nodeRoutesAs(ctx, st, all, nodeID, skip, true)
+	return nodeRoutesAs(ctx, st, all, nodeID, skip, true, nil)
 }
 
 // nodeRoutesAs is nodeRoutes for a node whose agent can rename a running
@@ -216,7 +221,11 @@ func nodeRoutes(ctx context.Context, st *store.Store, all *store.Scoped, nodeID,
 // (keepOldNames), never the new one nothing runs under, and no fallback;
 // for one that can, a container with a pending rename is dialled by its
 // new name with its old one as the route's Fallback.
-func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
+//
+// An app's routes to the ingress host (spec.App.Routes) come with its
+// services' (hostRoutesOf): with hr, each dials sg-edge's gateway or is
+// closed with its word; with hr nil (the checks), the domains alone.
+func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string, renames bool, hr *hostRouting) ([]hostedRoute, error) {
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
 	}
@@ -334,6 +343,7 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			}
 			out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0]})
 		}
+		out = append(out, hostRoutesOf(all.Org(), app, a, hr)...)
 	}
 	return out, nil
 }
@@ -417,6 +427,9 @@ func (s *Service) checkExposed(ctx context.Context, tx *store.Store, by Actor, a
 		names[n.ID] = n.Name
 	}
 	for _, e := range exps {
+		if e.HostRoute != "" {
+			continue // the ingress node's own host: placed nowhere
+		}
 		for nodeID, f := range frags {
 			if nodeID == ingID {
 				continue

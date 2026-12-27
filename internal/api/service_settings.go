@@ -180,6 +180,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := s.checkVerifyPortSave(req.Values, proposed.Ingress); err != nil {
 		return SettingsResult{}, err
 	}
+	if err := s.checkRoutePortSave(ctx, a.Org, req.Values, proposed); err != nil {
+		return SettingsResult{}, err
+	}
 	if crossesBoundary(req.Values) {
 		// Checked again under boundaryMu, with the save.
 		if err := s.settingsBoundary(ctx, a.Org, req.Values, cur, proposed); err != nil {
