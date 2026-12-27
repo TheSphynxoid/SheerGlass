@@ -526,6 +526,29 @@ func TestRouteTokenIsVerified(t *testing.T) {
 	if !named {
 		t.Errorf("the deletion plan does not name the route's gate: %+v", p.Uses)
 	}
+	// Setting the token replaces the route's MAC at once; deleting it takes
+	// the route's entry away at once.
+	const next = "n3w-gate-t0ken-0123456789abcdef0123456789"
+	if _, err := svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
+		t.Fatal(err)
+	}
+	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+		t.Error("setting the token did not replace the route's MAC at once")
+	}
+	p, err = svc.PlanDeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", p.Digest); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
+		t.Error("the deleted token still opens the route")
+	}
+	if _, conf := caddyOf(t, a); strings.Contains(conf, `"`+gateEdge+`:9100"`) && !strings.Contains(conf, `"`+gateEdge+`:702"`) {
+		t.Errorf("the route is open without its verifier:\n%s", conf)
+	}
 }
 
 // The fragment a route keeps on the ingress node places nothing: an app
@@ -609,5 +632,54 @@ func TestRouteRecreatesNothing(t *testing.T) {
 		if now := hashes(); !reflect.DeepEqual(now, before) {
 			t.Errorf("after %q the containers changed:\n%v\nwant\n%v", y, now, before)
 		}
+	}
+}
+
+// A route's domain and another organisation's are refused alike both ways:
+// another organisation can't take a route's host, and a route can't take a
+// host assigned to another organisation, used or not.
+func TestRouteDomainAcrossOrganisations(t *testing.T) {
+	ctx := context.Background()
+	f, acme := twoOrgs(t, true)
+	svc := f.srv.Service()
+	svc.edgeGW.note(f.nodeID, edgeGateway, edgeGatewaysOf(config.DefaultEdgeSubnet))
+	deployAs(t, f, org, "office", routedSpec("back.example.com", 9100), nil)
+	deployAs(t, f, acme.ID, "shop", acmeShopSpec, nil)
+
+	taken := strings.Replace(acmeShopSpec, "shop.acme.test", "back.example.com", 1)
+	_, err := svc.Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "shop", DeployRequest{Spec: taken})
+	if err == nil || !strings.Contains(err.Error(), "back.example.com") || strings.Contains(err.Error(), "office") || strings.Contains(err.Error(), "route") {
+		t.Errorf("acme taking the route's host: %v", err)
+	}
+	for _, host := range []string{"shop.acme.test", "other.acme.test"} {
+		_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: routedSpec(host, 9100)})
+		if err == nil || !strings.Contains(err.Error(), host) {
+			t.Errorf("a route on acme's host %s: %v", host, err)
+		}
+	}
+	if conf, _ := caddyConf(t, f); !strings.Contains(conf, `"`+edgeGateway+`:9100"`) || strings.Contains(conf, "acme.test\"],\"handle\":[{\"handler\":\"reverse_proxy\",\"upstreams\":[{\"dial\":\""+edgeGateway) {
+		t.Errorf("the route or acme's host moved:\n%s", conf)
+	}
+}
+
+// In direct mode the box serves a route's domain itself, as a service's:
+// sg-caddypublic takes it, and sg-caddy dials the ingress host's port.
+func TestDirectModeServesARoute(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	svc := f.srv.Service()
+	dns.set("back.example.test", boxAddr)
+	if _, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: routedSpec("back.example.test", 9100)}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(directServed(t, f), "back.example.test") {
+		t.Errorf("sg-caddypublic serves %v, not the route's domain", directServed(t, f))
+	}
+	gw, ok := svc.edgeGW.get(f.nodeID)
+	if !ok {
+		t.Fatal("no gateway")
+	}
+	if conf, _ := caddyConf(t, f); !strings.Contains(conf, `"`+gw.String()+`:9100"`) {
+		t.Errorf("sg-caddy does not dial the host's port:\n%s", conf)
 	}
 }
