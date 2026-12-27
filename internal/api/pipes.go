@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 
@@ -327,7 +326,7 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		return memberErr("fill secret", err)
 	}
 	if msg := s.regated(ctx, filled[0], filled[1], gate); msg != "" {
-		log.Printf("sheerglassd: api: the fill-in of %s/%s: %s", filled[0], filled[1], msg)
+		return serviceErr(KindUnavailable, "the secret %s of %s is set, and %s", filled[1], filled[0], msg)
 	}
 	return nil
 }

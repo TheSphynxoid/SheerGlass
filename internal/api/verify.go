@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -467,6 +468,9 @@ const (
 	GateNoNodeKey      = "no-node-key"
 	GatePortClash      = "verify-port-clash"
 	GateGatewayUnknown = "gateway-unknown"
+	// The words of one app's gate, which the server closed itself.
+	GateClosedUntilDeploy = "closed-until-deploy"
+	GateTokenNotAdmitted  = "token-not-admitted"
 )
 
 // gateProblem is the gate word of why node nodeID can't check tokens, read
@@ -509,62 +513,145 @@ var gateWords = map[string]string{
 	GateGatewayUnknown: "the ingress node has not reported sg-edge's gateway, where its verifier listens, since the server started; it does at its next report",
 }
 
+// appGateWords are what WarnGateClosed says of the words of one app's
+// gate, which the server closed itself.
+var appGateWords = map[string]string{
+	GateClosedUntilDeploy: "a token of it was set while its record on the ingress node, or its deployed spec, couldn't be read, so SheerGlass closed its gate there; deploy the app again to open it",
+	GateTokenNotAdmitted:  "a token its list names is not admitted: its secret was deleted, or set to a value that can be no token, or set while the verifier key couldn't be read; set it again (`sheerglass secret set`)",
+}
+
+// appGate is one app's gate word (gateClosed).
+type appGate struct{ app, word string }
+
 // gateClosed is, for the apps of sc whose fragment on the box's ingress
-// node holds a verifier table (their lists have a token), the gate word of
-// why those lists answer the fixed 403, and the ingress node: "" when they
-// can be checked, or no app of sc has such a list. Only app is read unless
-// app is "".
-func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) (word, ingID string, apps []string, err error) {
+// node holds a verifier table (their lists have a token) or whose gate
+// there the server closed (verify_closed), each one's gate word when its
+// gate refuses what its lists name, with the box's ingress node:
+//   - the node's word (gateProblem) when the node can't check tokens;
+//   - closed-until-deploy for a gate the server closed;
+//   - token-not-admitted when a token of the deployed lists has no entry.
+//
+// Only app is read unless app is "".
+func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) (ingID string, closed []appGate, err error) {
 	box, ingID, err := s.boxIngress(ctx, s.st)
 	if err != nil || ingID == "" {
-		return "", "", nil, err
+		return "", nil, err
 	}
 	var rows []fragmentRow
 	if app != "" {
-		rows, err = readableRows(appFragmentRows(ctx, sc, app))
+		rows, err = appFragmentRows(ctx, sc, app)
 	} else {
-		rows, err = readableRows(fragmentRows(ctx, sc))
+		rows, err = fragmentRows(ctx, sc)
 	}
 	if err != nil {
-		return "", "", nil, err
+		return "", nil, err
 	}
+	type gated struct {
+		app    string
+		closed bool
+		f      *model.Assignment
+	}
+	var gs []gated
 	for _, r := range rows {
-		var f model.Assignment
-		if r.node != ingID || json.Unmarshal([]byte(r.fragment), &f) != nil || f.Verify == nil {
+		if r.node != ingID {
 			continue
 		}
-		apps = append(apps, r.app)
+		if r.verifyClosed {
+			gs = append(gs, gated{app: r.app, closed: true})
+			continue
+		}
+		var f model.Assignment
+		if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil || f.Verify == nil {
+			continue
+		}
+		gs = append(gs, gated{app: r.app, f: &f})
 	}
-	if len(apps) == 0 {
-		return "", "", nil, nil
+	if len(gs) == 0 {
+		return "", nil, nil
 	}
 	_, keyState, err := s.verifierKeyState(ctx, ingID)
 	if err != nil {
-		return "", "", nil, err
+		return "", nil, err
 	}
-	if word, err = s.gateProblem(ctx, s.st, ingID, box.Ingress, keyState); err != nil || word == "" {
-		return "", "", nil, err
+	node, err := s.gateProblem(ctx, s.st, ingID, box.Ingress, keyState)
+	if err != nil {
+		return "", nil, err
 	}
-	return word, ingID, apps, nil
+	for _, g := range gs {
+		switch {
+		case g.closed:
+			closed = append(closed, appGate{g.app, GateClosedUntilDeploy})
+		case node != "":
+			closed = append(closed, appGate{g.app, node})
+		case tokenNotAdmitted(ctx, sc, g.app, g.f):
+			closed = append(closed, appGate{g.app, GateTokenNotAdmitted})
+		}
+	}
+	return ingID, closed, nil
+}
+
+// tokenNotAdmitted reports whether a token entry of app's deployed lists
+// has no entry in f, its fragment on the ingress node. A spec that can't
+// be read tells nothing.
+func tokenNotAdmitted(ctx context.Context, sc *store.Scoped, app string, f *model.Assignment) bool {
+	raw, _, err := sc.LatestSpec(ctx, app)
+	if err != nil {
+		return false
+	}
+	sp, err := effectiveSpec(ctx, sc, app, raw)
+	if err != nil {
+		return false
+	}
+	for _, e := range ingress.ExposedDomains(sp) {
+		for _, en := range sp.Services[e.Service].Expose.Allow {
+			if en.Token == "" {
+				continue
+			}
+			h := gateHeader(en)
+			if !slices.ContainsFunc(f.Verify.Routes[e.Route.Domain], func(v model.VerifyEntry) bool {
+				return v.Secret == en.Token && v.Header == h
+			}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gateClosedWarnings are the WarnGateClosed warnings of sc's apps (only
 // app's unless app is ""), and the gate word is set on the ingress node
-// in nodes.
+// in nodes: the node's own when it can't check tokens, else one app's
+// (closed-until-deploy before token-not-admitted).
 func (s *Service) gateClosedWarnings(ctx context.Context, sc *store.Scoped, app string, nodes []NodeStatus) ([]Warning, error) {
-	word, ingID, apps, err := s.gateClosed(ctx, sc, app)
-	if err != nil || word == "" {
+	ingID, closed, err := s.gateClosed(ctx, sc, app)
+	if err != nil || len(closed) == 0 {
 		return nil, err
+	}
+	rank := func(w string) int {
+		switch w {
+		case GateTokenNotAdmitted:
+			return 0
+		case GateClosedUntilDeploy:
+			return 1
+		}
+		return 2
+	}
+	word := ""
+	var out []Warning
+	for _, c := range closed {
+		if word == "" || rank(c.word) > rank(word) {
+			word = c.word
+		}
+		msg := fmt.Sprintf("The services of %s whose expose.allow has a token answer 403 to every request (%s): %s", c.app, c.word, gateWords[c.word])
+		if w, ok := appGateWords[c.word]; ok {
+			msg = fmt.Sprintf("The gate of %s refuses tokens its expose.allow names (%s): %s", c.app, c.word, w)
+		}
+		out = append(out, Warning{Kind: WarnGateClosed, Key: c.app, Message: msg})
 	}
 	for i := range nodes {
 		if nodes[i].ID == ingID {
 			nodes[i].Gate = word
 		}
-	}
-	var out []Warning
-	for _, a := range apps {
-		out = append(out, Warning{Kind: WarnGateClosed, Key: a,
-			Message: fmt.Sprintf("The services of %s whose expose.allow has a token answer 403 to every request (%s): %s", a, word, gateWords[word])})
 	}
 	return out, nil
 }
@@ -648,50 +735,53 @@ func gateUses(a *spec.App, name string) []string {
 // gateOutcome is what regate did to a token's entries: how many it made
 // the value's (admitted) or took out (removed), and why a value was not
 // admitted: refused (the value can be no token), noKey (the ingress
-// node's verifier key can't be read), damaged (the app's fragment there
-// can't be read, so its carried entries were closed). nodes are those
-// whose fragments changed; paths the lists that name the token.
+// node's verifier key can't be read). damaged and specUnread say that the
+// app's gate on a node was closed until its next deploy (verify_closed),
+// as its record there can't be read, or its deployed spec can't, on a set.
+// nodes are those whose fragments changed; paths the lists that name the
+// token.
 type gateOutcome struct {
-	admitted, removed int
-	refused           string
-	noKey, damaged    bool
-	nodes             []string
-	paths             []string
+	admitted, removed   int
+	refused             string
+	noKey               bool
+	damaged, specUnread bool
+	nodes               []string
+	paths               []string
 }
 
-// notice is what a set (deleted false) or a deletion says of o, for the
-// secret name of app: what happened, never more. "" when no gate names it
-// and nothing changed.
-func (o gateOutcome) notice(app, name string, deleted bool) string {
-	if len(o.paths) == 0 && len(o.nodes) == 0 {
-		return ""
+// notice is what a set of the secret name of app says of o: what
+// happened, never more; "" when no gate names it and nothing changed.
+func (o gateOutcome) notice(app, name string) string {
+	closedWhy := ""
+	switch {
+	case o.damaged:
+		closedWhy = "its record on the ingress node can't be read"
+	case o.specUnread:
+		closedWhy = "its deployed spec can't be read"
 	}
-	what := name + " is a gate token"
-	if len(o.paths) > 0 {
-		what += " of " + strings.Join(o.paths, ", ")
+	if len(o.paths) == 0 {
+		if closedWhy == "" {
+			return ""
+		}
+		// The spec can't be read: whether a list names the secret isn't
+		// known, so nothing calls it a gate token.
+		return fmt.Sprintf("%s is set; %s's gate on the ingress node is closed until the app is deployed again, as %s", name, app, closedWhy)
 	}
 	var parts []string
 	switch {
-	case deleted && (o.removed > 0 || o.damaged):
-		parts = append(parts, "the gate refuses it from now on")
 	case o.admitted > 0:
 		parts = append(parts, "the gate admits the new value from now on, and no longer the old one; no container of "+app+" is recreated")
 	case o.refused != "":
 		parts = append(parts, "the gate does not admit it: "+o.refused+"; it admits no value of "+name+" until one that can be a token is set")
 	case o.noKey:
 		parts = append(parts, "the ingress node's verifier key can't be read, so the gate admits no value of "+name+" until an operator replaces it (`sheerglass platform verifier-key replace <node>`)")
-	case o.damaged:
-		parts = append(parts, "the app's record on the ingress node can't be read, so its gate admits no token until the app is deployed again")
-	case !deleted && len(o.paths) > 0:
+	case closedWhy == "":
 		parts = append(parts, "the gate takes the value at the app's next deploy")
 	}
-	if !deleted && o.admitted > 0 && o.damaged {
-		parts = append(parts, "the app's record on one node can't be read, so the gate there admits no token until the app is deployed again")
+	if closedWhy != "" {
+		parts = append(parts, "the app's gate is closed on a node until the app is deployed again, as "+closedWhy)
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return what + ": " + strings.Join(parts, "; ")
+	return name + " is a gate token of " + strings.Join(o.paths, ", ") + ": " + strings.Join(parts, "; ")
 }
 
 // tokenValueReason is why v can be no gate token, in a few words; "" when
@@ -753,22 +843,39 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 	}
 	sys := s.systemScope(s.settings.DefaultOrg()).In(tx)
 	for _, r := range rows {
+		closeRow := func() error {
+			if r.verifyClosed {
+				return nil
+			}
+			if _, err := in.Q().ExecContext(ctx, `UPDATE app_fragments SET verify_closed=1
+				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
+				sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+				return err
+			}
+			o.nodes = append(o.nodes, r.node)
+			return nil
+		}
 		if r.damaged != nil {
-			if (sp == nil || len(o.paths) > 0) && !r.verifyClosed {
-				if _, err := in.Q().ExecContext(ctx, `UPDATE app_fragments SET verify_closed=1
-					WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
-					sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+			if sp == nil || len(o.paths) > 0 {
+				if err := closeRow(); err != nil {
 					return o, err
 				}
-				o.nodes = append(o.nodes, r.node)
-			}
-			if sp == nil || len(o.paths) > 0 {
 				o.damaged = true
 			}
 			continue
 		}
 		var f model.Assignment
-		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil || f.Verify == nil {
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil || f.Verify == nil || r.verifyClosed {
+			continue
+		}
+		if sp == nil && value != nil && holdsToken(f.Verify, name) {
+			// A set whose deployed lists can't be read: the token's entries
+			// can't be made again, so the app's gate here is closed until
+			// its next deploy, as for a record that can't be read.
+			if err := closeRow(); err != nil {
+				return o, err
+			}
+			o.specUnread = true
 			continue
 		}
 		if !holdsToken(f.Verify, name) && (value == nil || len(o.paths) == 0) {
@@ -857,7 +964,7 @@ func (s *Service) regated(ctx context.Context, app, name string, o gateOutcome) 
 		for _, n := range o.nodes {
 			s.recomposeDue.Store(n, true)
 		}
-		return "the ingress node is not told yet: it is at its next poll, within a minute; until then the gate checks the token as before"
+		return "the ingress node is not told yet: it is at its next poll, within a minute; until then the gate checks the token as before (ask an operator if `sheerglass status` still shows the node behind)"
 	}
 	return ""
 }
@@ -871,10 +978,16 @@ func (s *Service) recomposeDueNode(ctx context.Context, nodeID string) {
 		return
 	}
 	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
-		log.Printf("sheerglassd: api: node %s: its due recompose failed again; it is tried at its next poll: %v", nodeID, err)
+		// A lasting failure is logged at most once a minute.
+		now := s.now()
+		if last, ok := s.recomposeDueLogged.Load(nodeID); !ok || now.Sub(last.(time.Time)) >= time.Minute {
+			s.recomposeDueLogged.Store(nodeID, now)
+			log.Printf("sheerglassd: api: node %s: its due recompose failed again; it is tried at each poll: %v", nodeID, err)
+		}
 		return
 	}
 	s.recomposeDue.Delete(nodeID)
+	s.recomposeDueLogged.Delete(nodeID)
 }
 
 // gateWarning is what a deploy of a, app's spec, says when its lists need

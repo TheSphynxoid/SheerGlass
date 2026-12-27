@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -562,7 +561,7 @@ func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan str
 		return err
 	}
 	if msg := s.regated(ctx, app, name, gate); msg != "" {
-		log.Printf("sheerglassd: api: the deletion of %s/%s: %s", app, name, msg)
+		return serviceErr(KindUnavailable, "the secret %s of %s is deleted, and %s", name, app, msg)
 	}
 	return nil
 }

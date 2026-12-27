@@ -1644,7 +1644,7 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 	if err != nil {
 		return "", err
 	}
-	return joinNotices(gate.notice(app, name, false), s.regated(ctx, app, name, gate)), nil
+	return joinNotices(gate.notice(app, name), s.regated(ctx, app, name, gate)), nil
 }
 
 // joinNotices is a and b in one notice, either of them "".

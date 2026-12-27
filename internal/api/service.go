@@ -154,56 +154,57 @@ type Service struct {
 	boundaryMu sync.Mutex
 	// tunnelMu orders the writes of the box tunnel's routes: each reads
 	// the whole list (tunnelHosts) and sends it, after its own commit.
-	tunnelMu     sync.Mutex
-	serverPin    func() string // Options.ServerPin
-	st           *store.Store
-	log          *audit.Log
-	vault        *secrets.Vault
-	data         data.Driver
-	settings     *settings.Holder
-	ss           *settings.Store
-	newCF        func(settings.Cloudflare, string) ingress.Cloudflare
-	cfOverride   ingress.Cloudflare
-	reschedule   func(org, schedule string) error
-	ignored      []string
-	version      string
-	updatePaths  UpdatePaths
-	atRest       AtRestHost // Options.AtRest
-	tpm          tpmOnce    // atRest.TPM's answer
-	zoneCount    zoneCount  // the encryption page's count of unmanaged zones
-	publicListen string     // Options.PublicListen
-	listen       string     // Options.Listen
-	updateMu     sync.Mutex
-	releaseHTTP  *http.Client
-	latestCache  latestCache
-	poll         time.Duration
-	wake         *notifier
-	copies       *copyTable       // pending copy-outs (copy.go)
-	copyWait     time.Duration    // how long a copy-out waits for its node (0: 60 s); tests shorten it
-	copyIdle     time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
-	logReads     *logsTable       // pending node log reads (nodelogs.go)
-	logsWait     time.Duration    // how long a log read waits for each node (0: 60 s); tests shorten it
-	logsRecheck  time.Duration    // how often a followed log stream checks its principal again (0: 5 s); tests shorten it
-	followEvery  time.Duration    // how often a log follow checks the app's nodes (0: 10 s); tests shorten it
-	followBase   time.Duration    // a log follow's first re-ask delay, its backoff's base (0: 10 s); tests shorten it
-	followMu     sync.Mutex       // guards followsOpen
-	followsOpen  map[string]int   // open log follows by org, guarded by followMu (logfollow.go)
-	follow       followers        // agents' versions, and the one asked to follow
-	challenges   keyChallenges    // key-rotation challenges (keyproof.go)
-	edgeGW       reportedGateways // nodes' reported sg-edge gateways (publiclocal.go)
-	publicAct    *PublicActivity  // Options.PublicActivity
-	publicWatch  atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
-	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
-	damagedSeen  sync.Map         // damaged records already logged (damaged.go)
-	recomposeDue sync.Map         // node id -> true: a change to it could not be composed; its next poll does (verify.go)
-	renames      renameState      // the prefix rename's lock and sends (rename.go)
-	renameWake   chan struct{}    // Options.RenameWake
-	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
-	clock        func() time.Time // Options.Now; nil means time.Now (now)
-	hashSem      chan struct{}    // argon2id slots (signin.go)
-	nameKey      [32]byte         // keys the counts of names no account has (unknownSubject); memory only
-	strangers    strangerQueues   // the codes from new places, by account and listener (strangers.go)
-	plainSeen    sync.Map         // node id -> whether its last poll was plain HTTP from elsewhere (notePlainHTTP)
+	tunnelMu           sync.Mutex
+	serverPin          func() string // Options.ServerPin
+	st                 *store.Store
+	log                *audit.Log
+	vault              *secrets.Vault
+	data               data.Driver
+	settings           *settings.Holder
+	ss                 *settings.Store
+	newCF              func(settings.Cloudflare, string) ingress.Cloudflare
+	cfOverride         ingress.Cloudflare
+	reschedule         func(org, schedule string) error
+	ignored            []string
+	version            string
+	updatePaths        UpdatePaths
+	atRest             AtRestHost // Options.AtRest
+	tpm                tpmOnce    // atRest.TPM's answer
+	zoneCount          zoneCount  // the encryption page's count of unmanaged zones
+	publicListen       string     // Options.PublicListen
+	listen             string     // Options.Listen
+	updateMu           sync.Mutex
+	releaseHTTP        *http.Client
+	latestCache        latestCache
+	poll               time.Duration
+	wake               *notifier
+	copies             *copyTable       // pending copy-outs (copy.go)
+	copyWait           time.Duration    // how long a copy-out waits for its node (0: 60 s); tests shorten it
+	copyIdle           time.Duration    // how long a copy's peer may stall (0: 2 min); tests shorten it
+	logReads           *logsTable       // pending node log reads (nodelogs.go)
+	logsWait           time.Duration    // how long a log read waits for each node (0: 60 s); tests shorten it
+	logsRecheck        time.Duration    // how often a followed log stream checks its principal again (0: 5 s); tests shorten it
+	followEvery        time.Duration    // how often a log follow checks the app's nodes (0: 10 s); tests shorten it
+	followBase         time.Duration    // a log follow's first re-ask delay, its backoff's base (0: 10 s); tests shorten it
+	followMu           sync.Mutex       // guards followsOpen
+	followsOpen        map[string]int   // open log follows by org, guarded by followMu (logfollow.go)
+	follow             followers        // agents' versions, and the one asked to follow
+	challenges         keyChallenges    // key-rotation challenges (keyproof.go)
+	edgeGW             reportedGateways // nodes' reported sg-edge gateways (publiclocal.go)
+	publicAct          *PublicActivity  // Options.PublicActivity
+	publicWatch        atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
+	sealChecked        sealChecks       // nodes found sealed in full (sealing.go)
+	damagedSeen        sync.Map         // damaged records already logged (damaged.go)
+	recomposeDue       sync.Map         // node id -> true: a change to it could not be composed; its next poll does (verify.go)
+	recomposeDueLogged sync.Map         // node id -> time.Time its due recompose's failure was last logged
+	renames            renameState      // the prefix rename's lock and sends (rename.go)
+	renameWake         chan struct{}    // Options.RenameWake
+	unchecked          uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
+	clock              func() time.Time // Options.Now; nil means time.Now (now)
+	hashSem            chan struct{}    // argon2id slots (signin.go)
+	nameKey            [32]byte         // keys the counts of names no account has (unknownSubject); memory only
+	strangers          strangerQueues   // the codes from new places, by account and listener (strangers.go)
+	plainSeen          sync.Map         // node id -> whether its last poll was plain HTTP from elsewhere (notePlainHTTP)
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.
 	pwChecks, pwEvaluated, pwHashes atomic.Int64

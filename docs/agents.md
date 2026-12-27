@@ -549,7 +549,8 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   later (its agent rolled back below v0.21.0, its keys lost, a port clash),
   those services answer 403, and `status` and the app's page warn
   `gate-closed`, naming the cause in parentheses; the node's `gate` field
-  holds the same word.
+  holds the same word. The same warning names a gate that refuses a token
+  of one app: `token-not-admitted` or `closed-until-deploy`.
 - `--no-wait` returns once the deploy is queued; `--timeout` bounds the wait
   (10m by default).
 - `sheerglass redeploy <app>` rolls the app out again with the latest
@@ -3381,7 +3382,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
 | A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
-| `sheerglass status` warns `gate-closed` | The word in parentheses says why the services with a token in `expose.allow` answer 403: `agent-too-old` (upgrade the ingress node's agent), `no-node-key` (restart its agent), `verifier-key-unreadable` or `verifier-key-missing` (tell an operator: look for the damage first, then `sheerglass platform verifier-key replace <node>`), `verify-port-clash` (set `ingress.verify_port` to a free port), `gateway-unknown` (the node reports it at its next report) |
+| `sheerglass status` warns `gate-closed` | The word in parentheses says why the services with a token in `expose.allow` answer 403: `agent-too-old` (upgrade the ingress node's agent), `no-node-key` (restart its agent), `verifier-key-unreadable` or `verifier-key-missing` (tell an operator: look for the damage first, then `sheerglass platform verifier-key replace <node>`), `verify-port-clash` (set `ingress.verify_port` to a free port), `gateway-unknown` (the node reports it at its next report); for one app, `closed-until-deploy` (SheerGlass closed its gate as a token changed while its record or spec couldn't be read: deploy it again) or `token-not-admitted` (a token its list names was deleted or set to a value that can be no token: set it again) |
 | A node's Docker disk stays full | `sheerglass platform cleanup` (what the last runs removed, and why the rest was kept), `journalctl -u sheerglass-agent` on the node |
 | `sheerglassd` says `this database was written by a newer SheerGlass` | An older binary is on a newer release's database; nothing was changed. Run the newer release, or `sheerglass rollback` (it puts the older release's database back too) |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |

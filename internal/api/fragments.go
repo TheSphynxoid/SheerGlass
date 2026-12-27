@@ -572,6 +572,13 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
 			}
+			// A gate the server closed for the app (a token set or deleted
+			// while this record or its spec couldn't be read) stays closed
+			// until its next deploy, whether or not the record opens now:
+			// its hashes may be of a value that is no longer the token.
+			if r.verifyClosed {
+				f.Verify = nil
+			}
 			if r.carried {
 				s.logDamaged(org, r)
 				for i := range f.Containers {

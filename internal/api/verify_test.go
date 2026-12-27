@@ -977,10 +977,17 @@ func TestVerifyPortSaveClashRefused(t *testing.T) {
 // and that the route is the fixed 403.
 func wantGateClosed(t *testing.T, f *fixture, app, domain, word string) {
 	t.Helper()
-	ctx := context.Background()
 	if r := ingressRoutes(t, f)[domain]; !r.Closed {
 		t.Errorf("the route is %+v, want it closed", r)
 	}
+	wantGateWord(t, f, app, word)
+}
+
+// wantGateWord checks that Status and the app's own page say word of
+// app's gate, and the node's status carries it.
+func wantGateWord(t *testing.T, f *fixture, app, word string) {
+	t.Helper()
+	ctx := context.Background()
 	st, err := f.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)
