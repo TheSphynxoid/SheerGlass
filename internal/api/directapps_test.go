@@ -1221,3 +1221,23 @@ func TestDirectNamesFileIsPruned(t *testing.T) {
 		t.Errorf("the file keeps %v, want %v", got, want)
 	}
 }
+
+// A name's IPv4 and IPv6 addresses are looked up at once, not one after
+// the other: each lookup here answers only once the other has begun.
+func TestDirectFamiliesLookedUpAtOnce(t *testing.T) {
+	started := map[string]chan struct{}{"ip4": make(chan struct{}), "ip6": make(chan struct{})}
+	other := map[string]string{"ip4": "ip6", "ip6": "ip4"}
+	s := &Service{directLookup: func(ctx context.Context, network, _ string) ([]netip.Addr, error) {
+		close(started[network])
+		select {
+		case <-started[other[network]]:
+			return []netip.Addr{boxAddr}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	v4, v6 := s.lookFamilies(t.Context(), "shop.example.test")
+	if !v4.told || !v6.told {
+		t.Errorf("told %v and %v: the families were looked up one after the other", v4.told, v6.told)
+	}
+}

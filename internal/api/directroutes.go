@@ -158,7 +158,7 @@ type family struct {
 	told  bool
 }
 
-// lookFamilies looks host's IPv4 and IPv6 addresses up apart.
+// lookFamilies looks host's IPv4 and IPv6 addresses up apart, at once.
 func (s *Service) lookFamilies(ctx context.Context, host string) (v4, v6 family) {
 	one := func(network string) family {
 		lctx, cancel := context.WithTimeout(ctx, directLookTimeout)
@@ -173,7 +173,15 @@ func (s *Service) lookFamilies(ctx context.Context, host string) (v4, v6 family)
 		}
 		return family{}
 	}
-	return one("ip4"), one("ip6")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		v6 = one("ip6")
+	}()
+	v4 = one("ip4")
+	wg.Wait()
+	return v4, v6
 }
 
 // verdict is what a name's families tell against box, the hostname's
