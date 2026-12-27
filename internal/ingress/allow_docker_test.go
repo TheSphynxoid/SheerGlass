@@ -80,6 +80,8 @@ type allowReq struct {
 	Raw bool `json:"raw,omitempty"`
 	// NoFollow answers a redirect itself, its Location in the answer.
 	NoFollow bool `json:"no_follow,omitempty"`
+	// SNI is the TLS server name of an https request; the Host when "".
+	SNI string `json:"sni,omitempty"`
 }
 
 type allowResp struct {
@@ -129,7 +131,11 @@ func doAllowReq(q allowReq) allowResp {
 	if req.URL.Scheme == "https" {
 		// The SNI is the Host; the certificate is from Caddy's internal
 		// issuer, which the test trusts by reading its names (Names).
-		c.Transport = &http.Transport{TLSClientConfig: &tls.Config{ServerName: req.Host, InsecureSkipVerify: true}}
+		sni := req.Host
+		if q.SNI != "" {
+			sni = q.SNI
+		}
+		c.Transport = &http.Transport{TLSClientConfig: &tls.Config{ServerName: sni, InsecureSkipVerify: true}}
 	}
 	if q.NoFollow {
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

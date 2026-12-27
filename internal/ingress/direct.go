@@ -123,8 +123,8 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 //     proxies the hostname to upstream ("<gateway>:<port>", the public
 //     listener) and each app domain to sg-caddy (CaddyName on sg-edge).
 //     Automatic HTTPS stays on: Caddy obtains and renews a certificate for
-//     each of its hosts (HTTP-01, or DNS-01 through Cloudflare with dns01)
-//     and keeps no other. Its own redirect server is off, since :80 is
+//     each of its hosts (HTTP-01, or for the hostname DNS-01 through
+//     Cloudflare with dns01) and keeps no other. Its own redirect server is off, since :80 is
 //     explicit. The TLS policy answers only its hosts' SNI, and
 //     strict_sni_host refuses a Host that differs from the SNI. Only
 //     HTTP/1.1 and HTTP/2 are spoken: HTTP/3 would need 443/udp, which is
@@ -146,9 +146,13 @@ func DirectPlatform(cfg config.IngressConf, org, deployment string, d DirectEntr
 //     timeout that cuts a body, request URIs and headers out of the logs;
 //   - the admin API on the container's loopback (it is the channel of the
 //     watched config); no Docker network reaches it;
-//   - with dns01, the ACME issuer solves DNS challenges for every host
-//     with the cloudflare provider, whose token is the placeholder
+//   - with dns01, the ACME issuer solves the hostname's DNS challenge with
+//     the cloudflare provider, whose token is the placeholder
 //     {env.CF_API_TOKEN}: the value is only in the container's environment.
+//     That token covers the hostname's zone alone (public.dns01_token), so
+//     the app domains are no subjects of that policy: they take Caddy's
+//     default issuer (HTTP-01 on :80, TLS-ALPN-01 on :443), as without
+//     dns01;
 //
 // Without apps it is what it was before direct mode served apps, byte for
 // byte. An app domain that is no plain host (hostname.Valid), the
@@ -251,7 +255,9 @@ func CaddyPublicConfig(hostname, upstream string, dns01 bool, apps []string) ([]
 	}}}
 	if dns01 {
 		httpApp["tls"] = map[string]any{"automation": map[string]any{"policies": []any{map[string]any{
-			"subjects": hosts,
+			// The DNS challenge's token covers the hostname's zone alone:
+			// the app domains take the default issuer's challenges.
+			"subjects": []string{hostname},
 			"issuers": []any{map[string]any{"module": "acme", "challenges": map[string]any{"dns": map[string]any{
 				"provider": map[string]any{"name": "cloudflare", "api_token": "{env." + CFTokenEnv + "}"},
 			}}}},
@@ -274,4 +280,35 @@ func CaddyPublicConfig(hostname, upstream string, dns01 bool, apps []string) ([]
 		return nil, fmt.Errorf("ingress: caddy public config: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// DirectServed is the app domains the stored sg-caddypublic c serves, in
+// its config's order: its TLS policy's names after the public hostname.
+// nil when c is no sg-caddypublic or its config can't be read, so that a
+// caller keeps nothing it can't tell.
+func DirectServed(c model.Container) []string {
+	if c.Name != CaddyPublicName || len(c.Files) != 1 {
+		return nil
+	}
+	var cfg struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Policies []struct {
+						Match struct {
+							SNI []string `json:"sni"`
+						} `json:"match"`
+					} `json:"tls_connection_policies"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if json.Unmarshal(c.Files[0].Content, &cfg) != nil {
+		return nil
+	}
+	srv, ok := cfg.Apps.HTTP.Servers[publicHTTPSServer]
+	if !ok || len(srv.Policies) != 1 || len(srv.Policies[0].Match.SNI) == 0 {
+		return nil
+	}
+	return append([]string{}, srv.Policies[0].Match.SNI[1:]...)
 }

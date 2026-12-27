@@ -83,25 +83,39 @@ func StoredRoutes(c model.Container) ([]Route, error) {
 	return out, nil
 }
 
-// trustedOf is the trusted proxies' ranges of srv, a decoded server.
-func trustedOf(srv map[string]any) ([]string, error) {
-	var trusted []string
+// trustedOf is what the lists of srv, a decoded server, trust: its trusted
+// proxies' ranges, and whether it marks a client on the box (a route that
+// sets insideVar, direct mode's). The mark only refuses: a list read back
+// with it is written again by the next compose with the ranges of then.
+func trustedOf(srv map[string]any) (edgeTrust, error) {
+	var t edgeTrust
 	tp, _ := srv["trusted_proxies"].(map[string]any)
 	ranges, _ := tp["ranges"].([]any)
 	for _, r := range ranges {
 		s, ok := r.(string)
 		if !ok {
-			return nil, errNotOurs
+			return edgeTrust{}, errNotOurs
 		}
-		trusted = append(trusted, s)
+		t.proxies = append(t.proxies, s)
 	}
-	return trusted, nil
+	rs, _ := srv["routes"].([]any)
+	for _, r := range rs {
+		m, _ := r.(map[string]any)
+		handle, _ := m["handle"].([]any)
+		if len(handle) != 1 {
+			continue
+		}
+		if h, _ := handle[0].(map[string]any); h["handler"] == "vars" && h[insideVar] == "1" {
+			t.inside = true
+		}
+	}
+	return t, nil
 }
 
 // readGroup reads domain d's routes rs, and the verifier's address they
 // dial ("" for none); ok is false for a domain routed nowhere (a redirect
 // alone).
-func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route, string, bool, error) {
+func readGroup(d string, rs []any, trusted edgeTrust, loud map[string]any) (Route, string, bool, error) {
 	body := rs
 	// The redirect to https of the public route (HTTPSOnly): not read back.
 	for len(body) > 0 && isRedirect(body[0]) {

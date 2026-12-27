@@ -67,6 +67,31 @@ type CaddyOptions struct {
 	// mode); the zero Addr otherwise. Caddy then trusts it as it trusts
 	// cloudflared. Any other address is refused.
 	DirectProxy netip.Addr
+	// BoxRanges are, with DirectProxy, the pinned ranges of the app
+	// networks on the node: with sg-edge and Docker's default address
+	// pools (dockerPools) they are the client addresses on the box itself,
+	// which pass no ips entry (insideVar). Ignored without DirectProxy.
+	BoxRanges []netip.Prefix
+}
+
+// dockerPools are Docker's default address pools, where an app network
+// that pins no range takes its subnet (and docker0 its own): a client
+// address there is a container on the box.
+var dockerPools = []string{"172.16.0.0/12", "192.168.0.0/16"}
+
+// insideVar is "1" for a request whose client address is on the box itself
+// (direct mode: CaddyConfig's mark route). No ips entry admits it, and the
+// verifier is told it came from no entry (Sg-Via other): such a peer
+// reaches sg-caddypublic through the box's published ports (sg-edge's
+// gateway through Docker's proxy, a container of another network), so the
+// address sg-caddypublic sets for it is the box's, not a visitor's.
+const insideVar = "sg_inside"
+
+// edgeTrust is what a route's list trusts: the entry proxies' ranges
+// (trusted_proxies), and whether a client on the box is marked (insideVar).
+type edgeTrust struct {
+	proxies []string
+	inside  bool
 }
 
 // CaddyConfig is sg-caddy's JSON config. It pins:
@@ -135,6 +160,7 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 		}
 		trusted = append(trusted, netip.PrefixFrom(pub, 32).String())
 	}
+	trust := edgeTrust{proxies: trusted, inside: o.DirectProxy.IsValid()}
 	if o.Verifier != "" && !hostPort(o.Verifier) {
 		return nil, fmt.Errorf("ingress: the verifier %q is not address:port", o.Verifier)
 	}
@@ -147,6 +173,16 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 			"delete": append([]string{"CF-Connecting-IP"}, cloudflareHeaders...),
 		}}},
 	}}
+	if trust.inside {
+		inside, err := boxRanges(o.EdgeSubnet, o.BoxRanges)
+		if err != nil {
+			return nil, err
+		}
+		caddyRoutes = append(caddyRoutes, map[string]any{
+			"match":  []any{map[string]any{"client_ip": map[string]any{"ranges": inside}}},
+			"handle": []any{map[string]any{"handler": "vars", insideVar: "1"}},
+		})
+	}
 	for _, r := range routes {
 		if r.Domain == "" {
 			return nil, fmt.Errorf("ingress: route to %s has no domain", r.Upstream)
@@ -188,7 +224,7 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 			caddyRoutes = append(caddyRoutes, httpsRedirect(r.Domain, tunnel))
 			r.HTTPSOnly = false
 		}
-		caddyRoutes = append(caddyRoutes, routeGroup(r, trusted, o.Verifier)...)
+		caddyRoutes = append(caddyRoutes, routeGroup(r, trust, o.Verifier)...)
 	}
 	caddyRoutes = append(caddyRoutes, map[string]any{
 		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404}},
@@ -241,19 +277,19 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 // routeGroup is the routes of r, in order: its redirect to https
 // (HTTPSOnly), then its proxy, or with a list the list's routes
 // (listRoutes). A Closed route is the fixed 403 alone, whatever else it
-// holds. trusted are the entry proxies' ranges, verifier the
+// holds. trust is what its list trusts (edgeTrust), verifier the
 // verifier's address.
-func routeGroup(r Route, trusted []string, verifier string) []any {
+func routeGroup(r Route, trust edgeTrust, verifier string) []any {
 	if r.Closed {
 		return []any{closedRoute(r.Domain)}
 	}
 	var out []any
 	if r.HTTPSOnly {
-		out = append(out, httpsRedirect(r.Domain, trusted))
+		out = append(out, httpsRedirect(r.Domain, trust.proxies))
 	}
 	proxy := appProxy(r)
 	if r.Allow != nil {
-		return append(out, listRoutes(r, proxy, trusted, verifier)...)
+		return append(out, listRoutes(r, proxy, trust, verifier)...)
 	}
 	return append(out, map[string]any{
 		"match":    []any{map[string]any{"host": []string{r.Domain}}},
@@ -313,6 +349,26 @@ func appProxy(r Route) map[string]any {
 		}}
 	}
 	return proxy
+}
+
+// boxRanges are the client ranges on the box itself in direct mode: the
+// sg-edge subnet edge, Docker's default pools and pinned, the app
+// networks' pinned ranges, each once.
+func boxRanges(edge string, pinned []netip.Prefix) ([]string, error) {
+	e, err := netip.ParsePrefix(edge)
+	if err != nil {
+		return nil, fmt.Errorf("ingress: edge subnet %q: %w", edge, err)
+	}
+	out := append([]string{e.Masked().String()}, dockerPools...)
+	for _, p := range pinned {
+		if !p.IsValid() || p.Bits() == 0 {
+			return nil, fmt.Errorf("ingress: %s is not an app network's range", p)
+		}
+		if s := p.Masked().String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // hostPort reports whether s is container:port, the port 1 to 65535.

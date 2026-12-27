@@ -445,20 +445,48 @@ func TestDirectMarksItsDNS01TokenSecret(t *testing.T) {
 	}
 }
 
-// With DNS-01 the app domains are subjects of the DNS challenge's policy,
-// after the public hostname; with HTTP-01 there is no policy, and Caddy
-// takes each host's certificate by the HTTP challenge on :80.
+// The DNS challenge's token covers the public hostname's zone alone: with
+// DNS-01 only the hostname is a subject of its policy, and the app domains
+// take their certificates by Caddy's default issuer (HTTP-01 on :80, or
+// TLS-ALPN-01 on :443), as with HTTP-01, where there is no policy at all.
 func TestDirectAppDomainsGetTheirCertificates(t *testing.T) {
 	c, _ := direct(t, true, directApps...)
 	pols := decodeCfg(t, c.Files[0].Content)["apps"].(map[string]any)["tls"].(map[string]any)["automation"].(map[string]any)["policies"].([]any)
 	if len(pols) != 1 {
 		t.Fatalf("%d policies", len(pols))
 	}
-	if got := pols[0].(map[string]any)["subjects"]; !jsonEq(got, append([]string{directHost}, directApps...)) {
-		t.Errorf("subjects = %v", got)
+	if got := pols[0].(map[string]any)["subjects"]; !jsonEq(got, []string{directHost}) {
+		t.Errorf("subjects = %v, want the public hostname alone", got)
+	}
+	if bare, _ := direct(t, true); string(bare.Files[0].Content) == string(c.Files[0].Content) {
+		t.Error("the app domains are not served")
 	}
 	h, _ := direct(t, false, directApps...)
 	if _, ok := decodeCfg(t, h.Files[0].Content)["apps"].(map[string]any)["tls"]; ok {
 		t.Error("HTTP-01 has a TLS policy")
+	}
+}
+
+// DirectServed reads the app domains back from a stored sg-caddypublic:
+// what it serves, the public hostname aside; none of another container
+// or of a config that is not sg-caddypublic's.
+func TestDirectServedReadsTheAppsBack(t *testing.T) {
+	c, _ := direct(t, false, directApps...)
+	if got := DirectServed(c); !slices.Equal(got, directApps) {
+		t.Errorf("served %v, want %v", got, directApps)
+	}
+	bare, _ := direct(t, true)
+	if got := DirectServed(bare); len(got) != 0 {
+		t.Errorf("served %v without apps", got)
+	}
+	other := c
+	other.Name = CaddyName
+	if got := DirectServed(other); got != nil {
+		t.Errorf("served %v of sg-caddy", got)
+	}
+	broken := c
+	broken.Files = []model.File{{Path: c.Files[0].Path, Content: []byte("{")}}
+	if got := DirectServed(broken); got != nil {
+		t.Errorf("served %v of a broken config", got)
 	}
 }

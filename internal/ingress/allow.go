@@ -281,7 +281,11 @@ func tokenHeaderDeletes(a *Allow) []string {
 // client address is not an entry proxy's own. The entries of addresses alone come first, in the spec's
 // order: the list admits a request when any entry does, and the verifier
 // decides every token entry (its addresses with them) in one call.
-func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string) []any {
+func listRoutes(r Route, proxy map[string]any, trust edgeTrust, verifier string) []any {
+	trusted := trust.proxies
+	// A client on the box itself (insideVar) is no visitor: refused by
+	// every ips matcher, and no entry's client for the verifier.
+	onBox := map[string]any{"vars": map[string]any{insideVar: []string{"1"}}}
 	a := r.Allow
 	var out []any
 	for _, e := range a.Entries {
@@ -300,7 +304,7 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 				// An entry proxy that sent no client address (or one that
 				// does not parse) leaves its own as the client's: a range
 				// over the edge subnet would hold for it.
-				"not": []any{map[string]any{"client_ip": map[string]any{"ranges": trusted}}},
+				"not": notInside(trust, map[string]any{"client_ip": map[string]any{"ranges": trusted}}, onBox),
 			}},
 			"handle":   []any{proxy},
 			"terminal": true,
@@ -354,7 +358,7 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 			"handle": []any{map[string]any{"handler": "subroute", "routes": []any{
 				map[string]any{"handle": []any{map[string]any{"handler": "vars", verifyVar: "1", viaVar: "other", allowVar: a.decl()}}},
 				map[string]any{
-					"match":  []any{map[string]any{"remote_ip": map[string]any{"ranges": trusted}}},
+					"match":  []any{viaEntry(trust, onBox)},
 					"handle": []any{map[string]any{"handler": "vars", viaVar: "entry"}},
 				},
 				noTokenRoute(a),
@@ -364,6 +368,25 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 		})
 	}
 	return append(out, closedRoute(r.Domain))
+}
+
+// notInside is an ips matcher's not: a client address that is an entry
+// proxy's own (own), and with trust.inside one on the box (onBox).
+func notInside(trust edgeTrust, own, onBox map[string]any) []any {
+	if trust.inside {
+		return []any{own, onBox}
+	}
+	return []any{own}
+}
+
+// viaEntry is the matcher of a request that came through an entry proxy:
+// its peer is one, and with trust.inside its client is not on the box.
+func viaEntry(trust edgeTrust, onBox map[string]any) map[string]any {
+	m := map[string]any{"remote_ip": map[string]any{"ranges": trust.proxies}}
+	if trust.inside {
+		m["not"] = []any{onBox}
+	}
+	return m
 }
 
 // noTokenRoute is the fixed 403, from Caddy, for a request that carries

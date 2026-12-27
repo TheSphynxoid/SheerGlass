@@ -886,7 +886,7 @@ func TestRouteGroupOfAClosedRoute(t *testing.T) {
 		{Domain: "a.example.net", Upstream: "sg-a:80", Closed: true},
 		{Domain: "a.example.net", Upstream: "sg-a:80", HTTPSOnly: true, Closed: true, Allow: allowOf(t, "a.example.net", spec.AllowEntry{Token: "A"})},
 	} {
-		if got := routeGroup(r, []string{"10.0.0.2/32"}, testVerifier); !jsonEq(got, []any{closedRoute("a.example.net")}) {
+		if got := routeGroup(r, edgeTrust{proxies: []string{"10.0.0.2/32"}}, testVerifier); !jsonEq(got, []any{closedRoute("a.example.net")}) {
 			t.Errorf("%+v: %v, want the fixed 403 alone", r, got)
 		}
 	}
