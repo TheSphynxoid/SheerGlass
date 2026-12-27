@@ -1516,9 +1516,15 @@ A route that can't be served answers 403 to every request, never lets one
 through, and `sheerglass status` and the app's page warn `route-closed` with
 a word in parentheses: `gateway-unknown` (the ingress node has not reported
 sg-edge's gateway since `sheerglassd` started: start its agent),
+`gateway-refused` (the ingress node reported as sg-edge's gateway an address
+that is none of `ingress.edge_subnet`'s gateway addresses, so no route dials
+it: check the node; its next report of the real gateway routes it again),
 `port-refused` (a listener of SheerGlass's took the route's port, as a
-changed `listen` would: give the route another port and deploy again) or
-`list-unbuildable` (deploy the app again).
+changed `listen` would: give the route another port and deploy again),
+`list-unbuildable` (deploy the app again), `spec-unreadable` (the app's
+stored spec can't be read, so its routes can't be checked: deploy it again)
+or `outside-box-org` (routes are the box's organisation's alone: take them
+out of the spec and deploy again).
 
 `sheerglass status` warns `public-entry-no-request` when the public entry
 has been on and routed for 10 minutes and no request has reached the

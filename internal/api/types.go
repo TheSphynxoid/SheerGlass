@@ -356,7 +356,8 @@ type NodeStatus struct {
 	// Gate is, on the box's ingress node when the reader's apps have a
 	// list with a token there, why those lists answer the fixed 403: one of
 	// agent-too-old, no-node-key, verifier-key-missing,
-	// verifier-key-unreadable, verify-port-clash, gateway-unknown; or, when
+	// verifier-key-unreadable, verify-port-clash, gateway-unknown,
+	// gateway-refused; or, when
 	// the node checks tokens and one of the reader's apps' gates refuses
 	// one, closed-until-deploy or token-not-admitted. Empty otherwise
 	// (WarnGateClosed says what to do).
