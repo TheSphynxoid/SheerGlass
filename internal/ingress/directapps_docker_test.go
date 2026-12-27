@@ -114,6 +114,12 @@ func (r *rig) directAssignment(routes []ingress.Route, apps bool) *model.Assignm
 	pub.Name = r.publicName()
 	pub.Networks = []string{r.edgeNet, r.outNet()}
 	pub.IPv4 = map[string]string{r.edgeNet: r.publicAddr().String(), r.outNet(): r.sgPublicOut().String()}
+	if r.edgeOnly {
+		// As on a box: on sg-edge alone, so that a published port's
+		// requests come from sg-edge's gateway.
+		pub.Networks = []string{r.edgeNet}
+		pub.IPv4 = map[string]string{r.edgeNet: r.publicAddr().String()}
+	}
 	// Never the host's 80 and 443: 443 on a loopback port of the host
 	// alone, where a request comes from sg-edge's gateway.
 	pub.Ports = []model.PortBinding{{HostIP: "127.0.0.1", HostPort: r.hostPort(), ContainerPort: 443}}
@@ -386,23 +392,31 @@ func TestDirectRefusedNeverReachesTheApp(t *testing.T) {
 // port from sg-edge's gateway, and sg-caddypublic hands sg-caddy that
 // address: it passes no ips entry, not one naming sg-edge's range nor one
 // naming half of every address (0.0.0.0/1), and is no entry's client for a
-// token with ips;
-// a token alone still holds, and an open route is still open.
+// token with ips; a token alone still holds, and an open route is still
+// open. (TestDirectHopKeepsTheClientAddress admits a visitor from outside
+// by the same kind of list.)
 func TestDirectPeerOnTheBoxPassesNoIPs(t *testing.T) {
 	r := newRig(t)
-	r.startDirect(
+	r.edgeOnly = true
+	r.apply(r.directAssignment([]ingress.Route{
+		r.route("open.example.test"),
 		r.gated("edge.example.test", spec.AllowEntry{IPs: []string{r.edgeSubnet}}),
 		r.gated("all.example.test", spec.AllowEntry{IPs: []string{"0.0.0.0/1"}}),
 		r.gated("and.example.test", spec.AllowEntry{IPs: []string{"0.0.0.0/1"}, Token: "GATE"}),
 		r.gated("token.example.test", spec.AllowEntry{Token: "GATE"}),
-	)
+	}, true))
+	testwait.For(r.t, "the fake verifier answering", func() bool {
+		return r.send(r.clientName, allowReq{URL: "http://" + netip.AddrPortFrom(r.verifierAddr(), verifierControl).String() + "/seen"}).Status == http.StatusOK
+	})
 	local := func(host string, headers ...[2]string) allowResp {
 		return doAllowReq(allowReq{URL: fmt.Sprintf("https://127.0.0.1:%d/echo", r.hostPort()), Host: host, Headers: headers})
 	}
 	var s appSaw
-	testwait.For(t, "sg-caddypublic answering on the host's loopback", func() bool {
+	// Until sg-caddy's own reload it takes sg-caddypublic for the client.
+	testwait.For(t, "sg-caddypublic answering on the host's loopback, sg-caddy trusting it", func() bool {
 		resp := local("open.example.test")
-		return resp.Status == http.StatusOK && json.Unmarshal([]byte(resp.Body), &s) == nil
+		return resp.Status == http.StatusOK && json.Unmarshal([]byte(resp.Body), &s) == nil &&
+			s.Headers.Get("Cf-Connecting-Ip") != r.publicAddr().String()
 	})
 	if got := s.Headers.Get("Cf-Connecting-Ip"); got != r.edgeGateway().String() {
 		t.Fatalf("a request on the host's loopback came from %q, want sg-edge's gateway %s: this Docker does not stand in for the box", got, r.edgeGateway())
@@ -422,10 +436,6 @@ func TestDirectPeerOnTheBoxPassesNoIPs(t *testing.T) {
 	}
 	if resp := local("token.example.test", bearer(gate)); resp.Status != http.StatusOK {
 		t.Errorf("a token from the box itself: %+v, want it admitted", resp)
-	}
-	// The visitor, outside, is admitted by the same lists.
-	if resp := r.send(r.visitorName(), r.direct("all.example.test")); resp.Status != http.StatusOK {
-		t.Errorf("the visitor: %+v, want it admitted", resp)
 	}
 }
 

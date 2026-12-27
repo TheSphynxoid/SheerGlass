@@ -166,6 +166,9 @@ type rig struct {
 	caddy, edgeNet, appNet string
 	upstream, clientName   string
 	stranger               string
+	// edgeOnly: the direct rig's sg-caddypublic is on sg-edge alone, as on
+	// a box (directAssignment).
+	edgeOnly bool
 }
 
 func newRig(t *testing.T) *rig {
