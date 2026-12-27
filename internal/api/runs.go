@@ -154,7 +154,7 @@ func (s *Service) serviceHoldsSecrets(ctx context.Context, org, app, service str
 	if err != nil {
 		return true
 	}
-	if sp, err = effectiveApp(sp, ovr); err != nil {
+	if sp, err = listsAside(effectiveApp(sp, ovr)); err != nil {
 		return true
 	}
 	names, err := resolve.SecretEnvNames(sp, ovr, service, func(_, out string) (bool, error) {
@@ -203,7 +203,7 @@ func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (
 	if err != nil {
 		return nil, err
 	}
-	if a, err = effectiveApp(a, ovr); err != nil {
+	if a, err = listsAside(effectiveApp(a, ovr)); err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
 	}
 	nodes, err := s.st.Nodes(ctx, org)

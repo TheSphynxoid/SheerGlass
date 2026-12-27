@@ -598,7 +598,7 @@ func appDomains(ctx context.Context, sc *store.Scoped) (map[string][]string, err
 		if err != nil {
 			return nil, err
 		}
-		a, err := effectiveSpec(ctx, sc, app, raw)
+		a, err := listsAside(effectiveSpec(ctx, sc, app, raw))
 		if err != nil {
 			continue // a spec that no longer parses exposes nothing we can show
 		}

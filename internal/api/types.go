@@ -623,6 +623,12 @@ const (
 	// (RouteGatewayUnknown and the others in hostroutes.go) in parentheses
 	// and what to do.
 	WarnRouteClosed = "route-closed"
+	// WarnAccessUnreadable: the access override of a service of an app
+	// (Key) can't be read, so who may reach it is not known. Its route
+	// keeps the list it was served with, and the app is not deployed
+	// until a person sets the list again or clears it. Message names the
+	// service, the word (access-unreadable) in parentheses and what to do.
+	WarnAccessUnreadable = "access-unreadable"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

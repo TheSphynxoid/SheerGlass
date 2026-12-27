@@ -58,10 +58,11 @@ func (e errUnreadOverride) Unwrap() error { return e.err }
 
 // effectiveApp returns a copy of a with the domain overrides of ovr
 // applied, then the access overrides; a is not changed. A domain override
-// that can't be read is errUnreadOverride, an access override
-// errUnreadAccess. An override whose service is gone or no longer has
-// expose is an error naming the override, as is a domain two services
-// would share.
+// that can't be read is errUnreadOverride. An access override that can't
+// be read is errUnreadAccess, returned with the app, every other part
+// applied (listsAside): only what reads the lists stops at it. An override
+// whose service is gone or no longer has expose is an error naming the
+// override, as is a domain two services would share.
 func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 	out := *a
 	out.Services = maps.Clone(a.Services)
@@ -87,8 +88,9 @@ func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 	}
 	// Who may reach each service, after its domain: a list follows the
 	// service, on whichever host it answers (serviceaccess.go).
-	if err := applyAccess(&out, ovr); err != nil {
-		return nil, err
+	unread := applyAccess(&out, ovr)
+	if unread != nil && unreadAccessOf(unread) == nil {
+		return nil, unread
 	}
 	seen := map[string]string{}
 	for _, sn := range slices.Sorted(maps.Keys(out.Services)) {
@@ -101,6 +103,9 @@ func effectiveApp(a *spec.App, ovr []store.Override) (*spec.App, error) {
 			return nil, fmt.Errorf("services %q and %q are both exposed on domain %q (with the dashboard's domain overrides)", other, sn, e.Domain)
 		}
 		seen[d] = sn
+	}
+	if unread != nil {
+		return &out, unread
 	}
 	return &out, nil
 }
@@ -521,7 +526,7 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 	// The tunnel's routes are rewritten even when neither side leaves a
 	// domain behind (a reset to a file with no domain).
 	var depID string
-	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, true, &depID)
+	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, redeploy{domainChange: true, made: &depID})
 	if h := s.afterDomainRedeploy.Load(); h != nil {
 		err = (*h)(err)
 	}

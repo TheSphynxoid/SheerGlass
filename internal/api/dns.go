@@ -154,7 +154,7 @@ func hostAppsStrictIn(ctx context.Context, sc *store.Scoped) (map[string]string,
 		if err != nil {
 			return nil, fmt.Errorf("app %s: %w", app, err)
 		}
-		a, err := effectiveSpec(ctx, sc, app, raw)
+		a, err := listsAside(effectiveSpec(ctx, sc, app, raw))
 		if err != nil {
 			return nil, &appSpecError{app: app, err: err}
 		}

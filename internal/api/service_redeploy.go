@@ -151,14 +151,16 @@ func (s *Service) PlanRedeploy(ctx context.Context, a Actor, app, deploymentID s
 // secrets. It goes through Deploy's path (the same checks, audit and
 // recompose); deploy.start data gains redeploy_of.
 func (s *Service) Redeploy(ctx context.Context, a Actor, app string, req RedeployRequest) (RedeployResponse, error) {
-	return s.redeployApp(ctx, a, app, req, false, nil)
+	return s.redeployApp(ctx, a, app, req, redeploy{})
 }
 
-// redeployApp is Redeploy; domainChange (a domain change's redeploy) rewrites
-// the tunnel's routes even when the app has no domain before or after.
-func (s *Service) redeployApp(ctx context.Context, a Actor, app string, req RedeployRequest, domainChange bool, made *string) (RedeployResponse, error) {
+// redeployApp is Redeploy with what rd adds (its of and specVersion are
+// set here): a domain change's redeploy rewrites the tunnel's routes even
+// when the app has no domain before or after, and an access change's
+// stores the change with its deployment.
+func (s *Service) redeployApp(ctx context.Context, a Actor, app string, req RedeployRequest, rd redeploy) (RedeployResponse, error) {
 	ctx = a.with(ctx)
-	sc, err := s.scope(ctx, a, deployPerm(domainChange))
+	sc, err := s.scope(ctx, a, deployPerm(rd.domainChange))
 	if err != nil {
 		return RedeployResponse{}, err
 	}
@@ -177,8 +179,8 @@ func (s *Service) redeployApp(ctx context.Context, a Actor, app string, req Rede
 	if err != nil {
 		return RedeployResponse{}, err
 	}
-	res, err := s.deploy(ctx, a, app, DeployRequest{Spec: string(in.spec), Images: in.images, Commit: in.commit},
-		redeploy{of: in.plan.From, specVersion: in.specVersion, domainChange: domainChange, made: made})
+	rd.of, rd.specVersion = in.plan.From, in.specVersion
+	res, err := s.deploy(ctx, a, app, DeployRequest{Spec: string(in.spec), Images: in.images, Commit: in.commit}, rd)
 	if err != nil {
 		return RedeployResponse{}, err
 	}

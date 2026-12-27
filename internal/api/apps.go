@@ -340,6 +340,9 @@ type redeploy struct {
 	// made, when not nil, is given the id of the deployment the deploy
 	// makes as soon as it has one, whether it is stored or not.
 	made *string
+	// access, when not nil, is an access change: the deploy checks and
+	// composes the app with it, and stores it in its transaction.
+	access *accessWrite
 }
 
 // deployPerm is the permission a deploy's handle is scoped with: a domain
@@ -424,6 +427,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	ovr, err := sc.Overrides(ctx, app)
 	if err != nil {
 		return DeployResponse{}, err
+	}
+	if rd.access != nil {
+		var msg string
+		if ovr, msg = rd.access.apply(ovr); msg != "" {
+			return failCode(KindConflict, CodePlanChanged, msg)
+		}
 	}
 	// A stored spec that can't be read is replaced. Nothing is taken as
 	// unchanged since it: each comparison below is with no spec at all, which
@@ -847,6 +856,16 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployForbidden{msg}
 			}
 		}
+		// An access change planned on a list replaced since is refused
+		// with the list as it is now, before the redeploy that replaced
+		// it is seen as a change of the app.
+		if rd.access != nil {
+			if msg, err := rd.access.changedIn(ctx, txs); err != nil {
+				return err
+			} else if msg != "" {
+				return errDeployRetry{msg: msg, code: CodePlanChanged}
+			}
+		}
 		if rd.of != "" {
 			_, latest, err := txs.LatestSpec(ctx, app)
 			if err != nil {
@@ -931,6 +950,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec))
 		if err != nil {
 			return err
+		}
+		// An access change is stored with the deployment that serves it,
+		// before the nodes are composed in this transaction.
+		if rd.access != nil {
+			if err := s.storeAccess(ctx, tx, txs, a, rd.access); err != nil {
+				return err
+			}
 		}
 		if unseen, unseenShown, err = s.unseenMeetsSecrets(ctx, txs, app, sp, seen); err != nil {
 			return err
@@ -1336,7 +1362,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	if a, err = effectiveApp(a, ovr); err != nil {
+	if a, err = listsAside(effectiveApp(a, ovr)); err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
 	}
 	nodes, err := s.st.Nodes(ctx, org)

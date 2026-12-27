@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -306,9 +308,10 @@ func TestFileListDiffersFromOverrideWarns(t *testing.T) {
 	}
 }
 
-// A redeploy that is refused puts back the override it replaced, or none,
-// audited as the change was.
-func TestAccessRevertsWhenTheRedeployIsRefused(t *testing.T) {
+// A deploy refused after its checks stores nothing of the change: the old
+// list is stored and served, and a compose meanwhile (another app's deploy)
+// serves it too, never the list whose deploy was not accepted.
+func TestAccessRefusedDeployLeavesTheOldList(t *testing.T) {
 	f, _ := cfFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
@@ -318,49 +321,164 @@ func TestAccessRevertsWhenTheRedeployIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := snap.Ingress.Node
-	refuse := func() { mustSaveSettings(t, f, map[string]any{"ingress.node": "edge"}, false) }
-	svc.beforeDeployTx.Store(&refuse)
-	if _, err := svc.SetAccess(ctx, owner, "galerie", "caddy", listOf(AccessEntry{IPs: []string{"203.0.113.0/24"}})); err == nil {
-		t.Fatal("set succeeded")
-	}
-	svc.beforeDeployTx.Store(nil)
-	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
-		t.Errorf("overrides = %+v, want none back", o)
-	}
-	clear := auditActions(t, f, "access.clear")
-	if len(clear) != 1 || clear[0].Data["reverted"] != true || clear[0].Target != "galerie/caddy.expose.allow" {
-		t.Errorf("access.clear = %+v", clear)
-	}
-	mustSaveSettings(t, f, map[string]any{"ingress.node": node}, false)
-
+	const domain = "galerie.example.net"
 	if _, err := svc.SetAccess(ctx, owner, "galerie", "caddy", listOf(AccessEntry{IPs: []string{"203.0.113.0/24"}})); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := allApps(f.st, org).Overrides(ctx, "galerie")
-	svc.beforeDeployTx.Store(&refuse)
-	if _, err := svc.SetAccess(ctx, owner, "galerie", "caddy", ServiceAccessRequest{Everybody: true}); err == nil {
-		t.Fatal("set succeeded")
+	sets := len(auditActions(t, f, "access.set"))
+	var served ingress.Route
+	refuse := func() {
+		if _, err := svc.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+			t.Error(err)
+		}
+		served = ingressRoutes(t, f)[domain]
+		mustSaveSettings(t, f, map[string]any{"ingress.node": "edge"}, false)
 	}
+	for _, c := range []struct {
+		name   string
+		change func() error
+	}{
+		{"everybody", func() error {
+			_, err := svc.SetAccess(ctx, owner, "galerie", "caddy", ServiceAccessRequest{Everybody: true})
+			return err
+		}},
+		{"the clear", func() error { _, err := svc.ClearAccess(ctx, owner, "galerie", "caddy"); return err }},
+	} {
+		served = ingress.Route{}
+		svc.beforeDeployTx.Store(&refuse)
+		err := c.change()
+		svc.beforeDeployTx.Store(nil)
+		mustSaveSettings(t, f, map[string]any{"ingress.node": node}, false)
+		if err == nil {
+			t.Fatalf("%s went through", c.name)
+		}
+		if served.Allow == nil || len(served.Allow.Entries) != 1 {
+			t.Errorf("%s: a compose before its deploy was accepted served %+v", c.name, served)
+		}
+		if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != stored[0].Value {
+			t.Errorf("%s: overrides = %+v, want %+v", c.name, o, stored)
+		}
+		if n := len(auditActions(t, f, "access.set")); n != sets {
+			t.Errorf("%s: %d access.set entries, want %d", c.name, n, sets)
+		}
+		if n := len(auditActions(t, f, "access.clear")); n != 0 {
+			t.Errorf("%s: %d access.clear entries", c.name, n)
+		}
+		if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 1 {
+			t.Errorf("%s: afterwards the route is %+v", c.name, r)
+		}
+	}
+}
+
+// servesOnly reports whether r admits requests from prefix alone.
+func servesOnly(r ingress.Route, prefix string) bool {
+	return !r.Closed && r.Allow != nil && len(r.Allow.Entries) == 1 && len(r.Allow.Entries[0].Prefixes) == 1 &&
+		r.Allow.Entries[0].Prefixes[0].String() == prefix && r.Allow.Entries[0].Slot < 0
+}
+
+// routedGateSpec is ipsSpec's app gate with a route to port 9100 of the
+// ingress host: every deploy of it is an operator's.
+func routedGateSpec(domain string) string {
+	return ipsSpec("gate", domain) + "routes:\n  back:\n    domain: back.example.test\n    port: 9100\n"
+}
+
+// Review I1: a change is checked as its deploy is, in full, before anything
+// is stored. A person who may not deploy the app as it would become (a
+// member who is no operator, on an app with routes) is refused; nothing is
+// stored or audited, and no compose serves the list.
+func TestAccessNeedsWhatItsDeployNeeds(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	svc.edgeGW.note(f.nodeID, edgeGateway, edgeGatewaysOf(config.DefaultEdgeSubnet))
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", routedGateSpec(domain), nil)
+	member := Actor{Org: org, Name: "ada", Source: SourceCLI, Access: orgOwnerAccess(org)}
+	_, err := svc.SetAccess(ctx, member, "gate", "web", ServiceAccessRequest{Everybody: true})
+	wantRouteRefused(t, "a member's everybody", err, KindForbidden, "an app with routes is deployed by an operator")
+	if o, _ := allApps(f.st, org).Overrides(ctx, "gate"); len(o) != 0 {
+		t.Errorf("the refused change stored %+v", o)
+	}
+	if es := append(auditActions(t, f, "access.set"), auditActions(t, f, "access.clear")...); len(es) != 0 {
+		t.Errorf("the refused change was audited: %+v", es)
+	}
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 1 {
+		t.Errorf("after the refused change the route is %+v", r)
+	}
+	// The clear is the deploy of the file's list: the member may not either.
+	if _, err := svc.SetAccess(ctx, OwnerActor(org, SourceCLI), "gate", "web", listOf(AccessEntry{IPs: []string{"198.51.100.0/24"}})); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := allApps(f.st, org).Overrides(ctx, "gate")
+	_, err = svc.ClearAccess(ctx, member, "gate", "web")
+	wantRouteRefused(t, "a member's clear", err, KindForbidden, "an app with routes is deployed by an operator")
+	if o, _ := allApps(f.st, org).Overrides(ctx, "gate"); len(o) != 1 || o[0].Value != stored[0].Value {
+		t.Errorf("after the refused clear overrides = %+v", o)
+	}
+	if n := len(auditActions(t, f, "access.clear")); n != 0 {
+		t.Errorf("the refused clear was audited %d times", n)
+	}
+	if r := ingressRoutes(t, f)[domain]; !servesOnly(r, "198.51.100.0/24") {
+		t.Errorf("after the refused clear the route is %+v", r)
+	}
+}
+
+// Review I2: two people change one list at once, both from what they saw.
+// One wins; the other is refused with the list as it is now, and nothing of
+// its change is stored or served: a range one of them took out is never
+// served again.
+func TestAccessChangesMeanwhileOneWins(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := OwnerActor(org, SourceCLI)
+	const domain, office, bad, other = "gate.example.test", "203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"
+	deployAs(t, f, org, "gate", exposedSpec("gate", domain), nil)
+	if _, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(AccessEntry{IPs: []string{office}}, AccessEntry{IPs: []string{bad}})); err != nil {
+		t.Fatal(err)
+	}
+	var first error
+	hook := func() {
+		svc.beforeDeployTx.Store(nil)
+		_, first = svc.SetAccess(ctx, owner, "gate", "web", listOf(AccessEntry{IPs: []string{office}}))
+	}
+	svc.beforeDeployTx.Store(&hook)
+	_, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(AccessEntry{IPs: []string{office}}, AccessEntry{IPs: []string{bad}}, AccessEntry{IPs: []string{other}}))
 	svc.beforeDeployTx.Store(nil)
-	mustSaveSettings(t, f, map[string]any{"ingress.node": node}, false)
-	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != stored[0].Value {
-		t.Errorf("overrides = %+v, want %+v back", o, stored)
+	if first != nil {
+		t.Fatalf("the first change: %v", first)
 	}
-	set := auditActions(t, f, "access.set")
-	if n := len(set); n != 4 || set[n-1].Data["reverted"] != true || set[n-2].Data["entries"] != "everybody" {
-		t.Errorf("access.set = %+v", set)
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Kind != KindConflict || se.Code != CodePlanChanged || !strings.Contains(se.Message, office) ||
+		strings.Contains(se.Message, other) || strings.Contains(se.Message, bad) {
+		t.Errorf("the second change: %v, want refused with the list as it is now", err)
 	}
-	if r := ingressRoutes(t, f)["galerie.example.net"]; r.Allow == nil || len(r.Allow.Entries) != 1 {
-		t.Errorf("the route after the revert is %+v", r)
+	got, err := svc.AppAccess(ctx, owner, "gate")
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0].Allow, []AccessEntry{{IPs: []string{office}}}) {
+		t.Errorf("access = %+v, %v", got, err)
 	}
-	// A clear refused puts the override back too.
-	svc.beforeDeployTx.Store(&refuse)
-	if _, err := svc.ClearAccess(ctx, owner, "galerie", "caddy"); err == nil {
-		t.Fatal("clear succeeded")
+	served := func(when string) {
+		t.Helper()
+		r := ingressRoutes(t, f)[domain]
+		if !servesOnly(r, office) {
+			t.Errorf("%s the route is %+v", when, r)
+		}
 	}
-	svc.beforeDeployTx.Store(nil)
-	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 1 || o[0].Value != stored[0].Value {
-		t.Errorf("overrides after a refused clear = %+v", o)
+	served("after the refusal")
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	served("after another app's deploy")
+	// A change planned on a list replaced before its redeploy began is
+	// refused at once, as one replaced during it.
+	stale := &accessWrite{app: "gate", service: "web", value: accessValue{everybody: true}.encode(), audit: map[string]any{}}
+	_, err = svc.redeployApp(ctx, owner, "gate", RedeployRequest{}, redeploy{access: stale})
+	if !errors.As(err, &se) || se.Code != CodePlanChanged || !strings.Contains(se.Message, office) {
+		t.Errorf("a change planned on no override: %v", err)
+	}
+	served("after the stale change")
+	if n := len(auditActions(t, f, "access.set")); n != 2 {
+		t.Errorf("%d access.set entries, want 2", n)
 	}
 }
 
@@ -694,5 +812,125 @@ func TestTokenOfAnOverrideRegatesAtOnce(t *testing.T) {
 	}
 	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(a.Verify.Routes[domain]) != 0 {
 		t.Errorf("after the deletion the entries are %+v", a.Verify.Routes[domain])
+	}
+}
+
+// An access override that can't be read is never silent: Status and the
+// app's page warn access-unreadable, naming the service and what to do.
+// The app's routes to the ingress host are not taken for routes of a spec
+// that can't be read: they are served, and no route-closed warning says
+// otherwise. The service's route keeps the list it was served with.
+func TestUnreadableAccessHasItsWord(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := OwnerActor(org, SourceCLI)
+	svc.edgeGW.note(f.nodeID, edgeGateway, edgeGatewaysOf(config.DefaultEdgeSubnet))
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", routedGateSpec(domain), nil)
+	if _, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(officeAndGate...)); err != nil {
+		t.Fatal(err)
+	}
+	damageCell(t, f, "overrides", "value_enc", "org_id=? AND app=? AND path=?", org, "gate", "web.expose.allow")
+
+	w := warningOf(t, f, "access-unreadable")
+	for _, part := range []string{"(access-unreadable)", "gate", `"web"`, "sheerglass access set gate web", "sheerglass access clear gate web"} {
+		if !strings.Contains(w, part) {
+			t.Errorf("access-unreadable warning %q does not say %q", w, part)
+		}
+	}
+	if w := warningOf(t, f, WarnRouteClosed); w != "" {
+		t.Errorf("route-closed warning = %q, want none", w)
+	}
+	det, err := svc.App(ctx, owner, "gate")
+	if err != nil || !slices.ContainsFunc(det.Warnings, func(w Warning) bool { return w.Kind == "access-unreadable" && w.Key == "gate" }) {
+		t.Errorf("the app's warnings = %+v, %v", det.Warnings, err)
+	}
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	rs := ingressRoutes(t, f)
+	if r := rs[domain]; r.Closed || r.Allow == nil || len(r.Allow.Entries) != 2 || !r.Allow.NeedsVerifier() {
+		t.Errorf("the service's route is %+v: served open or lost its list", r)
+	}
+	if r := rs["back.example.test"]; r.Closed || len(r.Upstream) == 0 {
+		t.Errorf("the route to the ingress host is %+v, want served", r)
+	}
+}
+
+// Review M1: an access override that can't be read blocks only what needs
+// the list (the app's deploys). The app's domains are listed, the box's DNS
+// work reads its hosts, and it is moved and renamed, its override still
+// unreadable where it went.
+func TestDamagedAccessBlocksOnlyWhatNeedsIt(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	if _, err := r.svc.SetAccess(ctx, r.op, "galerie", "caddy", listOf(AccessEntry{IPs: []string{"203.0.113.0/24"}})); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, r.fixture, "galerie")
+	damageCell(t, r.fixture, "overrides", "value_enc", "org_id=? AND app=? AND path=?", org, "galerie", "caddy.expose.allow")
+	apps, err := r.svc.Apps(ctx, r.op)
+	if i := slices.IndexFunc(apps, func(a AppSummary) bool { return a.Name == "galerie" }); err != nil || i < 0 || len(apps[i].Domains) == 0 {
+		t.Errorf("apps = %+v, %v; want galerie's domains", apps, err)
+	}
+	if hosts, err := r.svc.hostAppsStrict(ctx, org); err != nil || len(hosts) == 0 {
+		t.Errorf("the hosts in use = %v, %v", hosts, err)
+	}
+	r.move(t, "perline")
+	inAcme := r.actor(t, r.acme.ID, r.olga.ID, "olga", true)
+	if _, err := r.svc.RenameApp(ctx, inAcme, "perline", RenameRequest{Name: "gallery"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	got, err := r.svc.AppAccess(ctx, inAcme, "gallery")
+	if i := slices.IndexFunc(got, func(a ServiceAccess) bool { return a.Service == "caddy" }); err != nil || i < 0 || !got[i].Unreadable || got[i].Everybody {
+		t.Errorf("access after the move and the rename = %+v, %v", got, err)
+	}
+}
+
+// Review M2: an approval is of the list as it was: once a person changed
+// it, the agent's approved request is refused, and the person's list stays.
+func TestAccessApprovalVoidOnceTheListChanged(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	if _, err := h.owner.Deploy(ctx, "office", exposedSpec("office", "office.example.test"), nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "office")
+	const path = "/v1/apps/office/access/web"
+	const asked = `{"allow":[{"ips":["203.0.113.0/24"]}]}`
+	id, _ := heldAccess(t, h, "PUT", path, asked)
+	h.approve(t, id)
+	if code, _, out := h.call(t, h.own, "PUT", path, `{"allow":[{"ips":["198.51.100.0/24"]}]}`, nil); code != http.StatusOK {
+		t.Fatalf("the person's change = %d %s", code, out)
+	}
+	if code, _, out := h.call(t, h.agent.Token, "PUT", path, asked, map[string]string{"Approval": id}); code/100 == 2 {
+		t.Errorf("the approval after the list changed = %d %s", code, out)
+	}
+	got, err := h.fixture.srv.Service().AppAccess(ctx, OwnerActor(org, SourceCLI), "office")
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0].Allow, []AccessEntry{{IPs: []string{"198.51.100.0/24"}}}) {
+		t.Errorf("access = %+v, %v", got, err)
+	}
+}
+
+// Review M4: a deployer who may not read secrets clears an override back to
+// the file's list, which names a token: the token is the app's already, as
+// a deploy of that file would have it.
+func TestDeployerClearsBackToAFileWithAToken(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", ipsSpec("gate", domain)+"        - token: GATE\n", nil)
+	if _, err := svc.SetAccess(ctx, OwnerActor(org, SourceCLI), "gate", "web", listOf(AccessEntry{IPs: []string{"198.51.100.0/24"}})); err != nil {
+		t.Fatal(err)
+	}
+	deployer := Actor{Org: org, Name: "dee", Account: "dee", Access: testAccess(org, "dee", RoleDeployer)}
+	if _, err := svc.PlanAccessChange(ctx, deployer, "gate", "web", nil); err != nil {
+		t.Errorf("a deployer's plan of the clear: %v", err)
+	}
+	if _, err := svc.ClearAccess(ctx, deployer, "gate", "web"); err != nil {
+		t.Errorf("a deployer's clear: %v", err)
+	}
+	if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 2 || !r.Allow.NeedsVerifier() {
+		t.Errorf("after the clear the route is %+v", r)
 	}
 }

@@ -650,7 +650,7 @@ func (s *Service) exposedOn(ctx context.Context, all *store.Scoped, app, ingID s
 	if err != nil {
 		return nil, err
 	}
-	a, err := effectiveSpec(ctx, all, app, raw)
+	a, err := listsAside(effectiveSpec(ctx, all, app, raw))
 	if err != nil {
 		return nil, fmt.Errorf("spec of %s: %w", app, err)
 	}

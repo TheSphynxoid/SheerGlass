@@ -408,6 +408,12 @@ func (s *Service) routeClosedWarnings(ctx context.Context, sc *store.Scoped, app
 		if err == nil {
 			sp, err = effectiveSpec(ctx, sc, r.app, raw)
 		}
+		// An access override that can't be read holds back its service's
+		// route, not the routes (WarnAccessUnreadable says so).
+		unreadAcc := unreadAccessOf(err)
+		if unreadAcc != nil {
+			err = nil
+		}
 		if unreadable(err) {
 			// Its routes are closed as compose carries them (carriedRoutes).
 			var f model.Assignment
@@ -423,7 +429,7 @@ func (s *Service) routeClosedWarnings(ctx context.Context, sc *store.Scoped, app
 			continue
 		}
 		hosted := hostRoutesOf(sc.Org(), r.app, sp, hr)
-		if _, err := ingress.Exposures(sp, nil); err != nil {
+		if _, err := ingress.Exposures(withoutServices(sp, unreadAcc), nil); err != nil {
 			for i := range hosted { // as nodeRoutesAs closes them
 				hosted[i].closed = RouteListUnbuildable
 			}
@@ -477,7 +483,7 @@ func (s *Service) boxRoutePorts(ctx context.Context, nodeID string) (map[int]str
 		if err != nil {
 			continue
 		}
-		sp, err := effectiveSpec(ctx, all, r.app, raw)
+		sp, err := listsAside(effectiveSpec(ctx, all, r.app, raw))
 		if err != nil {
 			continue
 		}

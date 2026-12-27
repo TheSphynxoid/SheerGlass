@@ -593,7 +593,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		// organisation (hostroutes.go). A spec that can't be read is refused
 		// at the hosts below.
 		if raw, _, err := from.LatestSpec(ctx, app); err == nil {
-			if sp, err := effectiveSpec(ctx, from, app, raw); err == nil {
+			if sp, err := listsAside(effectiveSpec(ctx, from, app, raw)); err == nil {
 				if msg := routesStayRefusal(app, sp); msg != "" {
 					return serviceErr(KindConflict, "%s", msg)
 				}
@@ -700,7 +700,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err != nil {
 			return err
 		}
-		sp, err := effectiveSpec(ctx, to, name, raw)
+		sp, err := listsAside(effectiveSpec(ctx, to, name, raw))
 		if err != nil {
 			return serviceErr(KindConflict, "app %q has a spec or override that no longer applies, so it cannot be moved; deploy it first", app)
 		}
@@ -1175,7 +1175,7 @@ func hostServers(ctx context.Context, sc *store.Scoped) (map[string][]string, er
 		if err != nil {
 			return nil, err
 		}
-		a, err := effectiveSpec(ctx, sc, app, raw)
+		a, err := listsAside(effectiveSpec(ctx, sc, app, raw))
 		if err != nil {
 			return nil, &appSpecError{app: app, err: err}
 		}

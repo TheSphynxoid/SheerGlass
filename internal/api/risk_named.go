@@ -88,7 +88,7 @@ func accessRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		// Void once who may reach the service changes, by an override or
 		// the file: what the approval said it opens and closes is then
 		// another change.
-		TargetGen: "access " + ch.from.stored.Value + "\x00" + describeList(ch.from.list)}, nil
+		TargetGen: "access " + ch.from.version + "\x00" + describeList(ch.from.list)}, nil
 }
 
 // revealRule holds every reveal of a secret but the platform's, which the

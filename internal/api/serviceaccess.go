@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -15,6 +14,9 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -24,9 +26,10 @@ import (
 // as its domain can: the list is stored as an override at
 // "<service>.expose.allow" and applied on top of the file by every deploy,
 // redeploy and compose (effectiveApp), so a later deploy from the repo
-// keeps it. Changing it is storing the override and redeploying the app's
-// current images; a redeploy that is refused puts the previous one back.
-// A route's list (routes.<name>.allow) changes by the file alone.
+// keeps it. Changing it is redeploying the app's current images with it,
+// the override stored in the redeploy's transaction (accessWrite): nothing
+// is stored, or served, before the redeploy is accepted. A route's list
+// (routes.<name>.allow) changes by the file alone.
 
 // accessPath is the override path of who may reach service.
 func accessPath(service string) string { return service + resolve.AllowOverrideSuffix }
@@ -109,11 +112,15 @@ func parseAccessValue(s string) (accessValue, error) {
 // errUnreadAccess is an access override that can't be opened, or opens to
 // something that is no list: who may reach the service is not known. The
 // app does not deploy, and its route keeps the list it was served with
-// (carriedRoutes: it unwraps to an unreadable error either way), never
-// served open.
+// (nodeRoutesAs carries it from the stored sg-caddy), never served open.
+// Status warns WarnAccessUnreadable. What reads no list goes on
+// (listsAside): the app's domains, its routes, a rename or a move.
 type errUnreadAccess struct {
 	app, service string
 	err          error
+	// all is every service of the app whose access override can't be read
+	// (effectiveApp sets it; service is the first).
+	all []string
 }
 
 func (e errUnreadAccess) Error() string {
@@ -123,6 +130,28 @@ func (e errUnreadAccess) Error() string {
 }
 
 func (e errUnreadAccess) Unwrap() error { return e.err }
+
+// listsAside is effectiveApp's answer (a, err) for a caller that reads no
+// service's list: an access override that can't be read is no error to it.
+// The list of such a service in a is empty, which every list built from it
+// refuses (ingress.NewAllow): it admits nobody, never everybody.
+func listsAside(a *spec.App, err error) (*spec.App, error) {
+	var u errUnreadAccess
+	if errors.As(err, &u) && a != nil {
+		return a, nil
+	}
+	return a, err
+}
+
+// unreadAccessOf is the services of err's app whose access override can't
+// be read, nil when err is no errUnreadAccess.
+func unreadAccessOf(err error) []string {
+	var u errUnreadAccess
+	if errors.As(err, &u) {
+		return u.all
+	}
+	return nil
+}
 
 // openAccess reads o, an access override of app's service: an error is
 // errUnreadAccess. A value that opens but is no list will never be read
@@ -140,15 +169,15 @@ func openAccess(app, service string, o store.Override) (accessValue, error) {
 
 // applyAccess gives out's services the lists of their access overrides in
 // ovr. It changes out.Services, which the caller has cloned, and no
-// Expose that out shares with another app.
+// Expose that out shares with another app. An override whose service is
+// gone, or has no expose, is an error naming it. One that can't be read
+// leaves its service an empty list, which admits nobody, and is
+// errUnreadAccess naming every such service, once the others are applied.
 func applyAccess(out *spec.App, ovr []store.Override) error {
 	acc := accessOverrides(ovr)
+	var unread *errUnreadAccess
 	for _, sn := range slices.Sorted(maps.Keys(acc)) {
 		o := acc[sn]
-		v, err := openAccess(out.Name, sn, o)
-		if err != nil {
-			return err
-		}
 		s, ok := out.Services[sn]
 		switch {
 		case !ok:
@@ -159,9 +188,25 @@ func applyAccess(out *spec.App, ovr []store.Override) error {
 				o.Path, sn, out.Name, sn)
 		}
 		e := *s.Expose
-		e.Allow = v.list()
+		v, err := openAccess(out.Name, sn, o)
+		var u errUnreadAccess
+		switch {
+		case errors.As(err, &u):
+			if unread == nil {
+				unread = &u
+			}
+			unread.all = append(unread.all, sn)
+			e.Allow = []spec.AllowEntry{}
+		case err != nil:
+			return err
+		default:
+			e.Allow = v.list()
+		}
 		s.Expose = &e
 		out.Services[sn] = s
+	}
+	if unread != nil {
+		return *unread
 	}
 	return nil
 }
@@ -301,8 +346,10 @@ func wireList(l []spec.AllowEntry) []AccessEntry {
 // unread says the override can't be read.
 type serviceAccess struct {
 	ServiceAccess
-	list   []spec.AllowEntry
-	stored store.Override // the override, when Overridden
+	list    []spec.AllowEntry
+	file    []spec.AllowEntry // the file's list
+	stored  store.Override    // the override, when Overridden
+	version string            // the override's overrideVersion, "" for none
 }
 
 func accessOf(app, service string, sv spec.Service, ovr []store.Override) serviceAccess {
@@ -311,9 +358,9 @@ func accessOf(app, service string, sv spec.Service, ovr []store.Override) servic
 	if o, ok := domainOverrides(ovr)[service]; ok {
 		x.Domain = o.Value // "" for one that can't be read
 	}
-	x.list = sv.Expose.Allow
+	x.list, x.file = sv.Expose.Allow, sv.Expose.Allow
 	if o, ok := accessOverrides(ovr)[service]; ok {
-		x.Overridden, x.stored = true, o
+		x.Overridden, x.stored, x.version = true, o, overrideVersion(&o)
 		if v, err := openAccess(app, service, o); err != nil {
 			x.Unreadable, x.list = true, nil
 		} else {
@@ -372,8 +419,8 @@ func (s *Service) AppAccess(ctx context.Context, a Actor, app string) ([]Service
 }
 
 // accessChange is a planned change of who may reach a service: the plan,
-// the value stored ("" clears the override), the override it replaces (to
-// put back if the redeploy is refused) and the ingress node.
+// the value stored ("" clears the override), the list it serves, who may
+// reach the service now and the ingress node.
 type accessChange struct {
 	plan    AccessPlan
 	value   string
@@ -458,15 +505,16 @@ func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, 
 	if err != nil {
 		return ch, serviceErr(KindConflict, "%s", err.Error())
 	}
-	// Who may not read the app's secrets names none as a token the app's
-	// lists did not name: the gate would tell them whether a guess is its
-	// value (addedSecretsRefusal, for a deploy).
+	// Who may not read the app's secrets names none as a token the app
+	// does not use yet: the gate would tell them whether a guess is its
+	// value (addedSecretsRefusal, for a deploy). The file's references are
+	// the app's, as a deploy of it compares them, and so are those of the
+	// lists served now: a clear back to the file adds none.
 	if s.can(ctx, a, authz.SecretsRead, app) != nil {
-		was := sp
+		had := secretRefs(sp)
 		if cur, err := effectiveApp(sp, ovr); err == nil {
-			was = cur
+			maps.Copy(had, secretRefs(cur))
 		}
-		had := secretRefs(was)
 		var added []string
 		for n := range secretRefs(eff) {
 			if !had[n] {
@@ -523,11 +571,12 @@ func (s *Service) PlanAccessChange(ctx context.Context, a Actor, app, service st
 }
 
 // SetAccess overrides who may reach app's exposed service with req
-// (audited access.set) and redeploys the latest deployment's images with
-// it (Redeploy: deploy.start). If the redeploy is refused, the previous
-// override (or none) is put back, audited too, and the refusal returned.
-// A token must be a secret of the app, long enough to be one, as a deploy
-// checks; nothing is stored otherwise.
+// (audited access.set), stored with the redeploy of the latest
+// deployment's images with it (Redeploy: deploy.start), in one
+// transaction: a refused redeploy stores nothing, and neither does a
+// change planned on a list someone replaced meanwhile (CodePlanChanged,
+// naming the list as it is now). A token must be a secret of the app, long
+// enough to be one, as a deploy checks.
 func (s *Service) SetAccess(ctx context.Context, a Actor, app, service string, req ServiceAccessRequest) (AccessChangeResponse, error) {
 	return s.changeAccess(ctx, a, app, service, &req)
 }
@@ -586,14 +635,15 @@ func (s *Service) accessTokenRefusal(ctx context.Context, sc *store.Scoped, app,
 	return "", nil
 }
 
-// changeAccess is SetAccess (req set) and ClearAccess (req nil).
+// changeAccess is SetAccess (req set) and ClearAccess (req nil). Nothing is
+// stored before the redeploy is accepted: the override is written in the
+// redeploy's own transaction, with its deployment, if it is still the one
+// the change was planned on (accessWrite). The redeploy runs every check a
+// deploy of the app as it would become meets (who may deploy it, its
+// routes, its holds, its secrets, its hosts); one refused stores nothing,
+// and no compose ever serves the list.
 func (s *Service) changeAccess(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest) (AccessChangeResponse, error) {
 	ctx = a.with(ctx)
-	// The app's id first (see refuseChanging), as changeDomain reads it.
-	appID, err := s.st.AppIDByName(ctx, a.Org, app)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return AccessChangeResponse{}, err
-	}
 	s.heldHook(heldRead, app)
 	ch, err := s.planAccess(ctx, a, app, service, req)
 	if err != nil {
@@ -603,95 +653,122 @@ func (s *Service) changeAccess(ctx context.Context, a Actor, app, service string
 	if err != nil {
 		return AccessChangeResponse{}, err
 	}
-	if appID == "" {
-		return AccessChangeResponse{}, serviceErr(KindNotFound, "app %q not found", app)
-	}
 	if msg, err := s.accessTokenRefusal(ctx, sc, app, service, ch.to); err != nil {
 		return AccessChangeResponse{}, err
 	} else if msg != "" {
 		return AccessChangeResponse{}, serviceErr(KindInvalid, "%s", msg)
 	}
-	path := accessPath(service)
 	was := any("unreadable")
 	if !ch.from.Unreadable {
 		was = auditList(ch.from.list)
 	}
-	// put stores value at path ("" removes the override) and audits it. The
-	// revert of a refused redeploy is made even when the caller has gone
-	// meanwhile: a change given up half-way would otherwise stay.
-	put := func(value string, data map[string]any) error {
-		s.heldHook(heldTx, app)
-		ctx := ctx
-		if data["reverted"] != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
-			defer cancel()
-		}
-		return s.st.Tx(ctx, func(tx *store.Store) error {
-			// An app being renamed or moved takes no change. The revert of
-			// one its redeploy refused is let through, but only onto the app
-			// it was made for.
-			check := s.refuseChanging
-			if data["reverted"] != nil {
-				check = s.sameApp
-			}
-			if err := check(ctx, sc.In(tx), app, appID); err != nil {
-				return err
-			}
-			action := "access.set"
-			if value == "" {
-				action = "access.clear"
-				if err := sc.In(tx).DeleteOverride(ctx, app, path); err != nil && !errors.Is(err, store.ErrNotFound) {
-					return err
-				}
-			} else if err := sc.In(tx).PutOverride(ctx, app, path, value, a.Name); err != nil {
-				return err
-			}
-			d := map[string]any{"app": app, "service": service, "path": path}
-			maps.Copy(d, data)
-			_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action,
-				Target: app + "/" + path, App: app, Data: d})
-			return err
-		})
-	}
-	if err := put(ch.value, map[string]any{"entries": auditList(ch.to), "was": was}); err != nil {
-		return AccessChangeResponse{}, err
-	}
-	var depID string
-	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, false, &depID)
-	if err != nil && ch.from.Unreadable {
-		// Nothing to go back to: what is stored now is better than a value
-		// that can't be read, and the next deploy applies it.
-		return AccessChangeResponse{}, err
-	}
+	w := &accessWrite{app: app, service: service, value: ch.value, was: ch.from.version, file: ch.from.file,
+		audit: map[string]any{"entries": auditList(ch.to), "was": was}}
+	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, redeploy{access: w})
 	if err != nil {
-		// Put back only when the redeploy's deployment was not stored: one
-		// that was carries the new list, and the override stays with it.
-		if stored, serr := s.deploymentStored(ctx, sc, depID); serr != nil {
-			return AccessChangeResponse{}, errors.Join(err, serr)
-		} else if stored {
-			log.Printf("sheerglassd: api: access change of %s/%s: its deployment %s was stored, then: %v; the new list stays", app, service, depID, err)
-			return AccessChangeResponse{}, err
-		}
-		prev := ""
-		if ch.from.Overridden {
-			prev = ch.from.stored.Value
-		}
-		if rerr := put(prev, map[string]any{"entries": was, "was": auditList(ch.to), "reverted": true, "reason": "the redeploy was refused"}); rerr != nil {
-			return AccessChangeResponse{}, errors.Join(err, rerr)
-		}
-		// A compose of the ingress node meanwhile (another app's deploy)
-		// served the new list: it serves the old one again now.
-		if ch.ingress != "" {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
-			if _, rerr := s.recompose(rctx, []string{ch.ingress}, nil, false); rerr != nil {
-				log.Printf("sheerglassd: api: recompose %s after the access change of %s/%s was put back: %v", ch.ingress, app, service, rerr)
-			}
-			cancel()
-		}
 		return AccessChangeResponse{}, err
 	}
 	return AccessChangeResponse{DeployResponse: res.DeployResponse, Plan: ch.plan}, nil
+}
+
+// accessWrite is an access change that a redeploy stores with its
+// deployment, in the deploy's transaction: the override of app's service
+// becomes value ("" removes it), and is audited, as long as it is still
+// the one the change was planned on (was, its overrideVersion). A change
+// planned on a list replaced since is refused, with the list as it is now,
+// and stores nothing.
+type accessWrite struct {
+	app, service string
+	value        string
+	was          string
+	file         []spec.AllowEntry // the file's list, to name the list when no override replaces it
+	audit        map[string]any
+}
+
+// overrideVersion is what tells o, an override, from any other value it
+// had or will have: its time, its writer and its value ("" for none).
+func overrideVersion(o *store.Override) string {
+	if o == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d\x00%s\x00%t\x00%s", o.At.UnixNano(), o.Actor, o.Err != nil, o.Value)
+}
+
+// current is w's override in ovr, nil if there is none.
+func (w *accessWrite) current(ovr []store.Override) *store.Override {
+	i := slices.IndexFunc(ovr, func(o store.Override) bool { return o.Path == accessPath(w.service) })
+	if i < 0 {
+		return nil
+	}
+	return &ovr[i]
+}
+
+// changed is "" when cur is still the override w was planned on, else the
+// refusal, naming the list as it is now.
+func (w *accessWrite) changed(cur *store.Override) string {
+	if overrideVersion(cur) == w.was {
+		return ""
+	}
+	now := "the spec file's, " + describeList(w.file)
+	if cur != nil {
+		if v, err := openAccess(w.app, w.service, *cur); err != nil {
+			now = "a list that can't be read"
+		} else {
+			now = describeList(v.list())
+		}
+	}
+	return fmt.Sprintf("who may reach service %q of app %q was changed meanwhile, so nothing was changed: it is now %s; plan the change again from that",
+		w.service, w.app, now)
+}
+
+// apply is ovr, the app's overrides, with w's change made: what the deploy
+// checks and composes. It refuses when the override changed since w was
+// planned.
+func (w *accessWrite) apply(ovr []store.Override) ([]store.Override, string) {
+	if msg := w.changed(w.current(ovr)); msg != "" {
+		return nil, msg
+	}
+	out := slices.DeleteFunc(slices.Clone(ovr), func(o store.Override) bool { return o.Path == accessPath(w.service) })
+	if w.value != "" {
+		out = append(out, store.Override{Path: accessPath(w.service), Value: w.value})
+	}
+	return out, ""
+}
+
+// changedIn is changed of the override as txs, the deploy's transaction on
+// the app, reads it.
+func (w *accessWrite) changedIn(ctx context.Context, txs *store.Scoped) (string, error) {
+	ovr, err := txs.Overrides(ctx, w.app)
+	if err != nil {
+		return "", err
+	}
+	return w.changed(w.current(ovr)), nil
+}
+
+// storeAccess writes w through txs, the deploy's transaction on the app,
+// and audits it (access.set, or access.clear): refused, CodePlanChanged,
+// when the override is no longer the one w was planned on.
+func (s *Service) storeAccess(ctx context.Context, tx *store.Store, txs *store.Scoped, a Actor, w *accessWrite) error {
+	if msg, err := w.changedIn(ctx, txs); err != nil {
+		return err
+	} else if msg != "" {
+		return errDeployRetry{msg: msg, code: CodePlanChanged}
+	}
+	path := accessPath(w.service)
+	action := "access.set"
+	if w.value == "" {
+		action = "access.clear"
+		if err := txs.DeleteOverride(ctx, w.app, path); err != nil {
+			return err
+		}
+	} else if err := txs.PutOverride(ctx, w.app, path, w.value, a.Name); err != nil {
+		return err
+	}
+	d := map[string]any{"app": w.app, "service": w.service, "path": path}
+	maps.Copy(d, w.audit)
+	_, err := s.log.In(tx).With(txs).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action,
+		Target: w.app + "/" + path, App: w.app, Data: d})
+	return err
 }
 
 // handleAppAccess answers GET /v1/apps/{app}/access (AppAccess).
@@ -752,4 +829,95 @@ func (s *Server) answerAccess(w http.ResponseWriter, r *http.Request, p principa
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// withoutServices is a with the services names exposed nowhere: the app as
+// its other routes are built, beside services whose list is not known. a
+// itself when names is empty.
+func withoutServices(a *spec.App, names []string) *spec.App {
+	if len(names) == 0 {
+		return a
+	}
+	out := *a
+	out.Services = maps.Clone(a.Services)
+	for _, sn := range names {
+		if s, ok := out.Services[sn]; ok {
+			s.Expose = nil
+			out.Services[sn] = s
+		}
+	}
+	return &out
+}
+
+// carriedServiceRoute is the route of app's service sn on the ingress node
+// nodeID, whose access override can't be read: as the node's stored sg-caddy
+// serves it, its list kept, dialling the service's container as f, the
+// app's fragment there, has it. Without one (no stored sg-caddy that can be
+// read, or none that dials the service) it is closed, the fixed 403: never
+// served open. None when the service is not routed on the node.
+func carriedServiceRoute(ctx context.Context, st *store.Store, all *store.Scoped, app, nodeID string, f *model.Assignment, a *spec.App, sn string) ([]hostedRoute, error) {
+	e := a.Services[sn].Expose
+	if e == nil || e.Domain == "" {
+		return nil, nil
+	}
+	domain := hostname.Canonical(e.Domain)
+	i := labelled(f, resolve.LabelService, sn)
+	if !hostname.Valid(domain) || i < 0 || len(f.Containers[i].Networks) == 0 {
+		return nil, nil
+	}
+	c := f.Containers[i]
+	closed := []hostedRoute{{org: all.Org(), app: app, route: ingress.Route{Domain: domain, Closed: true}}}
+	stored, _, err := sealedNow(ctx, st, nodeID)
+	var nc errNotCarried
+	if errors.As(err, &nc) {
+		return closed, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	j := slices.IndexFunc(stored.Containers, func(c model.Container) bool { return c.Name == ingress.CaddyName })
+	if j < 0 {
+		return closed, nil
+	}
+	routes, err := ingress.StoredRoutes(stored.Containers[j])
+	if err != nil {
+		return closed, nil
+	}
+	for _, r := range routes {
+		if r.Domain == domain && !r.Closed && (r.Dials(c.Name) || (c.PriorName != "" && r.Dials(c.PriorName))) {
+			return []hostedRoute{{org: all.Org(), app: app, route: r, network: c.Networks[0]}}, nil
+		}
+	}
+	return closed, nil
+}
+
+// accessUnreadableWarnings are the WarnAccessUnreadable warnings of sc's
+// apps (only app's unless app is ""): one for each service whose access
+// override can't be read.
+func accessUnreadableWarnings(ctx context.Context, sc *store.Scoped, app string) ([]Warning, error) {
+	apps := []string{app}
+	if app == "" {
+		var err error
+		if apps, err = specApps(ctx, sc); err != nil {
+			return nil, err
+		}
+	}
+	var out []Warning
+	for _, ap := range apps {
+		ovr, err := sc.Overrides(ctx, ap)
+		if err != nil {
+			return nil, err
+		}
+		acc := accessOverrides(ovr)
+		for _, sn := range slices.Sorted(maps.Keys(acc)) {
+			if _, err := openAccess(ap, sn, acc[sn]); err == nil {
+				continue
+			}
+			out = append(out, Warning{Kind: WarnAccessUnreadable, Key: ap, Message: fmt.Sprintf(
+				"app %s: who may reach service %q can't be read (%s): its route keeps the list it was served with, and the app is not deployed until it is set again "+
+					"(`sheerglass access set %s %s ...`) or goes back to the spec file's (`sheerglass access clear %s %s`)",
+				ap, sn, WarnAccessUnreadable, ap, sn, ap, sn)})
+		}
+	}
+	return out, nil
 }

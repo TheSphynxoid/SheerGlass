@@ -84,7 +84,7 @@ func (s *Service) appNodes(ctx context.Context, sc *store.Scoped) (map[string][]
 // summary builds app's summary from its latest spec raw.
 func (s *Service) summary(ctx context.Context, sc *store.Scoped, app string, raw []byte, states map[string]AppContainers, nodes map[string][]string) (AppSummary, error) {
 	sum := AppSummary{Name: app, Domains: []string{}, Node: strings.Join(nodes[app], ", ")}
-	if a, err := effectiveSpec(ctx, sc, app, raw); err == nil {
+	if a, err := listsAside(effectiveSpec(ctx, sc, app, raw)); err == nil {
 		if ds := domains(a); len(ds) > 0 {
 			sum.Domains = ds
 		}
@@ -319,6 +319,11 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 		return AppDetail{}, err
 	}
 	d.Warnings = append(d.Warnings, closedRoutes...)
+	unreadAccess, err := accessUnreadableWarnings(ctx, sc, app)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	d.Warnings = append(d.Warnings, unreadAccess...)
 	direct, err := s.directWarnings(ctx, sc, app)
 	if err != nil {
 		return AppDetail{}, err

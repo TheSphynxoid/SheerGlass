@@ -265,6 +265,13 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			// A domain override that can't be read hides a host as the spec does.
 			a, err = effectiveSpec(ctx, all, app, raw)
 		}
+		// An access override that can't be read holds back its service's
+		// route alone, which keeps the list it was served with
+		// (carriedServiceRoute); the app's other routes are built.
+		unreadAcc := unreadAccessOf(err)
+		if unreadAcc != nil {
+			err = nil
+		}
 		if unreadable(err) {
 			if damaged[app] != nil {
 				return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, damaged[app])
@@ -298,7 +305,7 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 		// fragment holds the old name, its record the new) and until it is
 		// confirmed (the fragment holds the new name, its PriorName the old).
 		fallback := map[string]string{}
-		exps, err := ingress.Exposures(a, func(sn string) string {
+		exps, err := ingress.Exposures(withoutServices(a, unreadAcc), func(sn string) string {
 			i := labelled(&f, resolve.LabelService, sn)
 			if i < 0 {
 				return ""
@@ -346,6 +353,13 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 				e.Route.Fallback = fb + e.Route.Upstream[strings.LastIndex(e.Route.Upstream, ":"):]
 			}
 			out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0]})
+		}
+		for _, sn := range unreadAcc {
+			hs, err := carriedServiceRoute(ctx, st, all, app, nodeID, &f, a, sn)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, hs...)
 		}
 		out = append(out, hostRoutesOf(all.Org(), app, a, hr)...)
 	}
@@ -857,7 +871,7 @@ func hadDomains(prev *spec.App, ovr []store.Override) bool {
 	if prev == nil {
 		return false
 	}
-	if eff, err := effectiveApp(prev, ovr); err == nil {
+	if eff, err := listsAside(effectiveApp(prev, ovr)); err == nil {
 		prev = eff
 	}
 	return len(domains(prev)) > 0
