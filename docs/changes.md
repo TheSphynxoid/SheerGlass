@@ -24,17 +24,22 @@ release you know. The whole story of a release is in
   Nothing replaces an unreadable key by itself: look for what damaged it
   first.
 - In direct mode the box also serves each app domain whose records all point
-  at it (at most 25 of each organisation), with Cloudflare on or off; one
+  at it, DNS-only (at most 25 of each organisation at once, 10 newly served
+  in any 7 days), with Cloudflare on or off; one
   that points elsewhere goes through the tunnel as before. Turning the
   default organisation's Cloudflare on in direct mode now publishes every app
   domain's tunnel route and record in the save itself (never over a record
   SheerGlass did not write), and moves no name until its record does; turning
   it off keeps the tunnel's routes. `status` and the app's page warn
   `direct-route` for an app domain not served as it should be, naming why in
-  parentheses (`waiting-for-record`, `served-directly`, `over-cap`,
-  `certificate-missing`, `public-entry-held`). In direct mode a client on the
-  box itself (sg-edge, Docker's default pools, an app network) passes no
-  `ips` entry.
+  parentheses (`waiting-for-record`, `served-directly`, `record-not-ours`,
+  `over-cap`, `weekly-limit`, `certificate-missing`, `public-entry-held`). In
+  direct mode a client on the box itself (sg-edge, Docker's default pools, an
+  app network, the box's public address) passes no `ips` entry.
+- Turning direct mode off while the box serves app domains itself is
+  refused until the stop is accepted: `settings set --accept-stop` (API
+  `accept_stop`). The dry run names the domains; an agent's save is held,
+  naming them.
 
 ## v0.20.5
 

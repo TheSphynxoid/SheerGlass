@@ -1593,16 +1593,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   it does not. The DNS-01 token has its own setting (`public.dns01_token`) and is the only secret in the container.
 - `sg-caddypublic` stays in the assignment while direct mode is on; its
   certificates survive a switch to off (the volume stays on disk).
-- Direct mode serves an app domain by where its record points, looked up by
-  sheerglassd's resolver every 5 minutes: a resolver that answers otherwise
-  than the internet's (a split horizon) decides wrong. The cap (25 names an
-  organisation) is fixed, not a setting, and counts names in sorted order, not
-  by age. A name newly served says `certificate-missing` until the next look,
-  as Caddy is still getting its certificate.
-- Turning direct mode off, or a gateway mismatch that holds `sg-caddypublic`
-  back (`gatePublic`, older than direct app routes), stops the app domains the
-  box served itself, not only the panel: status says `public-entry-held` and
-  the save says so, but nothing keeps them served meanwhile.
+- Direct mode's limits (25 app domains an organisation at once, 10 newly
+  served in 7 days) are fixed, not settings. The grace after a name leaves the
+  box is an hour, whatever its record's time to live: Go's resolver does not
+  return TTLs.
+- A gateway mismatch that holds `sg-caddypublic` back (`gatePublic`, older
+  than direct app routes) stops the app domains the box served itself, not
+  only the panel: status says `public-entry-held`, but nothing keeps them
+  served meanwhile.
 - No passthrough relay: a node that cannot reach the control plane's public
   hostname or private address has no way to register through another node.
 - The operator routes are not on the public listener at all; an opt-in for

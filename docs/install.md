@@ -1104,7 +1104,11 @@ client on the box itself (from sg-edge, Docker's default address pools
 node, as a request to the box's own published ports comes from sg-edge's
 gateway) passes no `ips` entry, whatever range the entry names, and is no
 entry's client for a token with `ips`: its address is the box's, not a
-visitor's. A token alone still admits it.
+visitor's. The box's own public addresses (the public hostname's, last
+looked up) count as the box's too: a process on the box that dials the box's
+public address reaches `sg-caddypublic` from that address. On a box behind
+NAT, such a process comes from its own LAN address instead, which is the
+box's only when it is in one of the ranges above. A token alone still admits it.
 
 Caddy's access logs (its container's output) keep of a request its host,
 method, status, size and timing, and the client's address as SheerGlass took
@@ -1226,12 +1230,35 @@ sheerglass settings set --dry-run public.mode=direct public.hostname=sheerglass.
 app network) and publishes only ports 80 and 443. It serves the public
 hostname and each app domain on the ingress node whose records all point at
 the box (every address the name resolves to is one of the public hostname's),
-at most 25 of each organisation: any other host name gets a 404, and a TLS
-handshake for another name is refused. So Caddy asks Let's Encrypt only for
-names whose challenge reaches the box, and no organisation uses up the box's
-ACME account for another. A deploy looks its domains up; sheerglassd looks
-every name up again every 5 minutes, and a lookup that fails keeps what was
-known. It proxies the public hostname to the public listener and each app
+at most 25 of each organisation at once, and at most 10 of them newly served
+in any 7 days: any other host name gets a 404, and a TLS handshake for
+another name is refused. So Caddy asks Let's Encrypt only for names whose
+challenge reaches the box, and no organisation uses up the box's ACME account
+(or Let's Encrypt's 50 certificates a week for one registered domain, which
+tenants on one operator's domain share) for another. The names served
+already rank first: a new name never pushes a live one out, it waits. The
+count of names newly served is kept in `direct-names.json` in the server's
+state directory, so a restart does not reset it.
+
+A deploy looks its domains up; sheerglassd looks every name up again every 5
+minutes, each address family apart. A lookup that fails tells nothing, and
+the public hostname's addresses never shrink from one lookup. A served name
+is dropped only at the second lookup in a row that misses it and, once the
+box has its certificate, not before an hour after the first, as resolvers
+keep the old record. The pass that first serves a name checks no
+certificate. Two things to know about how a name counts as the box's:
+
+- **A proxied record never counts.** A Cloudflare record with the proxy on
+  (the orange cloud) resolves to Cloudflare's addresses, never the box's:
+  make an app domain's A (or AAAA) record DNS-only for the box to serve it.
+- **The box's own resolver decides.** sheerglassd asks the resolver of the
+  machine it runs on. With split-horizon DNS (a resolver on the box or the
+  LAN that answers a name with a private address, or otherwise than the
+  internet), the box can count a name as its own that Let's Encrypt cannot
+  reach, or the reverse. Give sheerglassd a resolver that answers as the
+  internet does.
+
+It proxies the public hostname to the public listener and each app
 domain to `sg-caddy`, which routes it to its app and checks its `allow` list
 as it does for the tunnel. Either way it tells the next hop the client's
 address (the TCP peer's; nothing a client sends can name it), and `sg-caddy`
@@ -1257,18 +1284,31 @@ Turning it off keeps the tunnel's routes (`sg-cloudflared` keeps its token),
 and a name moves to the box once its record points at it. No app domain goes
 unserved at either switch.
 
+With Cloudflare on, an app the box serves in a zone SheerGlass does not
+manage still deploys, and gets no record.
+
 `sheerglass status` and the app's page name each app domain that is not
 served as it should be, with one of these words in parentheses:
-`waiting-for-record` (Cloudflare is off and the name does not point at the
-box alone), `served-directly` (Cloudflare is on and a record SheerGlass did
-not write points the name at the box, which serves it: delete that record and
-deploy again to move it onto the tunnel), `over-cap` (the organisation has
-more than 25 names that point at the box), `certificate-missing` (the box
-presented no valid certificate for the name when last checked: Caddy is
-getting one, or failing to) and `public-entry-held` (the name points at the
-box, but `sg-caddypublic` is held back because sg-edge's gateway is not
-`public_listen`; `status` names why, and a deploy says the box does not serve
-the name yet). The default
+`waiting-for-record` (the name does not point at the box alone, and with
+Cloudflare on has no record yet or is in no managed zone), `served-directly`
+(Cloudflare is on and a record SheerGlass did not write points the name at
+the box, which serves it: delete that record and deploy again to move it onto
+the tunnel), `record-not-ours` (Cloudflare is on and a record SheerGlass did
+not write, a proxied one too, points the name elsewhere), `over-cap` (the
+organisation has more than 25 names that point at the box), `weekly-limit`
+(10 of the organisation's names were newly served in the last 7 days; this
+one waits for room), `certificate-missing` (the box presented no valid
+certificate for the name when last checked: Caddy is getting one, or failing
+to) and `public-entry-held` (the name points at the box, but `sg-caddypublic`
+is held back because sg-edge's gateway is not `public_listen`; `status` names
+why, and a deploy says the box does not serve the name yet).
+
+Turning direct mode off is a stop you choose: nothing else can serve a name
+while its record points at the box. The dry run names every app domain the
+box serves itself, and the save is refused until you accept the stop:
+`sheerglass settings set --accept-stop public.mode=off` (in the API,
+`accept_stop: true`; in the web UI, a box to tick in the preview). An agent's
+save of it waits for your approval, which names each domain. The default
 certificate challenge is HTTP-01 over port 80. `public.dns01=true` proves the
 name through your Cloudflare zone instead. It needs its own secret,
 `public.dns01_token` (a Cloudflare API token with one permission, Zone > DNS >
