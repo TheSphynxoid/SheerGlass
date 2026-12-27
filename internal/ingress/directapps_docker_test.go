@@ -187,6 +187,13 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 		}
 	}
 	r.waitDirect(app)
+	// The two Caddys reload apart: until sg-caddy's own reload, it takes
+	// sg-caddypublic for the client (and an ips entry admits nobody).
+	testwait.For(t, "sg-caddy trusting sg-caddypublic", func() bool {
+		var s appSaw
+		resp := r.send(r.visitorName(), r.direct(app))
+		return json.Unmarshal([]byte(resp.Body), &s) == nil && s.Headers.Get("Cf-Connecting-Ip") == r.visitorAddr().String()
+	})
 
 	resp := r.send(r.visitorName(), r.direct(app,
 		[2]string{"CF-Connecting-IP", outside}, [2]string{"X-Forwarded-Proto", "http"}, [2]string{"Cf-Visitor", `{"scheme":"http"}`}))
@@ -205,9 +212,10 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 	}
 	// The public hostname still goes to its own upstream, with its own
 	// certificate.
-	if resp := r.send(r.visitorName(), r.direct(directPanel)); resp.Status != http.StatusNotFound || !slices.Equal(resp.Names, []string{directPanel}) {
-		t.Errorf("the public hostname: %+v, want its stand-in's 404 with its own certificate", resp)
-	}
+	testwait.For(t, "the public hostname answered by its stand-in, with its own certificate", func() bool {
+		resp := r.send(r.visitorName(), r.direct(directPanel))
+		return resp.Status == http.StatusNotFound && slices.Equal(resp.Names, []string{directPanel})
+	})
 	plain := allowReq{URL: "http://" + r.publicAddr().String() + "/echo?x=1", Host: app, NoFollow: true}
 	if resp := r.send(r.visitorName(), plain); resp.Status != http.StatusPermanentRedirect || resp.Location != "https://"+app+"/echo?x=1" {
 		t.Errorf(":80: %+v, want a 308 to https", resp)
