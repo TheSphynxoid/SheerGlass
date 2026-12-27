@@ -688,15 +688,147 @@ func TestInFlightCap(t *testing.T) {
 	wantCode(t, v, "once they ended", req(publicIP, good), 200)
 }
 
-// serveVerifier runs v as runVerifier does, on a loopback port, for a
-// peer at 127.0.0.1.
+// serveVerifier runs v as runVerifier does, behind its door, on a
+// loopback port, for a peer at 127.0.0.1.
 func serveVerifier(t *testing.T, v *Verifier) string {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(v)
 	srv.Config = v.server()
+	srv.Listener = v.door(t.Context(), srv.Listener)
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return srv.Listener.Addr().String()
+}
+
+// A stranger's connection is closed at Accept: nothing is read from it,
+// nothing answered, and however many it opens none stays open.
+func TestStrangerClosedAtAccept(t *testing.T) {
+	v, p, clk := newTestVerifier(t, loopbackTable()) // 127.0.0.1 is no peer
+	addr := serveVerifier(t, v)
+	for i := range 600 {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			continue // reset before the dial returned: closed too
+		}
+		c.SetDeadline(time.Now().Add(testwait.Ceiling))
+		io.WriteString(c, checkText(""))
+		if n, err := c.Read(make([]byte, 64)); n != 0 || err == nil {
+			t.Fatalf("connection %d of a stranger: read %d bytes, %v; want it closed without an answer", i, n, err)
+		}
+		c.Close()
+		if n := v.openConns(); n != 0 {
+			t.Fatalf("after %d connections of a stranger, %d are open", i+1, n)
+		}
+	}
+	testwait.For(t, "a stranger to have the peers read again", func() bool { return p.count() > 0 })
+	if n := p.count(); n > 2*len(loopbackTable().Peers) {
+		t.Errorf("600 connections of a stranger within a second made %d lookups, want one refresh", n)
+	}
+	// A peer made again at that address is let in once a refresh read it.
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	clk.Advance(verifyRefreshEvery)
+	testwait.For(t, "the peer at its new address answered", func() bool { return rawCheck(t, addr, checkText("")) == 200 })
+}
+
+// The connections the door lets in are capped: past the cap, a peer's new
+// connection is closed at once, and once one closes a new one is served.
+func TestConnectionsCapped(t *testing.T) {
+	v, _ := loopbackVerifier(t)
+	v.maxConns = 3
+	addr := serveVerifier(t, v)
+	keep := func() (net.Conn, *bufio.Reader, int) {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(testwait.Ceiling))
+		io.WriteString(c, strings.Replace(checkText(""), "Connection: close\r\n", "", 1))
+		br := bufio.NewReader(c)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			return c, br, 0
+		}
+		resp.Body.Close()
+		return c, br, resp.StatusCode
+	}
+	var open []net.Conn
+	for i := range 3 {
+		c, _, code := keep()
+		if code != 200 {
+			t.Fatalf("connection %d within the cap: %d", i, code)
+		}
+		open = append(open, c)
+	}
+	c, _, code := keep()
+	c.Close()
+	if code != 0 {
+		t.Errorf("a connection past the cap was answered %d", code)
+	}
+	if n := v.openConns(); n != 3 {
+		t.Errorf("%d connections open, want the cap, 3", n)
+	}
+	open[0].Close()
+	testwait.For(t, "the closed connection to be counted out", func() bool { return v.openConns() == 2 })
+	c, _, code = keep()
+	defer c.Close()
+	if code != 200 {
+		t.Errorf("a connection once one closed: %d", code)
+	}
+	for _, c := range open[1:] {
+		c.Close()
+	}
+}
+
+// A refusal closes the connection; an admission keeps it.
+func TestRefusalClosesTheConnection(t *testing.T) {
+	v, _ := loopbackVerifier(t)
+	addr := serveVerifier(t, v)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(testwait.Ceiling))
+	br := bufio.NewReader(c)
+	send := func(text string) *http.Response {
+		t.Helper()
+		io.WriteString(c, strings.Replace(text, "Connection: close\r\n", "", 1))
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if resp := send(checkText("")); resp.StatusCode != 200 || resp.Close {
+		t.Fatalf("an admission: %d, close %v", resp.StatusCode, resp.Close)
+	}
+	wrong := strings.Replace(checkText(""), "Bearer "+tokA, "Bearer wrong", 1)
+	// ReadResponse takes "Connection: close" out of the header into Close.
+	if resp := send(wrong); resp.StatusCode != 403 || !resp.Close {
+		t.Fatalf("a refusal on the same connection: %d, close %v", resp.StatusCode, resp.Close)
+	}
+	if n, err := br.Read(make([]byte, 1)); n != 0 || err == nil {
+		t.Errorf("the connection after a refusal: read %d, %v; want it closed", n, err)
+	}
+	w := httptest.NewRecorder()
+	v.ServeHTTP(w, req(publicIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}))
+	if w.Code != 200 || w.Header().Get("Connection") != "" {
+		t.Errorf("an admission says Connection %q", w.Header().Get("Connection"))
+	}
+	for i := range verifyBurst + 1 {
+		w := httptest.NewRecorder()
+		v.ServeHTTP(w, req(publicIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}))
+		if w.Code == 429 {
+			if w.Header().Get("Connection") != "close" {
+				t.Errorf("a 429 says Connection %q", w.Header().Get("Connection"))
+			}
+			break
+		}
+		if i == verifyBurst {
+			t.Error("never over the rate")
+		}
+	}
 }
 
 // rawCheck sends the request text and returns the status of the answer.
@@ -728,6 +860,7 @@ func loopbackVerifier(t *testing.T) (*Verifier, *fakePeers) {
 	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
 	v := NewVerifier(clock.NewFake(vStart), p)
 	v.Update(loopbackTable(), vKey)
+	v.refresh(context.Background()) // as the agent does once it listens
 	return v, p
 }
 
@@ -951,6 +1084,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	v := NewVerifier(clk, p)
 	v.logf = logf
 	v.Update(tab, vKey)
+	v.refresh(context.Background())
 	addr := serveVerifier(t, v)
 	marked := func(extra string) string {
 		return "GET /v1/check HTTP/1.1\r\nHost: " + mark + "\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +

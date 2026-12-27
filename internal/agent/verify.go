@@ -67,6 +67,10 @@ const (
 	verifyRefreshEvery = time.Second
 	// verifyKeyLen is the HMAC key's length.
 	verifyKeyLen = 32
+	// verifyMaxConns bounds the connections open at once: peers' alone (a
+	// stranger's is closed at Accept). Caddy keeps a small idle pool for
+	// each upstream.
+	verifyMaxConns = 512
 	// verifyMaxBuckets bounds the rate limiter's memory, with the table:
 	// buckets are made for peers only, and for the routes the table holds.
 	verifyMaxBuckets = 64
@@ -124,6 +128,13 @@ type Verifier struct {
 
 	slots chan struct{} // the checks in flight
 
+	// conns counts the connections the door let in and that are open, at
+	// most maxConns. refreshing is set while a refresh a stranger's
+	// connection asked for runs (refreshSoon).
+	conns      atomic.Int64
+	maxConns   int64
+	refreshing atomic.Bool
+
 	// Counted in memory only, never logged with anything of a request.
 	admitted, refused, limited atomic.Int64
 
@@ -180,7 +191,7 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 	if peers == nil {
 		peers = noPeers{}
 	}
-	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight)}
+	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns}
 	v.known.Store(&peerAddrs{})
 	return v
 }
@@ -312,7 +323,8 @@ func tokenHeader(h string) bool {
 	return true
 }
 
-// ServeHTTP answers one check: 200, 403 or 429, with no body.
+// ServeHTTP answers one check: 200, 403 or 429, with no body. A refusal
+// closes the connection (Connection: close): only an admission keeps one.
 func (v *Verifier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := v.decide(r)
 	switch c {
@@ -324,8 +336,108 @@ func (v *Verifier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c = http.StatusForbidden
 		v.refused.Add(1)
 	}
+	if c != http.StatusOK {
+		w.Header().Set("Connection", "close")
+	}
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(c)
+}
+
+// door is l behind the verifier's door: a connection from an address that
+// is no peer's is closed at Accept, before anything is read from it or
+// net/http gives it a goroutine, and so is a peer's past maxConns open. A
+// stranger makes the peers' addresses be read again soon (refreshSoon), as
+// a check of its own would have: a peer just made again with a new address
+// is let in on its next connection. ctx bounds those refreshes.
+func (v *Verifier) door(ctx context.Context, l net.Listener) net.Listener {
+	return &doorListener{Listener: l, v: v, ctx: ctx}
+}
+
+type doorListener struct {
+	net.Listener
+	v   *Verifier
+	ctx context.Context
+}
+
+func (l *doorListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.v.letIn(l.ctx, c.RemoteAddr()) {
+			return &doorConn{Conn: c, v: l.v}, nil
+		}
+		shut(c)
+	}
+}
+
+// letIn reports whether a connection from addr may be served, and counts
+// it when it may.
+func (v *Verifier) letIn(ctx context.Context, addr net.Addr) bool {
+	a, ok := connAddr(addr)
+	st := v.table.Load()
+	if !ok || st == nil {
+		return false
+	}
+	if !v.isPeer(st, a) {
+		v.refreshSoon(ctx)
+		return false
+	}
+	if v.conns.Add(1) > v.maxConns {
+		v.conns.Add(-1)
+		return false
+	}
+	return true
+}
+
+// connAddr is the address a connection comes from, unmapped.
+func connAddr(addr net.Addr) (netip.Addr, bool) {
+	if t, ok := addr.(*net.TCPAddr); ok {
+		a := t.AddrPort().Addr()
+		return a.Unmap(), a.IsValid()
+	}
+	ap, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return ap.Addr().Unmap(), true
+}
+
+// shut closes c at once: a TCP connection with a reset, so that nothing of
+// it is kept (no TIME_WAIT on the verifier's side).
+func shut(c net.Conn) {
+	if t, ok := c.(*net.TCPConn); ok {
+		t.SetLinger(0)
+	}
+	c.Close()
+}
+
+// doorConn is a connection the door let in: it is counted until closed.
+type doorConn struct {
+	net.Conn
+	v    *Verifier
+	once sync.Once
+}
+
+func (c *doorConn) Close() error {
+	c.once.Do(func() { c.v.conns.Add(-1) })
+	return c.Conn.Close()
+}
+
+// openConns is how many connections the door let in are open.
+func (v *Verifier) openConns() int { return int(v.conns.Load()) }
+
+// refreshSoon reads the peers' addresses again beside the caller, which
+// never waits for it: one at a time, within refreshFor's bounds.
+func (v *Verifier) refreshSoon(ctx context.Context) {
+	if !v.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer v.refreshing.Store(false)
+		v.refreshFor(ctx, netip.Addr{})
+	}()
 }
 
 // decide is the answer to r: who asks first (a peer, within its rate and
@@ -654,7 +766,7 @@ func (a *Agent) runVerifier(ctx context.Context, gw netip.Addr, port int) error 
 	srv.BaseContext = func(net.Listener) context.Context { return ctx }
 	stop := context.AfterFunc(ctx, func() { srv.Close() })
 	defer stop()
-	err = srv.Serve(l)
+	err = srv.Serve(a.theVerifier().door(ctx, l))
 	if ctx.Err() != nil {
 		return nil
 	}
