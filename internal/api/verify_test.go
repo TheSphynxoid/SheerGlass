@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
@@ -934,6 +935,40 @@ func TestVerifyPortClashRefused(t *testing.T) {
 			f, _ := gateBox(t, c.opt)
 			wantGateRefused(t, f, "gate", gatedSpec("gate", "gate.example.test"), "set ingress.verify_port to a free port")
 		})
+	}
+}
+
+// A save of ingress.verify_port or ingress.local_port that would make the
+// verifier's port another's is refused, naming whose, and stores nothing.
+func TestVerifyPortSaveClashRefused(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
+		o.Listen = "127.0.0.1:703"
+		o.PublicListen = gateEdge + ":704"
+	})
+	ctx := context.Background()
+	for _, c := range []struct {
+		values map[string]any
+		whose  string
+	}{
+		{map[string]any{"ingress.verify_port": 703}, "the port of listen"},
+		{map[string]any{"ingress.verify_port": 704}, "the port of public_listen"},
+		{map[string]any{"ingress.local_port": 702}, "the port of ingress.local_port"},
+		{map[string]any{"ingress.verify_port": 705, "ingress.local_port": 705}, "the port of ingress.local_port"},
+	} {
+		_, err := f.owner.PutSettings(ctx, rawValues(t, c.values), false)
+		if err == nil || !strings.Contains(err.Error(), c.whose) {
+			t.Errorf("save %v = %v, want refused as %s", c.values, err, c.whose)
+		}
+	}
+	snap, err := f.srv.Service().snapshot(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Ingress.VerifyPort != config.DefaultVerifyPort || snap.Ingress.LocalPort == 702 {
+		t.Errorf("a refused save was kept: %+v", snap.Ingress)
+	}
+	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"ingress.verify_port": 705}), false); err != nil {
+		t.Errorf("a free port: %v", err)
 	}
 }
 

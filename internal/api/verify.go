@@ -335,6 +335,23 @@ func (s *Service) verifyPortClash(conf config.IngressConf) string {
 	return ""
 }
 
+// checkVerifyPortSave refuses a save of ingress.verify_port or
+// ingress.local_port (in values) that leaves the verifier's port another's
+// under the proposed settings conf (verifyPortClash): the gated routes
+// would answer the fixed 403.
+func (s *Service) checkVerifyPortSave(values map[string]json.RawMessage, conf config.IngressConf) error {
+	_, v := values["ingress.verify_port"]
+	_, l := values["ingress.local_port"]
+	if !v && !l {
+		return nil
+	}
+	if whose := s.verifyPortClash(conf); whose != "" {
+		return serviceErr(KindInvalid, "ingress.verify_port %d would be %s, and the services whose expose.allow has a token would answer 403; choose two free ports",
+			conf.VerifyPort, whose)
+	}
+	return nil
+}
+
 // nodeVerifier is the ingress node's verifier table and the address Caddy
 // asks it at, for the routes hosted there; nil and "" when no route's list
 // needs it, or when the node can't have one (its agent did not say verify=1,

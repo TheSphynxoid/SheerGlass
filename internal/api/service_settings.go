@@ -157,6 +157,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 				"ingress.edge_subnet: %v; the public listener is bound by public_listen in sheerglassd.yaml, so change that and run `sheerglassd install-units` first", err)
 		}
 	}
+	if err := s.checkVerifyPortSave(req.Values, proposed.Ingress); err != nil {
+		return SettingsResult{}, err
+	}
 	if crossesBoundary(req.Values) {
 		// Checked again under boundaryMu, with the save.
 		if err := s.settingsBoundary(ctx, a.Org, req.Values, cur, proposed); err != nil {
