@@ -280,7 +280,11 @@ func compileTable(t *model.VerifyTable, key []byte) *verifyState {
 		st.proxies = append(st.proxies, a.Unmap())
 	}
 	for id, es := range t.Routes {
-		if rt := compileRoute(id, es); rt != nil {
+		rt, ok := compileRoute(id, es)
+		if !ok {
+			return nil
+		}
+		if rt != nil {
 			st.routes[id] = rt
 		}
 	}
@@ -294,10 +298,12 @@ func usableKey(key []byte) bool {
 }
 
 // compileRoute is the entries es of the route id as the verifier decides
-// them; nil when none admits anything.
-func compileRoute(id string, es []model.VerifyEntry) *verifyRoute {
+// them; nil when none admits anything. false for a route whose entries read
+// more than spec.MaxAllowTokens headers, which no list has: the table is
+// refused whole (each header is a MAC for each check).
+func compileRoute(id string, es []model.VerifyEntry) (*verifyRoute, bool) {
 	if id == "" || strings.ContainsRune(id, 0) {
-		return nil
+		return nil, true
 	}
 	rt := &verifyRoute{}
 	for _, e := range es {
@@ -307,15 +313,18 @@ func compileRoute(id string, es []model.VerifyEntry) *verifyRoute {
 		}
 		ce.header = slices.Index(rt.headers, e.Header)
 		if ce.header < 0 {
+			if len(rt.headers) == spec.MaxAllowTokens {
+				return nil, false
+			}
 			ce.header = len(rt.headers)
 			rt.headers = append(rt.headers, e.Header)
 		}
 		rt.entries = append(rt.entries, ce)
 	}
 	if len(rt.entries) == 0 {
-		return nil
+		return nil, true
 	}
-	return rt
+	return rt, true
 }
 
 // compileEntry is e as the verifier decides it; false for an entry it can't
@@ -418,6 +427,12 @@ func (v *Verifier) letIn(ctx context.Context, addr net.Addr) bool {
 	a, ok := connAddr(addr)
 	st := v.table.Load()
 	if !ok || st == nil {
+		return false
+	}
+	if len(st.proxies) == 0 && v.edge.Load() == nil {
+		// sg-edge's subnets are not known yet, and admits would refuse
+		// every client: closed, Caddy dials again within its try_duration,
+		// rather than a 403 it would pass on.
 		return false
 	}
 	if !v.isPeer(st, a) {
@@ -877,10 +892,13 @@ func (a *Agent) theVerifier() *Verifier {
 // (verifierLoop). A send on kick (it holds one) tells it the table changed:
 // it reads the peers' addresses and sg-edge's gateway again.
 type verifierRun struct {
-	port   int
-	kick   chan struct{}
-	cancel context.CancelFunc
-	done   chan struct{}
+	port int
+	// subnetSaid is when the loop last said it can't read sg-edge's
+	// subnets (zero: not since they were known).
+	subnetSaid time.Time
+	kick       chan struct{}
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 // syncVerifier makes the verifier as's: its table, and a listener at its
@@ -1019,18 +1037,22 @@ func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
 
 // serveVerifier opens r.port on sg-edge's gateway and answers checks there
 // until ctx ends (nil then), the listener fails, or a kick finds the
-// gateway moved (errEdgeMoved). The peers' addresses and sg-edge's
-// subnets are read once it listens, never before: a restarted agent's
-// port is open at once, and a peer's first connection meanwhile is closed
-// (Caddy dials again). Subnets that could not be read yet are read again
-// each second on the verifier's clock. Each engine call is bounded by
-// engineWait.
+// gateway moved (errEdgeMoved). sg-edge's subnets are read before the
+// port opens, so that no check is answered for want of them; subnets that
+// could not be read are read again each second on the verifier's clock,
+// and meanwhile every connection is closed at Accept (letIn). The peers'
+// addresses are read once it listens: a restarted agent's port is open at
+// once, and a peer's first connection meanwhile is closed (Caddy dials
+// again). Each engine call is bounded by engineWait.
 func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 	v := a.theVerifier()
 	gw, ok := a.readEdgeGateway(ctx)
 	if !ok {
 		return fmt.Errorf("%s's gateway is not known", ingress.EdgeNetwork)
 	}
+	// The subnets before the port opens: a check is never answered for want
+	// of them (and while they are not known, letIn closes every connection).
+	a.readEdgeSubnetOrSay(ctx, r)
 	l, err := a.listenVerifierAt(ctx, gw, r.port)
 	if err != nil {
 		return err
@@ -1046,7 +1068,6 @@ func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 		}
 	}()
 	a.refreshPeers(ctx)
-	a.readEdgeSubnet(ctx)
 	var again clock.Timer // while the subnets are not known
 	defer func() {
 		if again != nil {
@@ -1069,10 +1090,10 @@ func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 			return err
 		case <-retry:
 			again = nil
-			a.readEdgeSubnet(ctx)
+			a.readEdgeSubnetOrSay(ctx, r)
 		case <-r.kick:
 			a.refreshPeers(ctx)
-			a.readEdgeSubnet(ctx)
+			a.readEdgeSubnetOrSay(ctx, r)
 			if now, ok := a.readEdgeGateway(ctx); ok && now != gw {
 				return errEdgeMoved
 			}
@@ -1092,10 +1113,26 @@ type edgeSubnetter interface {
 	NetworkSubnets(ctx context.Context, name string) ([]string, error)
 }
 
+// readEdgeSubnetOrSay reads sg-edge's subnets (readEdgeSubnet). While they
+// are not known, it says so in words of its own, never the engine's: at
+// the first read that fails, then at most once a minute.
+func (a *Agent) readEdgeSubnetOrSay(ctx context.Context, r *verifierRun) {
+	v := a.theVerifier()
+	a.readEdgeSubnet(ctx)
+	if v.edge.Load() != nil || ctx.Err() != nil {
+		r.subnetSaid = time.Time{}
+		return
+	}
+	if now := v.clk.Now(); r.subnetSaid.IsZero() || now.Sub(r.subnetSaid) >= time.Minute {
+		r.subnetSaid = now
+		a.logf("sheerglass-agent: the verifier cannot read %s's subnets; it closes every connection until it can", ingress.EdgeNetwork)
+	}
+}
+
 // readEdgeSubnet gives the verifier sg-edge's subnets, IPv4 and IPv6, read
 // within the engine's timeout. What it can't read (an error, no subnet, one
 // that does not parse) leaves what was read before (none: while the table
-// names no entry proxy, every check is refused).
+// names no entry proxy, every connection is closed at Accept).
 func (a *Agent) readEdgeSubnet(ctx context.Context) {
 	g, ok := a.Runtime.(edgeSubnetter)
 	if !ok {

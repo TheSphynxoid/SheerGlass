@@ -31,6 +31,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -451,6 +452,26 @@ func TestMACBindsRouteAndHeader(t *testing.T) {
 	wantCode(t, v, "a's token for a", req(caddyIP, map[string]string{"Sg-Token-X-Key": same}), 200)
 	wantCode(t, v, "b's entry made with a's MAC", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": same}), 403)
 	wantCode(t, v, "b's X-Gate entry", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Gate": same}), 200)
+}
+
+// A route's entries read at most spec.MaxAllowTokens headers, as a list
+// may: a table over that is refused whole.
+func TestTooManyTokenHeaders(t *testing.T) {
+	with := func(n int) *model.VerifyTable {
+		tab := table()
+		for i := range n - 2 { // routeA reads Authorization and X-Gate already
+			h := fmt.Sprintf("X-Extra%d", i)
+			tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Header: h, MAC: mac(vKey, routeA, h, tokX)})
+		}
+		return tab
+	}
+	b := map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB}
+	v, _, _ := newTestVerifier(t, with(spec.MaxAllowTokens))
+	wantCode(t, v, "a route of 8 headers", req(caddyIP, map[string]string{"Sg-Token-X-Extra5": tokX}), 200)
+	wantCode(t, v, "another route beside it", req(caddyIP, b), 200)
+	v.Update(with(spec.MaxAllowTokens+1), vKey)
+	wantCode(t, v, "a route of 9 headers", req(caddyIP, map[string]string{"Sg-Token-X-Extra5": tokX}), 403)
+	wantCode(t, v, "another route beside it", req(caddyIP, b), 403)
 }
 
 func manyPrefixes(n int) []string {
@@ -1098,14 +1119,37 @@ func TestDecidesByBothTables(t *testing.T) {
 // peerRuntime is a fakeRuntime whose containers have addresses on sg-edge,
 // and whose sg-edge has gateway (none when invalid) and subnets (testEdge
 // when "", none when "none", else those listed with commas).
+// subnetGate, when set, holds each subnet read until it is closed (or the
+// read's context ends), and subnetIn hears of each read as it begins;
+// subnetReads counts them.
 type peerRuntime struct {
 	fakeRuntime
-	peers   *fakePeers
-	gateway string
-	subnet  string
+	peers       *fakePeers
+	gateway     string
+	subnet      string
+	subnetGate  chan struct{}
+	subnetIn    chan struct{}
+	subnetReads int
 }
 
-func (p *peerRuntime) NetworkSubnets(context.Context, string) ([]string, error) {
+func (p *peerRuntime) NetworkSubnets(ctx context.Context, _ string) ([]string, error) {
+	p.mu.Lock()
+	p.subnetReads++
+	gate, in := p.subnetGate, p.subnetIn
+	p.mu.Unlock()
+	if in != nil {
+		select {
+		case in <- struct{}{}:
+		default:
+		}
+	}
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch p.subnet {
@@ -1631,9 +1675,9 @@ func TestVerifierOpensAndClosesWithTheTable(t *testing.T) {
 	testwait.For(t, "the restarted verifier to answer during its first apply", func() bool { return dialCheck(addrNow()) == 200 })
 }
 
-// The agent gives the verifier sg-edge's subnet from the runtime: a client
-// there is refused while the table names no entry proxy, and every client
-// while the runtime tells no subnet.
+// The agent gives the verifier sg-edge's subnets from the runtime: a client
+// there is refused while the table names no entry proxy, and while the
+// runtime tells none every connection is closed at Accept.
 func TestAgentReadsTheEdgeSubnet(t *testing.T) {
 	for _, c := range []struct {
 		subnet, client string
@@ -1645,7 +1689,7 @@ func TestAgentReadsTheEdgeSubnet(t *testing.T) {
 		{"10.20.0.0/16", "10.20.30.40", 403},
 		{"10.20.0.0/16,fd00:9::/64", "fd00:9::5", 403},
 		{"10.20.0.0/16,fd00:9::/64", "2001:db8::5", 200},
-		{"none", "198.51.100.7", 403},
+		{"none", "198.51.100.7", 0}, // closed at Accept: Caddy dials again
 	} {
 		dir := t.TempDir()
 		k := nodeKey(t, dir)
@@ -1662,10 +1706,16 @@ func TestAgentReadsTheEdgeSubnet(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- a.Run(ctx) }()
-		testwait.For(t, "the verifier to answer", func() bool { return dialCheck(addrNow()) != 0 })
+		// The peers are read once the port is open, and the subnets before:
+		// from then on every answer is the subnets' own.
+		testwait.For(t, "the peers read", func() bool { return p.count() > 0 })
 		text := strings.Replace(checkText(""), "Sg-Client: 198.51.100.7", "Sg-Client: "+c.client, 1)
 		got := 0
-		testwait.For(t, "an answer", func() bool { got = rawCheck(t, addrNow(), text); return got != 0 })
+		if c.want == 0 {
+			got = rawCheck(t, addrNow(), text)
+		} else {
+			testwait.For(t, "an answer", func() bool { got = rawCheck(t, addrNow(), text); return got != 0 })
+		}
 		if got != c.want {
 			t.Errorf("subnet %q, client %s: %d, want %d", c.subnet, c.client, got, c.want)
 		}
@@ -1674,9 +1724,77 @@ func TestAgentReadsTheEdgeSubnet(t *testing.T) {
 	}
 }
 
-// A subnet that can't be read is read again each second, on the
-// verifier's clock, until it is: not only at the next apply.
-func TestEdgeSubnetReadAgainUntilKnown(t *testing.T) {
+// After a restart no check is refused for want of sg-edge's subnets: they
+// are read before the port opens, and while they can't be read every
+// connection is closed at Accept (Caddy dials again within its
+// try_duration), never answered 403. A read that failed is tried again
+// each second on the verifier's clock.
+func TestNoRefusalWhileTheSubnetIsUnknown(t *testing.T) {
+	text := checkWith(map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
+	start := func(t *testing.T, rt *peerRuntime) (addr func() string, clk *clock.Fake) {
+		dir := t.TempDir()
+		k := nodeKey(t, dir)
+		one := verifyAsg(t, 1, k)
+		one.Verify.Proxies = nil
+		fs := newFakeServer(t, one)
+		a := newTestAgent(t, fs.srv.URL, dir, rt)
+		clk = clock.NewFake(vStart)
+		a.verifyClock = clk
+		port, addr := verifierPort(t, a)
+		one.Verify.Port = port
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		t.Cleanup(func() { cancel(); <-done })
+		return addr, clk
+	}
+	peer := func() *fakePeers {
+		p := newPeers()
+		p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+		return p
+	}
+	t.Run("the read is slow", func(t *testing.T) {
+		gate, in := make(chan struct{}), make(chan struct{}, 1)
+		rt := &peerRuntime{peers: peer(), gateway: "127.0.0.1", subnetGate: gate, subnetIn: in}
+		addr, _ := start(t, rt)
+		select {
+		case <-in:
+		case <-time.After(testwait.Ceiling):
+			t.Fatal("the subnets were never read")
+		}
+		for i := range 5 {
+			if c := rawCheck(t, addr(), text); c != 0 {
+				t.Fatalf("check %d while the subnets are read: %d, want no answer", i, c)
+			}
+		}
+		close(gate)
+		if c := listenerCode(t, addr, text); c != 200 {
+			t.Errorf("once they are read: %d", c)
+		}
+	})
+	t.Run("the read fails", func(t *testing.T) {
+		p := peer()
+		rt := &peerRuntime{peers: p, gateway: "127.0.0.1", subnet: "none"}
+		addr, clk := start(t, rt)
+		testwait.For(t, "the peers read", func() bool { return p.count() > 0 })
+		for i := range 5 {
+			if c := rawCheck(t, addr(), text); c != 0 {
+				t.Fatalf("check %d with no subnet known: %d, want no answer", i, c)
+			}
+		}
+		rt.mu.Lock()
+		rt.subnet = ""
+		rt.mu.Unlock()
+		testwait.For(t, "the subnets read again", func() bool {
+			clk.Advance(time.Second)
+			return rawCheck(t, addr(), text) == 200
+		})
+	})
+}
+
+// A subnet read that keeps failing is said once, in the verifier's own
+// words, then at most once a minute.
+func TestSubnetFailureSaidOncePerMinute(t *testing.T) {
 	dir := t.TempDir()
 	k := nodeKey(t, dir)
 	p := newPeers()
@@ -1686,25 +1804,51 @@ func TestEdgeSubnetReadAgainUntilKnown(t *testing.T) {
 	one.Verify.Proxies = nil
 	fs := newFakeServer(t, one)
 	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	var mu sync.Mutex
+	var said []string
+	a.Logf = func(f string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if s := fmt.Sprintf(f, args...); strings.Contains(s, "subnet") {
+			said = append(said, s)
+		}
+	}
 	clk := clock.NewFake(vStart)
 	a.verifyClock = clk
-	port, addr := verifierPort(t, a)
+	port, _ := verifierPort(t, a)
 	one.Verify.Port = port
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	text := checkWith(map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
-	if c := listenerCode(t, addr, text); c != 403 {
-		t.Fatalf("with no subnet known: %d, want 403", c)
+	lines := func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(said) }
+	// The first read, then a timer for the next: each second one more.
+	clk.BlockUntil(1)
+	if got := len(lines()); got != 1 {
+		t.Fatalf("after the first read: %d lines, want 1: %q", got, lines())
 	}
-	rt.mu.Lock()
-	rt.subnet = ""
-	rt.mu.Unlock()
-	testwait.For(t, "the subnet read again", func() bool {
+	again := func() {
+		m := clk.Mark()
 		clk.Advance(time.Second)
-		return rawCheck(t, addr(), text) == 200
-	})
+		clk.BlockUntilNew(m, 1) // read, and the next one's timer set
+	}
+	for i := range 59 {
+		again()
+		if got := len(lines()); got != 1 {
+			t.Fatalf("after %d more reads: %d lines, want 1: %q", i+1, got, lines())
+		}
+	}
+	again()
+	got := lines()
+	if len(got) != 2 {
+		t.Fatalf("a minute on: %d lines, want 2: %q", len(got), got)
+	}
+	const want = "sheerglass-agent: the verifier cannot read sg-edge's subnets; it closes every connection until it can"
+	for _, l := range got {
+		if l != want {
+			t.Errorf("said %q, want %q", l, want)
+		}
+	}
 }
 
 // The verifier's engine calls (its peers' addresses, sg-edge's gateway)
