@@ -609,6 +609,8 @@ func (s *Service) routeTunnel(ctx context.Context, cf ingress.Cloudflare, org, i
 // "refused" or "failed") is returned as warnings, and internal errors are
 // logged and reported as a warning without their detail.
 func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string, zones []config.ZoneConf, ingID string, t *tunnel, domains []string) []string {
+	// Outside direct mode nothing reads what a record is found to be.
+	direct := s.directOn(ctx)
 	var warnings []string
 	internal := func(what string, err error) {
 		log.Printf("sheerglassd: api: %s: %v", what, err)
@@ -629,7 +631,7 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			return
 		}
 		err := cf.EnsureCNAME(ctx, z.ID, d, t.id+".cfargotunnel.com")
-		if err == nil || errors.Is(err, ingress.ErrNotOurs) {
+		if direct && (err == nil || errors.Is(err, ingress.ErrNotOurs)) {
 			// Direct mode's words tell a name its record holds elsewhere.
 			s.direct.noteRecord(hostname.Canonical(d), err == nil)
 		}
@@ -694,6 +696,8 @@ func (s *Service) boxCloudflare(ctx context.Context) (*settings.Snapshot, ingres
 // (which may name the account or a zone id); the default organisation's
 // log and the server log carry the detail. It never fails.
 func (s *Service) publishAssigned(ctx context.Context, org, app, deployment string, hosts []string, t *tunnel) []string {
+	// Outside direct mode nothing reads what a record is found to be.
+	direct := s.directOn(ctx)
 	def := s.settings.DefaultOrg()
 	var warnings []string
 	seeLog := func(what string, err error) {
@@ -754,7 +758,7 @@ func (s *Service) publishAssigned(ctx context.Context, org, app, deployment stri
 			continue
 		}
 		err := cf.EnsureCNAME(ingress.WithoutAudit(ctx), z.ID, h, t.id+".cfargotunnel.com")
-		if err == nil || errors.Is(err, ingress.ErrNotOurs) {
+		if direct && (err == nil || errors.Is(err, ingress.ErrNotOurs)) {
 			s.direct.noteRecord(hostname.Canonical(h), err == nil)
 		}
 		switch {

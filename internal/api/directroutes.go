@@ -116,6 +116,13 @@ func (s *Service) directMode(snap *settings.Snapshot) bool {
 	return snap != nil && snap.Public.Mode == settings.PublicDirect && snap.Public.Hostname != "" && s.publicListen != ""
 }
 
+// directOn reports whether sg-caddypublic runs now (directMode of the
+// default organisation's settings; false when they can't be read).
+func (s *Service) directOn(ctx context.Context) bool {
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	return err == nil && s.directMode(snap)
+}
+
 // cloudflareOn reports whether the default organisation's Cloudflare is
 // on under snap, without building its client.
 func (s *Service) cloudflareOn(snap *settings.Snapshot) bool {
@@ -736,15 +743,88 @@ func boxNetRanges(a *model.Assignment) []netip.Prefix {
 }
 
 // directStops are the app domains the box serves itself that a save of
-// org's settings from cur to proposed stops: every one, when it turns
-// direct mode off (the default organisation's public entry). Nothing else
-// can serve a name whose record points at the box, so the save needs
-// accept_stop to name each (SettingsRequest.AcceptStop).
-func (s *Service) directStops(ctx context.Context, org string, cur, proposed *settings.Snapshot) ([]string, error) {
-	if org != s.settings.DefaultOrg() || !s.directMode(cur) || s.directMode(proposed) {
+// org's settings from cur to proposed stops (the default organisation's
+// public entry): every one, when it turns direct mode off; when it moves
+// public.hostname and stays in direct mode, each that does not resolve to
+// the new hostname's addresses alone (all, when the hostname can't be
+// looked up in full), as the watch then judges them. Nothing else can
+// serve a name whose record points at the box, so the save needs
+// accept_stop to name each (SettingsRequest.AcceptStop). kept is the
+// served names the move keeps, for directStopsKept.
+func (s *Service) directStops(ctx context.Context, org string, cur, proposed *settings.Snapshot) (stops, kept []string, err error) {
+	can, moved := s.stopCase(org, cur, proposed)
+	if !can {
+		return nil, nil, nil
+	}
+	served, err := s.directServedNow(ctx)
+	if err != nil || len(served) == 0 || !moved {
+		return served, nil, err
+	}
+	stops, kept = s.hostnameStops(ctx, proposed.Public.Hostname, served)
+	return stops, kept, nil
+}
+
+// directStopsKept is directStops without a lookup, under the save lock:
+// a move of the hostname stops every served name but kept, which
+// directStops found at the new hostname's addresses before the lock.
+func (s *Service) directStopsKept(ctx context.Context, org string, cur, proposed *settings.Snapshot, kept []string) ([]string, error) {
+	can, moved := s.stopCase(org, cur, proposed)
+	if !can {
 		return nil, nil
 	}
-	return s.directServedNow(ctx)
+	served, err := s.directServedNow(ctx)
+	if err != nil || !moved {
+		return served, err
+	}
+	return slices.DeleteFunc(served, func(d string) bool { return slices.Contains(kept, d) }), nil
+}
+
+// stopCase reports whether a save from cur to proposed of org's settings
+// can stop app domains the box serves itself (can), and whether it does so
+// by moving the hostname in direct mode (moved) rather than turning direct
+// mode off.
+func (s *Service) stopCase(org string, cur, proposed *settings.Snapshot) (can, moved bool) {
+	if org != s.settings.DefaultOrg() || !s.directMode(cur) {
+		return false, false
+	}
+	if !s.directMode(proposed) {
+		return true, false
+	}
+	moved = hostname.Canonical(cur.Public.Hostname) != hostname.Canonical(proposed.Public.Hostname)
+	return moved, moved
+}
+
+// hostnameStops splits served into the names that do not resolve to
+// host's addresses alone (stops) and those that do (kept); every name
+// stops when host can't be looked up in full or has no address.
+func (s *Service) hostnameStops(ctx context.Context, host string, served []string) (stops, kept []string) {
+	b4, b6 := s.lookFamilies(ctx, host)
+	box := slices.Concat(b4.addrs, b6.addrs)
+	if !b4.told || !b6.told || len(box) == 0 {
+		return slices.Clone(served), nil
+	}
+	hit := make([]bool, len(served))
+	sem := make(chan struct{}, directLookers)
+	var wg sync.WaitGroup
+	for i, d := range served {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			v4, v6 := s.lookFamilies(ctx, d)
+			v, _ := verdict(v4, v6, box)
+			hit[i] = v == lookHit
+		}()
+	}
+	wg.Wait()
+	for i, d := range served {
+		if hit[i] {
+			kept = append(kept, d)
+		} else {
+			stops = append(stops, d)
+		}
+	}
+	return stops, kept
 }
 
 // directServedNow is what sg-caddypublic serves in the ingress node's
@@ -760,7 +840,8 @@ func (s *Service) directServedNow(ctx context.Context) ([]string, error) {
 // stopsText is the refusal (and the dry run's warning) of a save that
 // stops stops.
 func stopsText(stops []string) string {
-	return fmt.Sprintf("turning direct mode off stops %s, which the box serves itself: nothing else can serve a name while its record points at the box; "+
+	return fmt.Sprintf("the save stops %s, which the box serves itself (turning direct mode off stops every one; a new public.hostname, each that does not resolve to its addresses alone): "+
+		"nothing else can serve a name while its record points at the box; "+
 		"save again with accept_stop naming each of them (sheerglass settings set --accept-stop=%s, or confirm the stop in the web UI) to stop them",
 		strings.Join(stops, ", "), strings.Join(stops, ","))
 }
@@ -803,5 +884,6 @@ func (s *Service) stopsOfSave(ctx context.Context, org string, values map[string
 	if err != nil {
 		return nil, nil // refused at the save itself, with its reason
 	}
-	return s.directStops(ctx, org, cur, proposed)
+	stops, _, err := s.directStops(ctx, org, cur, proposed)
+	return stops, err
 }

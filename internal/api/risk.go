@@ -1882,7 +1882,7 @@ func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest)
 		for _, d := range stops {
 			lines = append(lines, "stops serving "+code(d))
 		}
-		return Risk{Risky: true, Summary: "turn direct mode off, which stops " + plural(len(stops), "app domain") + " the box serves itself",
+		return Risk{Risky: true, Summary: "change the public entry, which stops " + plural(len(stops), "app domain") + " the box serves itself",
 			Lines: append(append(lines, reset...), changed...), SecretFields: r.SecretFields, Shown: r.Shown}, nil
 	case len(risky) > fewMax:
 		// Each on its line. There are no more than there are settings.

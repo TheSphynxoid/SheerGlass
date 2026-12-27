@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -1263,5 +1265,76 @@ func TestDirectRecordNotOursSurvivesARestart(t *testing.T) {
 	c.load(file)
 	if c.recordNotOurs("shop.example.test") {
 		t.Error("kept after direct mode was turned off")
+	}
+}
+
+// Changing public.hostname while staying in direct mode judges every app
+// domain against the new hostname's addresses: a served domain that does
+// not resolve to them alone would stop, so the save names it and needs it
+// accepted, as turning direct mode off does. A new hostname at the box's
+// addresses stops nothing and needs nothing. Under the save lock a domain
+// served since the check is refused, named.
+func TestHostnameChangeThatStopsIsAChosenStop(t *testing.T) {
+	ctx := context.Background()
+	other := netip.MustParseAddr("203.0.113.99")
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	svc, owner := f.srv.Service(), OwnerActor(org, SourceCLI)
+	move := func(host string) map[string]json.RawMessage {
+		return settingsRequest(t, map[string]any{"public.hostname": host}).Values
+	}
+	// At the box's addresses: nothing stops, nothing to accept.
+	dns.set("same.example.net", boxAddr)
+	if res, err := svc.SaveSettings(ctx, owner, SettingsRequest{Values: move("same.example.net")}, true); err != nil || len(res.Stops) != 0 {
+		t.Errorf("a dry run to a hostname at the box: stops %v, %v; want none", res.Stops, err)
+	}
+	// Elsewhere: shop would stop.
+	dns.set("elsewhere.example.net", other)
+	res, err := svc.SaveSettings(ctx, owner, SettingsRequest{Values: move("elsewhere.example.net")}, true)
+	if err != nil || !slices.Equal(res.Stops, []string{"shop.example.test"}) {
+		t.Fatalf("a dry run to a hostname elsewhere: stops %v, %v; want shop", res.Stops, err)
+	}
+	if _, err := svc.SaveSettings(ctx, owner, SettingsRequest{Values: move("elsewhere.example.net")}, false); err == nil ||
+		!strings.Contains(err.Error(), "shop.example.test") || !strings.Contains(err.Error(), "accept_stop") {
+		t.Fatalf("a save to a hostname elsewhere without accept_stop: %v, want refused naming shop", err)
+	}
+	// The lock: blog begins while a save to a hostname at the box is under way.
+	hook := func() {
+		dns.set("blog.example.test", boxAddr)
+		if _, err := f.owner.Deploy(ctx, "blog", blogSiteSpec, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeSettingsSave.Store(&hook)
+	_, err = svc.SaveSettings(ctx, owner, SettingsRequest{Values: move("same.example.net")}, false)
+	svc.beforeSettingsSave.Store(nil)
+	if err == nil || !strings.Contains(err.Error(), "blog.example.test") {
+		t.Fatalf("a save whose check came before blog was served: %v, want refused naming blog", err)
+	}
+	if _, err := svc.SaveSettings(ctx, owner, SettingsRequest{Values: move("same.example.net")}, false); err != nil {
+		t.Fatalf("a save to a hostname at the box: %v", err)
+	}
+	if _, err := svc.SaveSettings(ctx, owner, SettingsRequest{Values: move("elsewhere.example.net"),
+		AcceptStop: []string{"blog.example.test", "shop.example.test"}}, false); err != nil {
+		t.Errorf("a save elsewhere accepting both: %v", err)
+	}
+}
+
+// Outside direct mode a publish records nothing of whose record a name has:
+// the names file is not written on each publish in tunnel mode.
+func TestTunnelPublishWritesNoDirectNames(t *testing.T) {
+	cf := newFakeCloudflare()
+	cf.dns["shop.example.test"] = fmt.Errorf("shop.example.test (CNAME record): %w", ingress.ErrNotOurs)
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = cf })
+	file := t.TempDir() + "/direct-names.json"
+	f.srv.Service().direct.load(file)
+	if _, err := f.owner.DeployResult(context.Background(), "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a publish in tunnel mode wrote the names file: %v", err)
 	}
 }

@@ -342,7 +342,7 @@ func (c *CLI) settingsReset(ctx context.Context, args []string) error {
 }
 
 // acceptStopUsage is the --accept-stop flag's help.
-const acceptStopUsage = "the app domains the box serves itself that the save may stop (turning direct mode off), as a dry run lists them, comma-separated"
+const acceptStopUsage = "the app domains the box serves itself that the save may stop (turning direct mode off, or moving public.hostname), as a dry run lists them, comma-separated"
 
 // acceptStops is --accept-stop's domains (none for "").
 func acceptStops(v string) []string {

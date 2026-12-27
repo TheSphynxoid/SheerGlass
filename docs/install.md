@@ -1318,7 +1318,15 @@ public.mode=off` (`settings reset` takes the same flag; in the API,
 `accept_stop` with the list; in the web UI, a box to tick in the preview). The
 acceptance holds only for the domains it names: a domain the box began serving
 after the dry run or the preview is refused, and the refusal gives the new
-list. An agent can't save it: `public.mode` is a system setting. The default
+list. Moving `public.hostname` while staying in direct mode is the same kind
+of stop for each app domain that doesn't resolve to the new hostname's
+addresses alone (for example, the new name has no AAAA record and the app
+domains do, or it is proxied, or it points at another of the box's
+addresses): the dry run and the preview name those, and the save needs them
+accepted. When the new hostname can't be looked up in full, every served
+domain is named. A new hostname at the box's addresses needs nothing. An agent
+can't save either: `public.mode` and `public.hostname` are system settings.
+The default
 certificate challenge is HTTP-01 over port 80. `public.dns01=true` proves the
 name through your Cloudflare zone instead. It needs its own secret,
 `public.dns01_token` (a Cloudflare API token with one permission, Zone > DNS >

@@ -163,8 +163,9 @@ These come before everything else in this guide.
   while the box serves app domains itself stops them, and needs
   `--accept-stop=<domain>,...` naming each, as the dry run lists them; a
   domain served since the dry run is refused, with the new list; the same
-  flag works for `settings reset`; an agent's save of it is refused, as
-  `public.mode` is a system setting). A host firewall must allow
+  flag works for `settings reset`; moving `public.hostname` in direct mode
+  needs the same for each app domain not at the new hostname's addresses;
+  an agent's save of either is refused, as both are system settings). A host firewall must allow
   TCP from `ingress.edge_subnet` to `public_listen` (docs/install.md, "Host
   firewall"); `status` warns `public-entry-no-request` when the entry has
   been routed 10 minutes with no request from the proxies (no visit yet, or

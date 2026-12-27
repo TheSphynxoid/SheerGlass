@@ -41,7 +41,9 @@ release you know. The whole story of a release is in
   `settings set --accept-stop=<domain>,...` or `settings reset
   --accept-stop=...` (API `accept_stop`, a list). The dry run names the
   domains; a domain the box began serving since is refused, with the new
-  list.
+  list. Moving `public.hostname` in direct mode needs the same acceptance
+  for each app domain that doesn't resolve to the new hostname's addresses
+  alone.
 
 ## v0.20.5
 

@@ -49,7 +49,8 @@ type SettingsRequest struct {
 	Values map[string]json.RawMessage `json:"values"`
 	// AcceptStop names the app domains the box serves itself that the
 	// save may stop (SettingsResult.Stops, as a dry run or the web UI's
-	// preview showed them): turning direct mode off is refused while it
+	// preview showed them): turning direct mode off, or moving
+	// public.hostname in direct mode, is refused while it
 	// would stop any domain this list does not name.
 	AcceptStop []string `json:"accept_stop,omitempty"`
 }
@@ -62,7 +63,8 @@ type SettingsResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 	DryRun   bool     `json:"dry_run"`
 	// Stops are the app domains the box serves itself that the save stops
-	// (turning direct mode off): the save needs accept_stop for them.
+	// (turning direct mode off, or moving public.hostname in direct mode):
+	// the save needs accept_stop for them.
 	Stops []string `json:"stops,omitempty"`
 }
 
@@ -192,7 +194,8 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		}
 	}
 	res := SettingsResult{Group: string(g), DryRun: dryRun}
-	if res.Stops, err = s.directStops(ctx, a.Org, cur, proposed); err != nil {
+	var kept []string
+	if res.Stops, kept, err = s.directStops(ctx, a.Org, cur, proposed); err != nil {
 		return SettingsResult{}, err
 	}
 	if !dryRun && !stopsAccepted(res.Stops, req.AcceptStop) {
@@ -244,7 +247,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		// Under the save lock: a domain the box began serving since the
 		// check above, or since the preview the acceptance names, is not
 		// stopped unnamed.
-		stops, err := s.directStops(ctx, a.Org, old, proposed)
+		stops, err := s.directStopsKept(ctx, a.Org, old, proposed, kept)
 		if err != nil {
 			return err
 		}
