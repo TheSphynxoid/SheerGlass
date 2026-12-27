@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
+	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -619,8 +620,23 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			cf, pubOrg, pubSnap, assigned = bcf, def, dsnap, true
 		}
 	}
+	// In direct mode sg-caddypublic serves the names that point at the
+	// box: this deploy's are looked up before it composes. One it serves
+	// is not the tunnel's, whatever its zone (directroutes.go).
+	var direct []string
+	if bs := s.boxSnapshot(ctx, a.Org, snap); s.directMode(bs) {
+		s.lookDirect(ctx, bs, newDomains, s.now())
+		for _, d := range newDomains {
+			if l, ok := s.direct.get(hostname.Canonical(d)); ok && l.serve {
+				direct = append(direct, d)
+			}
+		}
+	}
 	if cf != nil {
-		if out := hostsOutsideZones(pubSnap.Cloudflare.Zones, newDomains); len(out) > 0 {
+		outside := hostsOutsideZones(pubSnap.Cloudflare.Zones, newDomains)
+		// Served by the box, it needs no record: it deploys, and gets none.
+		outside = slices.DeleteFunc(outside, func(d string) bool { return slices.Contains(direct, d) })
+		if out := outside; len(out) > 0 {
 			if assigned {
 				// The box's zones are not this organisation's to list.
 				return fail(fmt.Sprintf("%s is in no zone the box manages, so it cannot be published; an operator assigns hosts only in those",
@@ -640,11 +656,6 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err != nil {
 			return DeployResponse{}, err
 		}
-	}
-	// In direct mode sg-caddypublic serves the names that point at the
-	// box: this deploy's are looked up before it composes.
-	if bs := s.boxSnapshot(ctx, a.Org, snap); s.directMode(bs) {
-		s.lookDirect(ctx, bs, newDomains)
 	}
 	// The public entry is routed only to sg-edge's reported gateway
 	// (publiclocal.go); decided (in nodeInputs) before the transaction,
@@ -978,7 +989,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	case tun != nil:
 		warnings = append(warnings, tun.warnings...)
 		if tun.id != "" {
-			warnings = append(warnings, s.publish(ingress.WithAudit(ctx, map[string]any{"app": app, "deployment": depID}), cf, a.Org, snap.Cloudflare.Zones, ingID, tun, newDomains)...)
+			// A host in no managed zone the box serves gets no record.
+			published := slices.DeleteFunc(slices.Clone(newDomains), func(d string) bool {
+				_, ok := zoneFor(snap.Cloudflare.Zones, d)
+				return !ok && slices.Contains(direct, d)
+			})
+			warnings = append(warnings, s.publish(ingress.WithAudit(ctx, map[string]any{"app": app, "deployment": depID}), cf, a.Org, snap.Cloudflare.Zones, ingID, tun, published)...)
 		}
 	}
 	// The deploy is done: failing to keep its warnings must not answer

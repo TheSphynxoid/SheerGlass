@@ -661,8 +661,11 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 				return nil, nil, err
 			}
 			p, d := *plat, *plat.direct
-			d.Apps, _ = s.directServe(plat.snap, hosted, stored)
+			d.Apps, _ = s.directServe(plat.snap, hosted, stored, s.now())
 			p.direct = &d
+			// The box's own public addresses are marked as the box's too:
+			// the host dialling one reaches sg-caddypublic from it.
+			p.publicAddrs = s.direct.boxAddrs()
 			plat = &p
 		}
 		// The verifier checks the lists' tokens by the hashes each app's

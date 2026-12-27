@@ -27,12 +27,14 @@ var (
 	cfAddr  = netip.MustParseAddr("104.16.0.1")
 )
 
-// fakeDNS is the resolver the direct watch asks: a name it does not know
-// does not exist; a failing name fails as a server that does not answer.
+// fakeDNS is the resolver the direct watch asks, one address family at a
+// time ("ip4", "ip6"): a name with no address of a family does not exist
+// there; a failing name (both families, or one) fails as a server that
+// does not answer.
 type fakeDNS struct {
 	mu      sync.Mutex
 	addrs   map[string][]netip.Addr
-	failing map[string]bool
+	failing map[string]bool // host, or host+" "+network
 }
 
 func newFakeDNS() *fakeDNS {
@@ -56,16 +58,29 @@ func (d *fakeDNS) fail(host string, on bool) {
 	d.failing[host] = on
 }
 
-func (d *fakeDNS) lookup(_ context.Context, host string) ([]netip.Addr, error) {
+// failFamily makes host's lookups of network ("ip4" or "ip6") fail.
+func (d *fakeDNS) failFamily(host, network string, on bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.failing[host] {
+	d.failing[host+" "+network] = on
+}
+
+func (d *fakeDNS) lookup(_ context.Context, network, host string) ([]netip.Addr, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.failing[host] || d.failing[host+" "+network] {
 		return nil, &net.DNSError{Err: "server misbehaving", Name: host, IsTemporary: true}
 	}
-	if a, ok := d.addrs[host]; ok {
-		return slices.Clone(a), nil
+	var out []netip.Addr
+	for _, a := range d.addrs[host] {
+		if a.Is4() == (network == "ip4") {
+			out = append(out, a)
+		}
 	}
-	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	if len(out) == 0 {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	return out, nil
 }
 
 // fakeCerts is the box's certificates as the direct watch checks them: a
@@ -238,11 +253,17 @@ func TestDirectServesOnlyNamesThatPointAtTheBox(t *testing.T) {
 	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
 		t.Errorf("a failed lookup took shop away: %v", got)
 	}
-	// A record taken away: the name goes at the next look.
+	// A record taken away: blog has its certificate, so it is kept for the
+	// grace, and goes at the first look after.
 	dns.set("blog.example.test")
 	directWatch(t, f, now.Add(2*directEvery))
+	directWatch(t, f, now.Add(3*directEvery))
+	if got := directServed(t, f); !slices.Contains(got, "blog.example.test") {
+		t.Errorf("blog dropped within its grace: %v", got)
+	}
+	directWatch(t, f, now.Add(2*directEvery+directGrace))
 	if got := directServed(t, f); slices.Contains(got, "blog.example.test") {
-		t.Errorf("blog served without a record: %v", got)
+		t.Errorf("blog served without a record after its grace: %v", got)
 	}
 }
 
@@ -392,8 +413,12 @@ func TestCloudflareSwitchLeavesNoNameUnserved(t *testing.T) {
 	dns.set("blog.example.test", cfAddr)
 	directWatch(t, f, now.Add(3*directEvery))
 	served("blog at the tunnel, watched", "shop.example.test", "blog.example.test")
+	directWatch(t, f, now.Add(4*directEvery))
+	served("blog at the tunnel, watched twice", "shop.example.test", "blog.example.test")
+	directWatch(t, f, now.Add(3*directEvery+directGrace))
+	served("blog at the tunnel, after its grace", "shop.example.test", "blog.example.test")
 	if got := directServed(t, f); slices.Contains(got, "blog.example.test") {
-		t.Errorf("blog resolves to the tunnel and the box still serves it: %v", got)
+		t.Errorf("blog resolves to the tunnel and the box still serves it after its grace: %v", got)
 	}
 }
 
@@ -556,7 +581,8 @@ func TestDirectRestartKeepsServedNames(t *testing.T) {
 // container that serves is recreated.
 func TestDirectAppRoutesRecreateNothing(t *testing.T) {
 	ctx := context.Background()
-	f, _, dns, _ := directBox(t, false)
+	f, _, dns, certs := directBox(t, false)
+	certs.setMissing("shop.example.test", true) // no grace: it goes at the second miss
 	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +592,8 @@ func TestDirectAppRoutesRecreateNothing(t *testing.T) {
 	now := time.Now()
 	for i, addrs := range [][]netip.Addr{{boxAddr}, nil} {
 		dns.set("shop.example.test", addrs...)
-		directWatch(t, f, now.Add(time.Duration(i)*directEvery))
+		directWatch(t, f, now.Add(time.Duration(i)*directGrace))
+		directWatch(t, f, now.Add(time.Duration(i)*directGrace+directEvery)) // a drop takes two misses
 		a, _ := storedAssignment(t, f)
 		pub, conf := publicOf(t, a)
 		caddy, _ := caddyJSON(t, a)
@@ -669,5 +696,262 @@ func TestDirectModeBuildsNoCloudflareClient(t *testing.T) {
 	}
 	if len(built) != 0 {
 		t.Errorf("turning direct mode on built %d Cloudflare clients", len(built))
+	}
+}
+
+// One look that finds no record is no drop: a served name goes only after
+// two looks in a row miss it (and, with a certificate, after the grace).
+func TestDirectDropNeedsTwoMisses(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, certs := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	certs.setMissing("shop.example.test", true) // no certificate: no grace
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	dns.set("shop.example.test")
+	directWatch(t, f, now)
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("one NXDOMAIN dropped shop: %v", got)
+	}
+	dns.set("shop.example.test", boxAddr)
+	directWatch(t, f, now.Add(directEvery))
+	dns.set("shop.example.test")
+	directWatch(t, f, now.Add(2*directEvery))
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("two misses that were not in a row dropped shop: %v", got)
+	}
+	directWatch(t, f, now.Add(3*directEvery))
+	if got := directServed(t, f); slices.Contains(got, "shop.example.test") {
+		t.Errorf("two misses in a row kept shop: %v", got)
+	}
+}
+
+// A lookup that answers one address family and fails the other is no miss
+// for the family that answered: neither the box's addresses nor the
+// name's shrink to what one lookup returned.
+func TestDirectPartialLookupIsNoMiss(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	box6 := netip.MustParseAddr("2001:db8::10")
+	dns.set(publicHost, boxAddr, box6)
+	dns.set("shop.example.test", boxAddr, box6)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	directWatch(t, f, now)
+	for _, host := range []string{publicHost, "shop.example.test"} {
+		dns.failFamily(host, "ip6", true)
+	}
+	for i := 1; i <= 3; i++ {
+		directWatch(t, f, now.Add(time.Duration(i)*directGrace))
+		if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+			t.Fatalf("look %d with AAAA failing dropped shop: %v", i, got)
+		}
+	}
+	// The hostname's AAAA failing alone: shop's AAAA is still the box's.
+	dns.failFamily("shop.example.test", "ip6", false)
+	directWatch(t, f, now.Add(4*directGrace))
+	directWatch(t, f, now.Add(5*directGrace))
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("the hostname's AAAA failing dropped shop: %v", got)
+	}
+}
+
+// A name with its certificate stays served for the grace after its records
+// leave the box, as resolvers keep the old record for its time to live.
+func TestDirectGraceKeepsACertifiedName(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	directWatch(t, f, now) // its certificate is checked
+	dns.set("shop.example.test", cfAddr)
+	for _, at := range []time.Duration{directEvery, 2 * directEvery, directGrace} {
+		directWatch(t, f, now.Add(at))
+		if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+			t.Fatalf("at %v after it moved: shop dropped within its grace: %v", at, got)
+		}
+	}
+	directWatch(t, f, now.Add(directEvery+directGrace))
+	if got := directServed(t, f); slices.Contains(got, "shop.example.test") {
+		t.Errorf("shop still served after its grace: %v", got)
+	}
+}
+
+// The cap ranks the names already served first: a new name, sorted before
+// them or not, never pushes a live one out; it waits, over-cap.
+func TestDirectCapKeepsServedNames(t *testing.T) {
+	f, _, dns, _ := directBox(t, false)
+	f.srv.Service().directCap = 2
+	for _, h := range []string{"a.example.test", "b.example.test", "c.example.test"} {
+		dns.set(h, boxAddr)
+	}
+	deployAs(t, f, org, "b", exposedSpec("b", "b.example.test"), nil)
+	deployAs(t, f, org, "c", exposedSpec("c", "c.example.test"), nil)
+	deployAs(t, f, org, "a", exposedSpec("a", "a.example.test"), nil)
+	if got := directServed(t, f); !slices.Equal(got, []string{"b.example.test", "c.example.test"}) {
+		t.Errorf("served %v, want b and c, served first", got)
+	}
+	directWatch(t, f, time.Now())
+	if got := directServed(t, f); !slices.Equal(got, []string{"b.example.test", "c.example.test"}) {
+		t.Errorf("served %v after a look, want b and c", got)
+	}
+	if words := directWords(t, f, org); !slices.Equal(words["a"], []string{DirectOverCap}) {
+		t.Errorf("words %v, want a over the cap", words)
+	}
+}
+
+// At most directWeekly names of an organisation are newly served in any 7
+// days: one more waits, weekly-limit, until the oldest leaves the window.
+// A name served again within the window is not new.
+func TestDirectWeeklyLimit(t *testing.T) {
+	f, _, dns, _ := directBox(t, false)
+	svc := f.srv.Service()
+	svc.directWeekly = 2
+	now := time.Now()
+	svc.clock = func() time.Time { return now }
+	for _, h := range []string{"a.example.test", "b.example.test", "c.example.test"} {
+		dns.set(h, boxAddr)
+	}
+	for _, app := range []string{"a", "b", "c"} {
+		deployAs(t, f, org, app, exposedSpec(app, app+".example.test"), nil)
+	}
+	directWatch(t, f, now)
+	if got := directServed(t, f); len(got) != 2 {
+		t.Errorf("served %v, want two of the three", got)
+	}
+	words := directWords(t, f, org)
+	waiting := 0
+	for _, ws := range words {
+		if slices.Equal(ws, []string{DirectWeeklyLimit}) {
+			waiting++
+		}
+	}
+	if waiting != 1 {
+		t.Errorf("words %v, want one name at the weekly limit", words)
+	}
+	now = now.Add(directWindow + time.Hour)
+	directWatch(t, f, now)
+	if got := directServed(t, f); len(got) != 3 {
+		t.Errorf("served %v a week later, want all three", got)
+	}
+}
+
+// The names newly served are kept in a file beside the gateways', so that
+// a restart does not open the window again.
+func TestDirectWeeklyLimitSurvivesARestart(t *testing.T) {
+	file := t.TempDir() + "/direct-names.json"
+	now := time.Now()
+	var a directState
+	a.load(file)
+	a.noteServed("org1", []string{"a.example.test", "b.example.test"}, now)
+	var b directState
+	b.load(file)
+	if n := b.newlyServed("org1", now.Add(time.Hour), nil); n != 2 {
+		t.Errorf("after a restart %d names newly served, want 2", n)
+	}
+	if n := b.newlyServed("org2", now, nil); n != 0 {
+		t.Errorf("another organisation has %d", n)
+	}
+	if n := b.newlyServed("org1", now.Add(directWindow+time.Minute), nil); n != 0 {
+		t.Errorf("%d after the window", n)
+	}
+}
+
+// The first pass that serves a name checks no certificate (Caddy has not
+// had it yet); the next does.
+func TestDirectFirstPassChecksNoCertificate(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, certs := directBox(t, false)
+	certs.setMissing("shop.example.test", true)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	dns.set("shop.example.test", boxAddr)
+	directWatch(t, f, now)
+	if words := directWords(t, f, org); len(words["shop"]) != 0 {
+		t.Errorf("words %v in the pass that first served shop", words)
+	}
+	directWatch(t, f, now.Add(directEvery))
+	if words := directWords(t, f, org); !slices.Equal(words["shop"], []string{DirectCertificateMissing}) {
+		t.Errorf("words %v, want certificate-missing at the next pass", words)
+	}
+}
+
+// With Cloudflare on, a name that is neither at the box nor behind
+// SheerGlass's record says so: record-not-ours when a record SheerGlass did
+// not write holds it (a proxied record too), waiting-for-record when it
+// has none.
+func TestDirectCloudflareOnNamesEveryName(t *testing.T) {
+	ctx := context.Background()
+	f, cf, dns, _ := directBox(t, true)
+	cf.mu.Lock()
+	cf.dns["shop.example.test"] = ingress.ErrNotOurs
+	cf.mu.Unlock()
+	dns.set("shop.example.test", cfAddr) // a proxied record of the owner's
+	for app, sp := range map[string]string{"shop": shopSpec, "blog": blogSiteSpec} {
+		if _, err := f.owner.Deploy(ctx, app, sp, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directWatch(t, f, time.Now())
+	words := directWords(t, f, org)
+	if !slices.Equal(words["shop"], []string{DirectRecordNotOurs}) || !slices.Equal(words["blog"], []string{DirectWaitingForRecord}) {
+		t.Errorf("words %v, want shop record-not-ours and blog waiting-for-record", words)
+	}
+}
+
+// With Cloudflare on, an app the box serves directly in a zone SheerGlass
+// does not manage deploys again: its domain stays served directly, with
+// its word, and no record is written for it.
+func TestDirectUnmanagedZoneRedeploys(t *testing.T) {
+	ctx := context.Background()
+	f, cf, dns, _ := directBox(t, false)
+	sp := exposedSpec("site", "site.other.org")
+	dns.set("site.other.org", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "site", sp, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustSaveSettings(t, f, map[string]any{"cloudflare.enabled": true, "cloudflare.account_id": "0123456789abcdef0123456789abcdef"}, false)
+	res, err := f.owner.DeployResult(ctx, "site", sp, nil)
+	if err != nil {
+		t.Fatalf("redeploy of an app the box serves directly: %v", err)
+	}
+	if got := directServed(t, f); !slices.Contains(got, "site.other.org") {
+		t.Errorf("served %v, want site", got)
+	}
+	cf.mu.Lock()
+	_, written := cf.cnames["site.other.org"]
+	cf.mu.Unlock()
+	if written || slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "no managed zone") }) {
+		t.Errorf("a record was tried for a host in no managed zone: %q", res.Warnings)
+	}
+	if words := directWords(t, f, org); !slices.Equal(words["site"], []string{DirectServedDirectly}) {
+		t.Errorf("words %v, want site served-directly", words)
+	}
+}
+
+// The box's own public addresses (the public hostname's) are marked as the
+// box's: the host dialling its own public address passes no ips entry.
+func TestDirectMarksTheBoxsOwnAddress(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set(publicHost, boxAddr, netip.MustParseAddr("2001:db8::10"))
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := storedAssignment(t, f)
+	_, caddy := caddyJSON(t, a)
+	for _, r := range []string{boxAddr.String() + "/32", "2001:db8::10/128"} {
+		if !strings.Contains(caddy, `"`+r+`"`) {
+			t.Errorf("sg-caddy does not mark the box's own %s:\n%s", r, caddy)
+		}
 	}
 }

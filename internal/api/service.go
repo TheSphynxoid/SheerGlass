@@ -167,13 +167,15 @@ type Service struct {
 	cfOverride ingress.Cloudflare
 	// direct is what direct mode learnt of the app domains
 	// (directroutes.go); directLookup and directCert, when set (tests),
-	// resolve a name and check its certificate in place of the system's
-	// resolver and the box's loopback; directCap, when not 0, replaces
-	// defaultDirectCap.
+	// resolve a name ("ip4" or "ip6") and check its certificate in place of
+	// the system's resolver and the box's loopback; directCap and
+	// directWeekly, when not 0, replace defaultDirectCap and
+	// defaultDirectWeekly.
 	direct             directState
-	directLookup       func(context.Context, string) ([]netip.Addr, error)
+	directLookup       func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	directCert         func(context.Context, string) error
 	directCap          int
+	directWeekly       int
 	reschedule         func(org, schedule string) error
 	ignored            []string
 	version            string
@@ -312,6 +314,7 @@ func NewService(opts Options) *Service {
 	s.getenv = os.Getenv
 	s.toolOutput = opts.ToolOutput
 	s.edgeGW.load(opts.EdgeGatewaysFile)
+	s.direct.load(directNamesFile(opts.EdgeGatewaysFile))
 	s.publicAct = opts.PublicActivity
 	s.publicWatch.Store(s.now().UnixNano())
 	return s

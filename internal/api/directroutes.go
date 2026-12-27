@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -25,36 +26,54 @@ import (
 //
 // sg-caddypublic serves an app domain only while every address the name
 // resolves to is one of public.hostname's (the box's): Caddy orders a
-// certificate only for a name whose challenge reaches the box, so no
-// organisation spends the box's one ACME account on names that fail, and
-// at most directCap names of each organisation are served (the rest say
-// over-cap), so that none uses up its limits for another. Cloudflare does
-// not decide it: a name whose record points at the tunnel is not served
-// directly, and one whose record its owner points at the box is, whether
-// Cloudflare is on or off. So turning Cloudflare on or off leaves every
-// name served where it was until its record moves: on, the save publishes
-// each name's tunnel route and tagged record (never over a record it did
-// not write); off, cloudflared keeps its token and the tunnel its routes.
+// certificate only for a name whose challenge reaches the box. Two limits
+// keep one organisation from using up the box's one ACME account for the
+// others: at most directCap of its names are served at once (the names
+// served already rank first, so a new one never pushes a live one out: it
+// waits, over-cap), and at most directWeekly are newly served in any
+// directWindow (the rest wait, weekly-limit). Cloudflare does not decide
+// it: a name whose record points at the tunnel is not served directly, and
+// one whose record its owner points at the box is, whether Cloudflare is
+// on or off. So turning Cloudflare on or off leaves every name served
+// where it was until its record moves: on, the save publishes each name's
+// tunnel route and tagged record (never over a record it did not write);
+// off, cloudflared keeps its token and the tunnel its routes.
 //
 // A deploy looks its own domains up before it composes; the watch
 // (watchDirect, every directEvery) looks every hosted name up again,
-// checks the certificate of each name served, and recomposes the ingress
-// node when the names served change: that changes the two Caddys' Reload
-// files alone, and recreates no container. A lookup that fails keeps what
-// was known, and a name not looked up since sheerglassd started is served
-// as the stored sg-caddypublic serves it. A name is never silent: status
-// gives each app domain that is not served directly as it should be one of
-// the words below.
+// checks the certificate of each name served (not in the pass that first
+// serves it), and recomposes the ingress node when the names served
+// change: that changes the two Caddys' Reload files alone, and recreates
+// no container. Each address family is looked up apart, and one that
+// fails tells nothing; the hostname's addresses only grow from one look.
+// A served name is dropped only at the second look in a row that misses
+// it and, when the box had its certificate, not before directGrace after
+// the first, as resolvers keep the old record for its time to live. A
+// name not looked up since sheerglassd started is served as the stored
+// sg-caddypublic serves it. A name is never silent: status gives each app
+// domain that is not served as it should be one of the words below.
 
 // directEvery is how often the watch looks the names up again.
 const directEvery = 5 * time.Minute
 
-// defaultDirectCap is how many app domains of one organisation
-// sg-caddypublic serves at most.
-const defaultDirectCap = 25
+// directGrace is how long a served name that has its certificate stays
+// served after its records left the box: a record's time to live, an hour
+// at most.
+const directGrace = time.Hour
 
-// directLookTimeout bounds each lookup; directLookers is how many run at
-// once.
+// directWindow is the window of the weekly limit.
+const directWindow = 7 * 24 * time.Hour
+
+// defaultDirectCap is how many app domains of one organisation
+// sg-caddypublic serves at most; defaultDirectWeekly how many of them are
+// newly served in any directWindow.
+const (
+	defaultDirectCap    = 25
+	defaultDirectWeekly = 10
+)
+
+// directLookTimeout bounds each lookup; directLookers is how many names
+// are looked up at once.
 const (
 	directLookTimeout = 5 * time.Second
 	directLookers     = 8
@@ -62,15 +81,21 @@ const (
 
 // The words of a WarnDirectRoute warning, in parentheses in its message.
 const (
-	// DirectWaitingForRecord: Cloudflare is off and the name does not
-	// resolve to the box alone.
+	// DirectWaitingForRecord: the name does not resolve to the box alone,
+	// and (with Cloudflare on) no record SheerGlass writes holds it either.
 	DirectWaitingForRecord = "waiting-for-record"
 	// DirectServedDirectly: Cloudflare is on and the name's record, which
 	// SheerGlass did not write, points at the box, which serves it.
 	DirectServedDirectly = "served-directly"
+	// DirectRecordNotOurs: Cloudflare is on and a record SheerGlass did not
+	// write (a proxied one too) points the name somewhere other than the box.
+	DirectRecordNotOurs = "record-not-ours"
 	// DirectOverCap: the organisation has more names that point at the box
 	// than the box serves for one organisation.
 	DirectOverCap = "over-cap"
+	// DirectWeeklyLimit: the organisation's names newly served in the last
+	// 7 days reached the weekly limit; the name waits for room.
+	DirectWeeklyLimit = "weekly-limit"
 	// DirectCertificateMissing: the box serves the name but presented no
 	// valid certificate for it when last checked.
 	DirectCertificateMissing = "certificate-missing"
@@ -78,71 +103,6 @@ const (
 	// held back (gatePublic: sg-edge's gateway is not public_listen's).
 	DirectEntryHeld = "public-entry-held"
 )
-
-// directLook is what was last learnt of a name: whether it resolves to the
-// box alone, and whether the box presented a valid certificate for it.
-type directLook struct {
-	box       bool
-	certKnown bool
-	cert      bool
-}
-
-// directState is what the lookups learnt, by canonical name. It lives in
-// memory: after a restart a name is served as the stored sg-caddypublic
-// served it until it is looked up again.
-type directState struct {
-	mu    sync.Mutex
-	looks map[string]directLook
-	// quiet: a failed lookup of public.hostname was logged.
-	quiet bool
-}
-
-func (d *directState) reset() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.looks = nil
-}
-
-func (d *directState) get(host string) (directLook, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	l, ok := d.looks[host]
-	return l, ok
-}
-
-// keepOnly forgets every name but names.
-func (d *directState) keepOnly(names []string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for h := range d.looks {
-		if !slices.Contains(names, h) {
-			delete(d.looks, h)
-		}
-	}
-}
-
-func (d *directState) setBox(host string, box bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.looks == nil {
-		d.looks = map[string]directLook{}
-	}
-	l := d.looks[host]
-	if l.box != box {
-		l.certKnown = false
-	}
-	l.box = box
-	d.looks[host] = l
-}
-
-func (d *directState) setCert(host string, ok bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if l, found := d.looks[host]; found {
-		l.certKnown, l.cert = true, ok
-		d.looks[host] = l
-	}
-}
 
 // directMode reports whether sg-caddypublic runs under snap, the default
 // organisation's settings: public.mode is direct, with a hostname, and
@@ -157,8 +117,7 @@ func (s *Service) cloudflareOn(snap *settings.Snapshot) bool {
 	return s.cfOverride != nil || (snap != nil && snap.Cloudflare.Enabled && s.newCF != nil)
 }
 
-// directCapOf is how many app domains of one organisation sg-caddypublic
-// serves at most.
+// directCapOf and directWeeklyOf are the limits (tests lower them).
 func (s *Service) directCapOf() int {
 	if s.directCap > 0 {
 		return s.directCap
@@ -166,16 +125,74 @@ func (s *Service) directCapOf() int {
 	return defaultDirectCap
 }
 
-// lookupHost resolves host (the resolver tests replace).
-func (s *Service) lookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
-	if s.directLookup != nil {
-		return s.directLookup(ctx, host)
+func (s *Service) directWeeklyOf() int {
+	if s.directWeekly > 0 {
+		return s.directWeekly
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return defaultDirectWeekly
+}
+
+// lookupHost resolves host's addresses of network, "ip4" or "ip6" (the
+// resolver tests replace).
+func (s *Service) lookupHost(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if s.directLookup != nil {
+		return s.directLookup(ctx, network, host)
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, network, host)
 	for i := range addrs {
 		addrs[i] = addrs[i].Unmap()
 	}
 	return addrs, err
+}
+
+// family is one address family's answer: told is false when the lookup
+// failed (it tells nothing); a name with no address of the family is told
+// and empty.
+type family struct {
+	addrs []netip.Addr
+	told  bool
+}
+
+// lookFamilies looks host's IPv4 and IPv6 addresses up apart.
+func (s *Service) lookFamilies(ctx context.Context, host string) (v4, v6 family) {
+	one := func(network string) family {
+		lctx, cancel := context.WithTimeout(ctx, directLookTimeout)
+		defer cancel()
+		addrs, err := s.lookupHost(lctx, network, host)
+		var dnsErr *net.DNSError
+		switch {
+		case err == nil:
+			return family{addrs: addrs, told: true}
+		case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
+			return family{told: true}
+		}
+		return family{}
+	}
+	return one("ip4"), one("ip6")
+}
+
+// verdict is what a name's families tell against box, the hostname's
+// addresses: any address told that is not the box's is a miss; addresses
+// told that are all the box's a hit; both families told and empty a miss
+// (empty); anything else, nothing.
+func verdict(v4, v6 family, box []netip.Addr) (directVerdict, bool) {
+	var addrs []netip.Addr
+	for _, f := range []family{v4, v6} {
+		if f.told {
+			addrs = append(addrs, f.addrs...)
+		}
+	}
+	switch {
+	case !v4.told && !v6.told:
+		return lookNothing, false
+	case slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !slices.Contains(box, a.Unmap()) }):
+		return lookMiss, false
+	case len(addrs) > 0:
+		return lookHit, false
+	case v4.told && v6.told:
+		return lookMiss, true
+	}
+	return lookNothing, false
 }
 
 // checkCert reports whether the box presents a certificate for host that
@@ -214,12 +231,10 @@ func directNames(snap *settings.Snapshot, hosted []hostedRoute) []string {
 	return out
 }
 
-// lookDirect resolves public.hostname of snap and names, and records for
-// each name whether every address it resolves to is the hostname's. A name
-// that does not exist resolves to nothing of the box's; any other failure
-// keeps what was known of it, and a failed lookup of the hostname keeps
-// everything.
-func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given []string) {
+// lookDirect looks public.hostname of snap and names up at now, and
+// records what each look tells (directState.noteLook). Without any address
+// of the hostname known, nothing is told.
+func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given []string, now time.Time) {
 	var names []string
 	for _, h := range given {
 		if h = hostname.Canonical(h); hostname.Valid(h) && !slices.Contains(names, h) {
@@ -229,25 +244,21 @@ func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given
 	if len(names) == 0 {
 		return
 	}
-	lctx, cancel := context.WithTimeout(ctx, directLookTimeout)
-	box, err := s.lookupHost(lctx, snap.Public.Hostname)
-	cancel()
-	if err != nil || len(box) == 0 {
-		s.direct.mu.Lock()
-		if !s.direct.quiet {
-			log.Printf("sheerglassd: api: direct mode: public.hostname %s could not be looked up; the app domains served stay as they are", snap.Public.Hostname)
-		}
-		s.direct.quiet = true
-		s.direct.mu.Unlock()
+	b4, b6 := s.lookFamilies(ctx, snap.Public.Hostname)
+	box := s.direct.noteBox(hostname.Canonical(snap.Public.Hostname), b4.addrs, b6.addrs)
+	s.direct.mu.Lock()
+	failed := !b4.told || !b6.told
+	if failed && !s.direct.quiet {
+		log.Printf("sheerglassd: api: direct mode: public.hostname %s could not be looked up in full; its addresses known stay as they are", snap.Public.Hostname)
+	}
+	s.direct.quiet = failed
+	s.direct.mu.Unlock()
+	if len(box) == 0 {
 		return
 	}
-	s.direct.mu.Lock()
-	s.direct.quiet = false
-	s.direct.mu.Unlock()
 	type result struct {
-		host  string
-		addrs []netip.Addr
-		err   error
+		host   string
+		v4, v6 family
 	}
 	work, results := make(chan string), make(chan result, len(names))
 	var wg sync.WaitGroup
@@ -256,10 +267,8 @@ func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given
 		go func() {
 			defer wg.Done()
 			for h := range work {
-				lctx, cancel := context.WithTimeout(ctx, directLookTimeout)
-				addrs, err := s.lookupHost(lctx, h)
-				cancel()
-				results <- result{h, addrs, err}
+				v4, v6 := s.lookFamilies(ctx, h)
+				results <- result{h, v4, v6}
 			}
 		}()
 	}
@@ -270,52 +279,68 @@ func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given
 	wg.Wait()
 	close(results)
 	for r := range results {
-		var dnsErr *net.DNSError
-		switch {
-		case r.err == nil:
-			s.direct.setBox(r.host, len(r.addrs) > 0 && !slices.ContainsFunc(r.addrs, func(a netip.Addr) bool {
-				return !slices.Contains(box, a.Unmap())
-			}))
-		case errors.As(r.err, &dnsErr) && dnsErr.IsNotFound:
-			s.direct.setBox(r.host, false)
-		}
+		v, empty := verdict(r.v4, r.v6, box)
+		s.direct.noteLook(r.host, v, empty, now)
 	}
 }
 
 // directServe is what sg-caddypublic serves of hosted, the routes of every
-// organisation's apps on the ingress node, under snap: each organisation's
-// names that resolve to the box (or, not looked up since sheerglassd
-// started, that stored, the names the stored sg-caddypublic serves, holds),
-// at most directCapOf of each in its sorted order; sorted. over is the
-// names left out by the cap.
-func (s *Service) directServe(snap *settings.Snapshot, hosted []hostedRoute, stored []string) (served []string, over map[string]bool) {
+// organisation's apps on the ingress node, under snap at now: each
+// organisation's names the looks serve (or, not looked up since
+// sheerglassd started, that stored, the names the stored sg-caddypublic
+// serves, holds), those served already first, then the others in sorted
+// order, at most directCapOf in all, and of the others at most
+// directWeeklyOf newly served in the window; sorted. why is the word of
+// each name a limit left out.
+func (s *Service) directServe(snap *settings.Snapshot, hosted []hostedRoute, stored []string, now time.Time) (served []string, why map[string]string) {
 	if !s.directMode(snap) {
 		return nil, nil
 	}
 	byOrg := map[string][]hostedRoute{}
+	var orgs []string
 	for _, h := range hosted {
+		if _, ok := byOrg[h.org]; !ok {
+			orgs = append(orgs, h.org)
+		}
 		byOrg[h.org] = append(byOrg[h.org], h)
 	}
-	over = map[string]bool{}
-	for _, hs := range byOrg {
-		n := 0
-		for _, d := range directNames(snap, hs) {
+	slices.Sort(orgs)
+	why = map[string]string{}
+	for _, o := range orgs {
+		var live, fresh []string
+		for _, d := range directNames(snap, byOrg[o]) {
 			if slices.Contains(served, d) {
 				continue // another organisation's name: never two
 			}
 			l, known := s.direct.get(d)
-			if !(known && l.box) && (known || !slices.Contains(stored, d)) {
+			inStored := slices.Contains(stored, d)
+			switch {
+			case known && !l.serve, !known && !inStored:
+			case inStored:
+				live = append(live, d)
+			default:
+				fresh = append(fresh, d)
+			}
+		}
+		n, used := 0, s.direct.newlyServed(o, now, live)
+		for _, d := range slices.Concat(live, fresh) {
+			if n >= s.directCapOf() {
+				why[d] = DirectOverCap
 				continue
 			}
-			if n++; n > s.directCapOf() {
-				over[d] = true
-				continue
+			if !slices.Contains(live, d) && !s.direct.recent(o, d, now) {
+				if used >= s.directWeeklyOf() {
+					why[d] = DirectWeeklyLimit
+					continue
+				}
+				used++
 			}
+			n++
 			served = append(served, d)
 		}
 	}
 	slices.Sort(served)
-	return served, over
+	return served, why
 }
 
 // directHosted is every organisation's routes on the ingress node ingID
@@ -376,10 +401,11 @@ func (s *Service) directHeld(ctx context.Context, ingID string) (bool, error) {
 }
 
 // watchDirect looks every app domain hosted on the ingress node up again
-// (lookDirect), recomposes the node when what sg-caddypublic serves changes,
-// and checks the certificate of each name it serves. Outside direct mode it
-// forgets what it learnt.
-func (s *Service) watchDirect(ctx context.Context, _ time.Time) error {
+// (lookDirect), recomposes the node when what sg-caddypublic serves
+// changes, records the names served for the weekly limit, and checks the
+// certificate of each name it served before this pass. Outside direct mode
+// it forgets what it learnt.
+func (s *Service) watchDirect(ctx context.Context, now time.Time) error {
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
 	if err != nil {
@@ -402,8 +428,8 @@ func (s *Service) watchDirect(ctx context.Context, _ time.Time) error {
 		return err
 	}
 	names := directNames(snap, hosted)
-	s.direct.keepOnly(names)
-	s.lookDirect(ctx, snap, names)
+	s.direct.keepOnly(names, now.Add(-directEvery))
+	s.lookDirect(ctx, snap, names, now)
 	stored, err := s.storedDirectOf(ctx, ingID)
 	if err != nil {
 		return err
@@ -415,14 +441,25 @@ func (s *Service) watchDirect(ctx context.Context, _ time.Time) error {
 	if held {
 		return nil
 	}
-	served, _ := s.directServe(snap, hosted, stored)
+	served, _ := s.directServe(snap, hosted, stored, s.now())
 	if !slices.Equal(served, stored) {
 		if _, err := s.recompose(ctx, []string{ingID}, nil, false); err != nil {
 			return fmt.Errorf("recompose %s for the app domains it serves directly: %w", ingID, err)
 		}
 	}
+	byOrg := map[string][]string{}
+	for _, h := range hosted {
+		if d := hostname.Canonical(h.route.Domain); slices.Contains(served, d) && !slices.Contains(byOrg[h.org], d) {
+			byOrg[h.org] = append(byOrg[h.org], d)
+		}
+	}
+	for _, o := range slices.Sorted(maps.Keys(byOrg)) {
+		s.direct.noteServed(o, byOrg[o], s.now())
+	}
 	for _, d := range served {
-		s.direct.setCert(d, s.checkCert(ctx, d) == nil)
+		if slices.Contains(stored, d) { // not in the pass that first serves it
+			s.direct.setCert(d, s.checkCert(ctx, d) == nil)
+		}
 	}
 	return nil
 }
@@ -471,8 +508,8 @@ func (s *Service) directWarnings(ctx context.Context, sc *store.Scoped, app stri
 	if err != nil {
 		return nil, err
 	}
-	_, over := s.directServe(snap, hosted, stored)
-	cfOn, assigned := s.cloudflareOn(snap), sc.Org() != def
+	_, why := s.directServe(snap, hosted, stored, s.now())
+	cfOn := s.cloudflareOn(snap)
 	pub := hostname.Canonical(snap.Public.Hostname)
 	var out []Warning
 	seen := map[string]bool{}
@@ -483,46 +520,78 @@ func (s *Service) directWarnings(ctx context.Context, sc *store.Scoped, app stri
 		}
 		seen[d] = true
 		l, known := s.direct.get(d)
-		word := ""
+		serving := l.serve || (!known && slices.Contains(stored, d))
+		_, inZone := zoneFor(snap.Cloudflare.Zones, d)
+		c := wordCase{app: h.app, host: d, assigned: sc.Org() != def, cfOn: cfOn, unmanaged: cfOn && !inZone,
+			limit: s.directCapOf(), weekly: s.directWeeklyOf()}
 		switch {
-		case over[d]:
-			word = DirectOverCap
-		case known && l.box && held:
-			word = DirectEntryHeld
-		case known && l.box && l.certKnown && !l.cert:
-			word = DirectCertificateMissing
-		case known && l.box && cfOn:
-			word = DirectServedDirectly
-		case known && !l.box && !cfOn:
-			word = DirectWaitingForRecord
+		case why[d] != "":
+			c.word = why[d]
+		case serving && held:
+			c.word = DirectEntryHeld
+		case serving && l.certKnown && !l.cert:
+			c.word = DirectCertificateMissing
+		case serving && cfOn && l.box:
+			c.word = DirectServedDirectly
+		case !known || serving:
+		case !cfOn || c.unmanaged || l.empty:
+			c.word = DirectWaitingForRecord
+		case s.direct.recordNotOurs(d):
+			c.word = DirectRecordNotOurs
 		}
-		if word != "" {
-			out = append(out, Warning{Kind: WarnDirectRoute, Key: h.app, Message: directWordMessage(h.app, d, word, assigned, s.directCapOf())})
+		if c.word != "" {
+			out = append(out, Warning{Kind: WarnDirectRoute, Key: h.app, Message: c.message()})
 		}
 	}
 	return out, nil
 }
 
-// directWordMessage is the message of app's domain d with word. assigned:
-// d is a host an operator assigned to the organisation, whose record is in
-// the box operator's zone.
-func directWordMessage(app, d, word string, assigned bool, limit int) string {
-	what := ""
+// wordCase is what a WarnDirectRoute message says of an app domain.
+// assigned: the host is one an operator assigned to the organisation,
+// whose record is in the box operator's zone; unmanaged: Cloudflare is on
+// and the host is in no zone SheerGlass manages.
+type wordCase struct {
+	app, host, word           string
+	assigned, cfOn, unmanaged bool
+	limit, weekly             int
+}
+
+// dnsOnly is what each message that asks for a record says of proxying.
+const dnsOnly = "DNS-only: a proxied (orange-cloud) record resolves to Cloudflare and never counts as the box"
+
+func (c wordCase) message() string {
+	d, app, word := c.host, c.app, c.word
 	switch word {
 	case DirectWaitingForRecord:
-		what = "point an A (or AAAA) record for it at the box; SheerGlass writes none in direct mode, and looks again every 5 minutes"
-		if assigned {
+		what := "point an A (or AAAA) record for it at the box (" + dnsOnly + "); SheerGlass writes none in direct mode with Cloudflare off, and looks again every 5 minutes"
+		switch {
+		case c.assigned:
 			what = "its record is in the box's operator's zone: ask the box's operator to point it at the box"
+		case c.unmanaged:
+			what = "it is in no zone SheerGlass manages (cloudflare.zones), so no tunnel record is written: point an A (or AAAA) record for it at the box (" + dnsOnly + "), or add its zone"
+		case c.cfOn:
+			what = "it has no record yet; SheerGlass writes its tunnel record at the app's deploy: deploy it again if none appears, or point an A (or AAAA) record at the box (" + dnsOnly + ")"
 		}
-		return fmt.Sprintf("%s of app %s is not served by the box yet (%s): %s", d, app, word, what)
+		return fmt.Sprintf("%s of app %s is not served yet (%s): %s", d, app, word, what)
 	case DirectServedDirectly:
-		what = "its record points at the box and was not written by SheerGlass, which leaves it; to move it onto the tunnel, delete that record and deploy the app again"
-		if assigned {
+		what := "its record points at the box and was not written by SheerGlass, which leaves it; to move it onto the tunnel, delete that record and deploy the app again"
+		switch {
+		case c.assigned:
 			what = "its record points at the box and was not written by SheerGlass; the box's operator moves it onto the tunnel"
+		case c.unmanaged:
+			what = "it is in no zone SheerGlass manages (cloudflare.zones), so the box keeps serving it; add its zone to move it onto the tunnel"
 		}
 		return fmt.Sprintf("%s of app %s is served by the box itself, not the tunnel (%s): %s", d, app, word, what)
+	case DirectRecordNotOurs:
+		what := "a record SheerGlass did not write points it elsewhere, and SheerGlass leaves it: make it a DNS-only record at the box (a proxied record never counts as the box), or delete it and deploy the app again for the tunnel's"
+		if c.assigned {
+			what = "a record SheerGlass did not write points it elsewhere: ask the box's operator to fix it"
+		}
+		return fmt.Sprintf("%s of app %s is served by neither the box nor the tunnel (%s): %s", d, app, word, what)
 	case DirectOverCap:
-		return fmt.Sprintf("%s of app %s is not served by the box (%s): the box serves at most %d domains of one organisation itself; the others wait until one goes", d, app, word, limit)
+		return fmt.Sprintf("%s of app %s is not served by the box (%s): the box serves at most %d domains of one organisation itself, those it serves already first; this one waits until one goes", d, app, word, c.limit)
+	case DirectWeeklyLimit:
+		return fmt.Sprintf("%s of app %s is not served by the box yet (%s): the box newly serves at most %d domains of one organisation in any 7 days, as each needs a new certificate; this one waits for room", d, app, word, c.weekly)
 	case DirectCertificateMissing:
 		return fmt.Sprintf("the box serves %s of app %s but presented no valid certificate for it when last checked (%s): Caddy is getting one, or failing to; ports 80 and 443 must reach the box from the internet", d, app, word)
 	}
@@ -552,7 +621,7 @@ func (s *Service) directDeployWarnings(ctx context.Context, org, app string, ds 
 	}
 	var unpointed []string
 	for _, d := range ds {
-		if l, known := s.direct.get(hostname.Canonical(d)); !known || !l.box {
+		if l, known := s.direct.get(hostname.Canonical(d)); !known || !l.serve {
 			unpointed = append(unpointed, d)
 		}
 	}
@@ -615,7 +684,9 @@ func (s *Service) publishDirectTunnel(ctx context.Context, cur *settings.Snapsho
 	for _, h := range hosted {
 		d := hostname.Canonical(h.route.Domain)
 		if h.org == def {
-			if !slices.Contains(own, d) {
+			// A host in no managed zone gets no record (the box serves it
+			// while it points there).
+			if _, ok := zoneFor(cur.Cloudflare.Zones, d); ok && !slices.Contains(own, d) {
 				own = append(own, d)
 			}
 			continue

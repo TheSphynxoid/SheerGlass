@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -53,6 +54,9 @@ type platform struct {
 	// snap is the default organisation's settings, which the platform was
 	// made from.
 	snap *settings.Snapshot
+	// publicAddrs are the public hostname's addresses in direct mode, last
+	// looked up: sg-caddy marks them as the box's (CaddyOptions.BoxRanges).
+	publicAddrs []netip.Addr
 	// box is the nodes granted to the default organisation, where the
 	// control plane may share the machine; reaches is what the control
 	// plane reaches beyond it that no pin there may take
@@ -356,7 +360,7 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *m
 		}
 	}
 	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public, rolling,
-		ingress.PlatformOptions{Verifier: verifier, Direct: p.direct != nil, BoxRanges: boxNetRanges(a)})
+		ingress.PlatformOptions{Verifier: verifier, Direct: p.direct != nil, BoxRanges: p.boxRanges(a)})
 	if err != nil {
 		return err
 	}
@@ -625,6 +629,10 @@ func (s *Service) publish(ctx context.Context, cf ingress.Cloudflare, org string
 			return
 		}
 		err := cf.EnsureCNAME(ctx, z.ID, d, t.id+".cfargotunnel.com")
+		if err == nil || errors.Is(err, ingress.ErrNotOurs) {
+			// Direct mode's words tell a name its record holds elsewhere.
+			s.direct.noteRecord(hostname.Canonical(d), err == nil)
+		}
 		if err == nil {
 			return
 		}
@@ -746,6 +754,9 @@ func (s *Service) publishAssigned(ctx context.Context, org, app, deployment stri
 			continue
 		}
 		err := cf.EnsureCNAME(ingress.WithoutAudit(ctx), z.ID, h, t.id+".cfargotunnel.com")
+		if err == nil || errors.Is(err, ingress.ErrNotOurs) {
+			s.direct.noteRecord(hostname.Canonical(h), err == nil)
+		}
 		switch {
 		case err == nil:
 			note(h, "done", nil)
@@ -829,4 +840,17 @@ func hadDomains(prev *spec.App, ovr []store.Override) bool {
 		prev = eff
 	}
 	return len(domains(prev)) > 0
+}
+
+// boxRanges are the client ranges on the box that sg-caddy marks in direct
+// mode besides sg-edge's and Docker's pools: the app networks' ranges in a
+// (boxNetRanges) and the box's own public addresses.
+func (p *platform) boxRanges(a *model.Assignment) []netip.Prefix {
+	out := boxNetRanges(a)
+	for _, ad := range p.publicAddrs {
+		if pf := netip.PrefixFrom(ad, ad.BitLen()); !slices.Contains(out, pf) {
+			out = append(out, pf)
+		}
+	}
+	return out
 }
