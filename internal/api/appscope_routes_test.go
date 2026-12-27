@@ -310,6 +310,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/platform/notify/channels/{name}/secret": skipOperator,
 		"GET /v1/platform/cleanup":                        skipOperator,
 		"POST /v1/platform/cleanup/{node}":                skipOperator,
+		"POST /v1/platform/nodes/{node}/verifier-key":     skipOperator,
 		"PUT /v1/backups/secrets/{name}":                  {kind: scopeOrg, body: value},
 		"GET /v1/backups/secrets/{name}/delete":           org403,
 		"DELETE /v1/backups/secrets/{name}":               {kind: scopeOrg, query: "plan=sha256:x"},
