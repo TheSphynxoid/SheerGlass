@@ -217,8 +217,12 @@ func runRun(args []string) error {
 		return fmt.Errorf("run: %w", err)
 	}
 	ag := agent.New(c, id, cfg.StateDir, rt)
-	// The verifier reads its peers' addresses through the driver.
+	// The verifier reads its peers' addresses and sg-edge's subnet through
+	// the driver.
 	var _ agent.PeerAddrs = rt
+	var _ interface {
+		NetworkSubnet(context.Context, string) (string, error)
+	} = rt
 	// The login comes sealed; the agent opens it with the node's key.
 	rt.PullLogin = func(ctx context.Context, ref, org string) (*model.RegistryAuth, bool, error) {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

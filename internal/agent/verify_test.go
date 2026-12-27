@@ -705,6 +705,7 @@ func serveVerifier(t *testing.T, v *Verifier) string {
 // nothing answered, and however many it opens none stays open.
 func TestStrangerClosedAtAccept(t *testing.T) {
 	v, p, clk := newTestVerifier(t, loopbackTable()) // 127.0.0.1 is no peer
+	v.setEdge(testEdge)
 	addr := serveVerifier(t, v)
 	for i := range 600 {
 		c, err := net.Dial("tcp", addr)
@@ -862,7 +863,35 @@ func loopbackVerifier(t *testing.T) (*Verifier, *fakePeers) {
 	v := NewVerifier(clock.NewFake(vStart), p)
 	v.Update(loopbackTable(), vKey)
 	v.refresh(context.Background()) // as the agent does once it listens
+	v.setEdge(testEdge)
 	return v, p
+}
+
+// testEdge is the tests' sg-edge subnet.
+var testEdge = netip.MustParsePrefix("10.9.0.0/24")
+
+// Until a table names the entry proxies' addresses, no client in sg-edge's
+// subnet is admitted (none has an address there; an entry proxy that sent
+// no client address leaves its own), and none at all while the subnet is
+// not known.
+func TestClientOnTheEdgeRefusedWithoutProxies(t *testing.T) {
+	v, _, _ := newTestVerifier(t, loopbackTable())
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	client := func(c string) map[string]string {
+		return map[string]string{"Sg-Client": c, "Sg-Token-0": "Bearer " + tokA}
+	}
+	wantCode(t, v, "the subnet not known", req(caddyIP, good), 403)
+	v.setEdge(testEdge)
+	wantCode(t, v, "a client from outside", req(caddyIP, good), 200)
+	wantCode(t, v, "a client from outside, v6", req(caddyIP, client("2001:db8::7")), 200)
+	for _, c := range []string{cfdIP.String(), "10.9.0.5", "10.9.0.77", "10.9.0.0", "10.9.0.255", "::ffff:10.9.0.2"} {
+		wantCode(t, v, "a client in sg-edge's subnet, "+c, req(caddyIP, client(c)), 403)
+	}
+	wantCode(t, v, "next to the subnet", req(caddyIP, client("10.9.1.2")), 200)
+	// With the proxies named, they are what is refused.
+	v.Update(table(), vKey)
+	wantCode(t, v, "a named proxy", req(caddyIP, client(cfdIP.String())), 403)
+	wantCode(t, v, "an address of the subnet no proxy has", req(caddyIP, client("10.9.0.77")), 200)
 }
 
 func checkText(extra string) string {
@@ -1033,11 +1062,23 @@ func TestVerifyTransition(t *testing.T) {
 }
 
 // peerRuntime is a fakeRuntime whose containers have addresses on sg-edge,
-// and whose sg-edge has gateway (none when invalid).
+// and whose sg-edge has gateway (none when invalid) and subnet (testEdge
+// when "", none when "none").
 type peerRuntime struct {
 	fakeRuntime
 	peers   *fakePeers
 	gateway string
+	subnet  string
+}
+
+func (p *peerRuntime) NetworkSubnet(context.Context, string) (string, error) {
+	switch p.subnet {
+	case "":
+		return testEdge.String(), nil
+	case "none":
+		return "", nil
+	}
+	return p.subnet, nil
 }
 
 func (p *peerRuntime) EdgeAddress(ctx context.Context, name string) (netip.Addr, error) {
@@ -1191,6 +1232,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	v.logf = logf
 	v.Update(tab, vKey)
 	v.refresh(context.Background())
+	v.setEdge(testEdge)
 	addr := serveVerifier(t, v)
 	marked := func(extra string) string {
 		return "GET /v1/check HTTP/1.1\r\nHost: " + mark + "\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +
@@ -1376,6 +1418,47 @@ func TestVerifierOpensAndClosesWithTheTable(t *testing.T) {
 	go func() { done2 <- a2.Run(ctx2) }()
 	defer func() { close(block); cancel2(); <-done2 }()
 	testwait.For(t, "the restarted verifier to answer during its first apply", func() bool { return dialCheck(addrNow()) == 200 })
+}
+
+// The agent gives the verifier sg-edge's subnet from the runtime: a client
+// there is refused while the table names no entry proxy, and every client
+// while the runtime tells no subnet.
+func TestAgentReadsTheEdgeSubnet(t *testing.T) {
+	for _, c := range []struct {
+		subnet, client string
+		want           int
+	}{
+		{"", "198.51.100.7", 200},
+		{"", "10.9.0.9", 403},
+		{"10.20.0.0/16", "10.9.0.9", 200},
+		{"10.20.0.0/16", "10.20.30.40", 403},
+		{"none", "198.51.100.7", 403},
+	} {
+		dir := t.TempDir()
+		k := nodeKey(t, dir)
+		p := newPeers()
+		p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+		rt := &peerRuntime{peers: p, gateway: "127.0.0.1", subnet: c.subnet}
+		one := verifyAsg(t, 1, k)
+		one.Verify.Proxies = nil
+		fs := newFakeServer(t, one)
+		a := newTestAgent(t, fs.srv.URL, dir, rt)
+		a.verifyClock = clock.NewFake(vStart)
+		port, addrNow := verifierPort(t, a)
+		one.Verify.Port = port
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		testwait.For(t, "the verifier to answer", func() bool { return dialCheck(addrNow()) != 0 })
+		text := strings.Replace(checkText(""), "Sg-Client: 198.51.100.7", "Sg-Client: "+c.client, 1)
+		got := 0
+		testwait.For(t, "an answer", func() bool { got = rawCheck(t, addrNow(), text); return got != 0 })
+		if got != c.want {
+			t.Errorf("subnet %q, client %s: %d, want %d", c.subnet, c.client, got, c.want)
+		}
+		cancel()
+		<-done
+	}
 }
 
 // The verifier's engine calls (its peers' addresses, sg-edge's gateway)
