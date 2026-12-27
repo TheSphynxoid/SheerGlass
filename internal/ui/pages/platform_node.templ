@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"net/url"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
@@ -53,6 +54,14 @@ type PlatformNodeProps struct {
 	Node   NodeView
 }
 
+// VerifierKeyNote is what the node's Replace an unreadable verifier key
+// button does.
+const VerifierKeyNote = "Only when the node's verifier key can't be read or is gone (status says verifier-key-unreadable or verifier-key-missing): a new key is made, and every app's token entries on the node are made again from their tokens. A key that can be read is never replaced. Look for what damaged the key first."
+
+func verifierKeyPath(node string) string {
+	return "/platform/nodes/" + url.PathEscape(node) + "/verifier-key"
+}
+
 // fromNode marks a form of the node's page: its answer is that page again.
 templ fromNode() {
 	<input type="hidden" name="from" value="node"/>
@@ -80,6 +89,10 @@ templ PlatformNode(p PlatformNodeProps) {
 							<input type="hidden" name="csrf" value={ p.CSRF }/>
 							@fromNode()
 							<button id="node-clean" type="submit" class="btn">Clean up images now</button>
+						</form>
+						<form method="post" action={ templ.SafeURL(verifierKeyPath(p.Node.Name)) }>
+							<input type="hidden" name="csrf" value={ p.CSRF }/>
+							<button id="node-verifier-key" type="submit" class="btn" title={ VerifierKeyNote }>Replace an unreadable verifier key</button>
 						</form>
 						@nodeMenuPart(p)
 					</div>

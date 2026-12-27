@@ -8,6 +8,22 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.21.0
+
+- Setting a gate token's secret (a token in a service's `expose.allow`)
+  takes effect at once, and deleting it refuses the token at once: neither
+  needs a deploy, and neither recreates a container. A deploy during which
+  one was set is refused; deploy again.
+- `status` and the app's page warn `gate-closed` when the ingress node
+  can't check tokens, naming why in parentheses; the node's status has the
+  same word in `gate`.
+- A settings save of `ingress.verify_port` or `ingress.local_port` that
+  makes the verifier's port another listener's is refused.
+- New, for operators: `sheerglass platform verifier-key replace <node>`,
+  when `status` says `verifier-key-unreadable` or `verifier-key-missing`.
+  Nothing replaces an unreadable key by itself: look for what damaged it
+  first.
+
 ## v0.20.5
 
 - v0.20.3 and v0.20.4 were tagged and not released: v0.20.5 carries

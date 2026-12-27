@@ -94,6 +94,7 @@ platform orgs -
 platform secret delete v0.19.0
 platform secret set -
 platform status v0.19.0
+platform verifier-key replace v0.21.0
 ps v0.16.0
 recovery-key confirm -
 redeploy -

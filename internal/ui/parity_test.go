@@ -166,6 +166,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/platform/notify/channels/{name}", APIHandler: "handleDeleteBoxChannel", CLI: "platform notify channels remove"},
 	{UIRoute: "POST /platform/cleanup/{node}", UIHandler: "platformRequestCleanup", ServiceMethod: "RequestCleanup",
 		APIRoute: "POST /v1/platform/cleanup/{node}", APIHandler: "handleRequestCleanup", CLI: "platform cleanup run"},
+	{UIRoute: "POST /platform/nodes/{node}/verifier-key", UIHandler: "platformReplaceVerifierKey", ServiceMethod: "ReplaceVerifierKey",
+		APIRoute: "POST /v1/platform/nodes/{node}/verifier-key", APIHandler: "handleReplaceVerifierKey", CLI: "platform verifier-key replace"},
 	{UIRoute: "POST /account/totp/rotate", UIHandler: "rotateTOTP", ServiceMethod: "RotateTOTP",
 		APIRoute: "POST /v1/account/totp/rotate", APIHandler: "handleRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /account/totp/rotate/confirm", UIHandler: "confirmRotateTOTP", ServiceMethod: "ConfirmRotateTOTP",

@@ -300,6 +300,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/platform/nodes/{node}", api.ClassPrivate}, platform, needPlatform, (*UI).platformNodePage},
 	{Route{http.MethodPost, "/platform/nodes/{node}/grant", api.ClassPrivate}, platform, needPlatform, (*UI).platformGrantNode},
 	{Route{http.MethodPost, "/platform/nodes/{node}/revoke", api.ClassPrivate}, platform, needPlatform, (*UI).platformRevokeNode},
+	{Route{http.MethodPost, "/platform/nodes/{node}/verifier-key", api.ClassPrivate}, platform, needPlatform, (*UI).platformReplaceVerifierKey},
 	{Route{http.MethodGet, "/platform/hosts", api.ClassPrivate}, platform, needPlatform, (*UI).platformHostsPage},
 	{Route{http.MethodPost, "/platform/hosts", api.ClassPrivate}, platform, needPlatform, (*UI).platformAssignHost},
 	{Route{http.MethodPost, "/platform/hosts/{host}/unassign", api.ClassPrivate}, platform, needPlatform, (*UI).platformUnassignHost},

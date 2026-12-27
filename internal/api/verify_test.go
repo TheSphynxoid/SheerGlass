@@ -1070,6 +1070,90 @@ func TestGateClosedIsSaid(t *testing.T) {
 	})
 }
 
+// keyCell is the verifier key's stored cell, as it is.
+func keyCell(t *testing.T, f *fixture) []byte {
+	t.Helper()
+	var b []byte
+	if err := store.Unscoped(f.st, "read the key's cell").QueryRowContext(context.Background(),
+		`SELECT value_enc FROM secrets WHERE app=? AND name=?`, backup.PlatformApp, verifierKeyName(f.nodeID)).Scan(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A verifier key that can't be read is said, and kept as it is: no deploy
+// or compose makes another. An operator replaces it, which is audited and
+// makes every app's entries on the node again from its tokens; the routes
+// are served again. A key that can be read is never replaced, and nobody
+// but an operator replaces one.
+func TestVerifierKeyReplace(t *testing.T) {
+	f, k := gateBox(t, nil)
+	ctx := context.Background()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	svc := f.srv.Service()
+	op := OwnerActor(org, SourceCLI)
+	node := "box"
+	if _, err := svc.ReplaceVerifierKey(ctx, op, node); err == nil || !strings.Contains(err.Error(), "can be read") {
+		t.Errorf("replacing a key that can be read = %v", err)
+	}
+	damageCell(t, f, "secrets", "value_enc", "app=? AND name=?", backup.PlatformApp, verifierKeyName(f.nodeID))
+	damaged := keyCell(t, f)
+	if _, err := svc.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	wantGateClosed(t, f, "gate", domain, GateKeyUnreadable)
+	_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "gate", DeployRequest{Spec: gatedSpec("gate", domain)})
+	if err == nil || !strings.Contains(err.Error(), "sheerglass platform verifier-key replace") {
+		t.Errorf("a deploy over an unreadable key = %v, want refused saying what to run", err)
+	}
+	if !bytes.Equal(keyCell(t, f), damaged) {
+		t.Fatal("the unreadable key was replaced without an operator")
+	}
+	member := OwnerActor(org, SourceCLI)
+	member.Operator = false
+	if _, err := svc.ReplaceVerifierKey(ctx, member, node); err == nil {
+		t.Error("an owner who is no operator replaced the key")
+	}
+	if code, body := gateCall(t, f, "POST", "/v1/platform/nodes/"+node+"/verifier-key", adminToken(t, f, org, "ann"), ""); code/100 == 2 {
+		t.Errorf("an admin's POST = %d %s", code, body)
+	}
+	if !bytes.Equal(keyCell(t, f), damaged) {
+		t.Fatal("a refused replacement changed the key")
+	}
+	code, body := gateCall(t, f, "POST", "/v1/platform/nodes/"+node+"/verifier-key", f.owner.Token, "")
+	var res VerifierKeyReplaced
+	if code != 200 || json.Unmarshal([]byte(body), &res) != nil {
+		t.Fatalf("the operator's POST = %d %s", code, body)
+	}
+	if res.Node != node || res.Was != GateKeyUnreadable || res.Apps != 1 || res.Entries != 2 || res.Left != 0 {
+		t.Errorf("the replacement says %+v", res)
+	}
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	key := openVerifyKey(t, k, a.Verify)
+	if r := ingressRoutes(t, f)[domain]; r.Closed || r.Allow == nil {
+		t.Errorf("after the replacement the route is %+v", r)
+	}
+	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", gateValue) {
+		t.Error("the token's entry is not made again under the new key")
+	}
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == WarnGateClosed }) {
+		t.Errorf("after the replacement Status warns %+v", st.Warnings)
+	}
+	es, err := f.log.List(ctx, allApps(f.st, platformOrg), audit.Filter{Action: "node.verifier_key_replace"})
+	if err != nil || len(es) != 1 || es[0].Target != f.nodeID {
+		t.Errorf("the platform log has %+v, %v", es, err)
+	}
+	if _, err := svc.ReplaceVerifierKey(ctx, op, node); err == nil {
+		t.Error("the new key, which can be read, was replaced")
+	}
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+}
+
 // verifierKeyName is a valid secret name, one per node.
 func TestVerifierKeyName(t *testing.T) {
 	a, b := verifierKeyName("n-1"), verifierKeyName("n-2")

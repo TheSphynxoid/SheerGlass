@@ -81,6 +81,25 @@ func (u *UI) answerOn(w http.ResponseWriter, r *http.Request, q *request, list f
 	}
 }
 
+// platformReplaceVerifierKey makes a new verifier key for the node when its
+// key can't be read or is gone; the service refuses one that can be read.
+// The answer is the node's page.
+func (u *UI) platformReplaceVerifierKey(w http.ResponseWriter, r *http.Request, q *request) {
+	node := r.PathValue("node")
+	res, err := u.svc.ReplaceVerifierKey(r.Context(), q.actor, node)
+	done := fmt.Sprintf("Replaced the verifier key of %s (it was %s): %d apps, %d token entries made again.", node, res.Was, res.Apps, res.Entries)
+	if res.Left > 0 {
+		done += fmt.Sprintf(" %d tokens are not set, or are no token: their entries answer 403 until they are set.", res.Left)
+	}
+	u.platformAnswer(w, r, q, err, done, func(code int, n *pages.Notice) {
+		if code == http.StatusNotFound {
+			u.platformNodesWith(w, r, q, code, n)
+			return
+		}
+		u.platformNodeWith(w, r, q, code, n)
+	})
+}
+
 // nodeView is d as its page shows it at now.
 func nodeView(d api.PlatformNodeDetail, now time.Time) pages.NodeView {
 	n := d.Node

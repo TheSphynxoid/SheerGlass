@@ -265,6 +265,13 @@ func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app stri
 	if f == nil {
 		return fmt.Errorf("app %s exposes a list with a token, and has no fragment on the ingress node %s", app, ingID)
 	}
+	if _, state, err := s.verifierKeyState(ctx, ingID); err != nil {
+		return err
+	} else if state == GateKeyUnreadable {
+		// Never made again by a deploy: an operator looks, then replaces it.
+		return errDeployInvalid{fmt.Sprintf("app %s exposes a list with a token, and the verifier key of the ingress node %s can't be read; "+
+			"an operator replaces it with `sheerglass platform verifier-key replace <node>`, which makes every app's token entries there again", app, ingID)}
+	}
 	key, err := s.verifierKey(ctx, ingID)
 	if err != nil {
 		return err

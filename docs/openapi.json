@@ -4236,6 +4236,27 @@
         },
         "type": "object"
       },
+      "VerifierKeyReplaced": {
+        "description": "VerifierKeyReplaced answers POST /v1/platform/nodes/{node}/verifier-key: the node, what its key was (verifier-key-missing or verifier-key-unreadable), how many apps had their token entries made again under the new key and how many entries that is, and how many tokens were left out (their secret is not set, or is no token): those answer 403 until the token is set. It names no app.",
+        "properties": {
+          "apps": {
+            "type": "integer"
+          },
+          "entries": {
+            "type": "integer"
+          },
+          "left": {
+            "type": "integer"
+          },
+          "node": {
+            "type": "string"
+          },
+          "was": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "VolumeStatus": {
         "description": "VolumeStatus is an app volume's latest reported use. Level is \"ok\", \"warn\" (90% of the cap) or \"full\" (the cap; new deploys are refused).",
         "properties": {
@@ -11460,6 +11481,49 @@
           }
         },
         "summary": "Grant a node to an organisation.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/nodes/{node}/verifier-key": {
+      "post": {
+        "operationId": "ReplaceVerifierKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifierKeyReplaced"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Replace a node's verifier key that can't be read or is gone, and make every app's token entries there again under the new one.",
         "tags": [
           "platform"
         ],

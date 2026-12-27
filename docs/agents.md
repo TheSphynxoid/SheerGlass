@@ -2408,6 +2408,7 @@ sheerglass platform notify channels test pager  # sends a test message, prints t
 sheerglass platform notify channels rotate-secret hook   # a webhook's new signing secret, shown once
 sheerglass platform cleanup [--json]            # each node's image cleanup: pending requests, latest runs, what they removed and freed
 sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
+sheerglass platform verifier-key replace box    # a new verifier key for node box when `status` says verifier-key-unreadable or -missing; never one that can be read
 sheerglass platform encryption [--json]         # what is encrypted at rest on the box, what is left to do, and the box command that finishes each
 ```
 
@@ -3380,6 +3381,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
 | A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
+| `sheerglass status` warns `gate-closed` | The word in parentheses says why the services with a token in `expose.allow` answer 403: `agent-too-old` (upgrade the ingress node's agent), `no-node-key` (restart its agent), `verifier-key-unreadable` or `verifier-key-missing` (tell an operator: look for the damage first, then `sheerglass platform verifier-key replace <node>`), `verify-port-clash` (set `ingress.verify_port` to a free port), `gateway-unknown` (the node reports it at its next report) |
 | A node's Docker disk stays full | `sheerglass platform cleanup` (what the last runs removed, and why the rest was kept), `journalctl -u sheerglass-agent` on the node |
 | `sheerglassd` says `this database was written by a newer SheerGlass` | An older binary is on a newer release's database; nothing was changed. Run the newer release, or `sheerglass rollback` (it puts the older release's database back too) |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |

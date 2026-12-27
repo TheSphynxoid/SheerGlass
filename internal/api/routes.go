@@ -340,6 +340,9 @@ var routeTable = []route{
 	// Image cleanup on the nodes.
 	{pattern: "GET /v1/platform/cleanup", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handlePlatformCleanup,
 		doc: routeDoc{Summary: "Each node's image cleanup: pending requests and the latest runs, with what they removed.", Out: []any{[]NodeCleanupView{}}}},
+	{pattern: "POST /v1/platform/nodes/{node}/verifier-key", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleReplaceVerifierKey,
+		doc: routeDoc{Summary: "Replace a node's verifier key that can't be read or is gone, and make every app's token entries there again under the new one.",
+			Out: []any{VerifierKeyReplaced{}}}},
 	{pattern: "POST /v1/platform/cleanup/{node}", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleRequestCleanup,
 		doc: routeDoc{Summary: "Ask a node to clean up its images now; the request waits until a run answers it.", Out: []any{CleanupRequested{}},
 			Status: http.StatusAccepted}},

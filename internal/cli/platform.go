@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform status | platform orgs | platform nodes [show <node> | grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit [verify | accept --reason \"...\"] | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>] | platform encryption"
+	platformUsage         = "platform status | platform orgs | platform nodes [show <node> | grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit [verify | accept --reason \"...\"] | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>] | platform verifier-key replace <node> | platform encryption"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -45,6 +45,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		args = args[1:]
 	case "cleanup":
 		return c.platformCleanup(ctx, args[1:])
+	case "verifier-key":
+		return c.platformVerifierKey(ctx, args[1:])
 	case "encryption":
 		return c.platformEncryption(ctx, args[1:])
 	case "secret":

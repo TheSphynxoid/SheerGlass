@@ -171,6 +171,8 @@ commands:
   platform notify channels rotate-secret <name>
   platform cleanup [--json]      (operators: each node's image cleanup: pending requests, latest runs, what they removed)
   platform cleanup run <node>    (clean up the node's images now, whatever its disk; queued until it runs)
+  platform verifier-key replace <node>
+                                 (operators: a new verifier key for a node whose key can't be read or is gone; gated routes are served again)
   platform encryption [--json]   (operators: what is encrypted at rest on the box, what is left to do, the command for each)
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
