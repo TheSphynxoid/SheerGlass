@@ -1217,7 +1217,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	var logs bytes.Buffer
 	var mu sync.Mutex
 	logf := func(f string, args ...any) { mu.Lock(); fmt.Fprintf(&logs, f+"\n", args...); mu.Unlock() }
-	var std bytes.Buffer
+	var std lockedBuffer
 	log.SetOutput(&std) // what net/http would log without the server's own logger
 	defer log.SetOutput(os.Stderr)
 
@@ -1233,6 +1233,14 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	v.Update(tab, vKey)
 	v.refresh(context.Background())
 	v.setEdge(testEdge)
+	// A check that panics with a value of the request: net/http logs the
+	// panic, the value with it, unless the server's logger discards it.
+	var panicNext atomic.Bool
+	v.inCheck = func() {
+		if panicNext.CompareAndSwap(true, false) {
+			panic("a check of " + mark)
+		}
+	}
 	addr := serveVerifier(t, v)
 	marked := func(extra string) string {
 		return "GET /v1/check HTTP/1.1\r\nHost: " + mark + "\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +
@@ -1256,6 +1264,13 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	} {
 		rawCheck(t, addr, text)
 	}
+	panicNext.Store(true)
+	if c := rawCheck(t, addr, marked("")); c != 0 {
+		t.Errorf("a check that panicked was answered %d", c)
+	}
+	if l := v.server().ErrorLog; l == nil || l.Writer() != io.Discard {
+		t.Error("the verifier's server logs: net/http's own lines would quote a request")
+	}
 	// From a stranger: a refresh that fails for sg-caddytailnet, and logs.
 	p.set("sg-caddy", caddyIP)
 	code(v, req(strangeIP, map[string]string{"Sg-Token-0": "Bearer " + mark, "Sg-Route": mark}))
@@ -1278,6 +1293,24 @@ func TestVerifierLogsNoValue(t *testing.T) {
 			t.Errorf("%s holds the key or a MAC", what)
 		}
 	}
+}
+
+// lockedBuffer is a bytes.Buffer safe from many goroutines.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // The verifier listens only on a port below 1024 of an IPv4 gateway.
