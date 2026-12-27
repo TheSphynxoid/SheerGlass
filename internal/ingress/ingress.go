@@ -181,9 +181,13 @@ func ConnectorAddresses(edgeSubnet string) (a, b netip.Addr, two bool, err error
 type PlatformOptions struct {
 	// Verifier is the verifier's address, "" for none.
 	Verifier string
-	// DirectApps: sg-caddypublic hands app domains to sg-caddy (direct
-	// mode, DirectEntry.Apps not empty).
-	DirectApps bool
+	// Direct: sg-caddypublic runs (direct mode) and may hand app domains
+	// to sg-caddy, which then trusts it. Trusted whether it hands any or
+	// not, so that the names it serves change no trust.
+	Direct bool
+	// BoxRanges are the pinned ranges of the app networks on the node
+	// (CaddyOptions.BoxRanges), used with Direct.
+	BoxRanges []netip.Prefix
 }
 
 // TunnelName is the Cloudflare tunnel of the ingress node.
@@ -209,9 +213,9 @@ func TunnelName(node string) string { return "sheerglass-" + node }
 //
 // o.Verifier is the verifier's address (CaddyOptions.Verifier), "" when
 // the node has none: a list with a token is then the fixed 403. With
-// o.DirectApps (direct mode, sg-caddypublic handing app domains to
-// sg-caddy) Caddy trusts sg-caddypublic's pinned address
-// (CaddyOptions.DirectProxy). Both are in Caddy's Reload file alone, so
+// o.Direct (direct mode: sg-caddypublic may hand app domains to sg-caddy)
+// Caddy trusts sg-caddypublic's pinned address (CaddyOptions.DirectProxy)
+// and marks a client on the box (o.BoxRanges). Both are in Caddy's Reload file alone, so
 // they change no container.
 func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool, o PlatformOptions) ([]model.Container, []model.NetworkSpec, error) {
 	var caddyIP netip.Addr
@@ -236,11 +240,12 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 		}
 	}
 	co := CaddyOptions{EdgeSubnet: cfg.EdgeSubnet, TwoSlots: twoSlots, Verifier: o.Verifier}
-	if o.DirectApps {
+	if o.Direct {
 		var err error
 		if _, co.DirectProxy, err = ProxyAddresses(cfg.EdgeSubnet); err != nil {
 			return nil, nil, err
 		}
+		co.BoxRanges = o.BoxRanges
 	}
 	caddyJSON, err := CaddyConfig(routes, co)
 	if err != nil {

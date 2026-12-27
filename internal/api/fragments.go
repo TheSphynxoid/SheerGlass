@@ -648,10 +648,20 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			hosted = append(hosted, hs...)
 		}
 		if plat.direct != nil {
-			// sg-caddypublic serves the hosted domains the tunnel does not
-			// carry: a copy, as in.box serves every node's compose.
+			// sg-caddypublic serves the hosted domains that resolve to the
+			// box (directroutes.go), and keeps a name not looked up since
+			// sheerglassd started: a copy, as in.box serves every node's
+			// compose.
+			var stored []string
+			body, _, err := node.Assignment(ctx)
+			switch {
+			case err == nil:
+				stored = storedDirect(body)
+			case !errors.Is(err, store.ErrNotFound) && !unreadable(err):
+				return nil, nil, err
+			}
 			p, d := *plat, *plat.direct
-			d.Apps = s.directAppHosts(plat.snap, hosted)
+			d.Apps, _ = s.directServe(plat.snap, hosted, stored)
 			p.direct = &d
 			plat = &p
 		}

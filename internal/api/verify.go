@@ -47,7 +47,7 @@ import (
 //     serves into the ingress node's Assignment.Verify (nodeVerifier), with
 //     the key, the port, the Caddys that may ask (Peers) and the entry
 //     proxies (Proxies: cloudflared's slots, and sg-caddypublic's address
-//     when it hands app domains to sg-caddy), and gives sg-caddy the
+//     in direct mode), and gives sg-caddy the
 //     verifier's address. A route
 //     whose list needs the verifier where there is none (an older agent,
 //     no node key, no key, sg-edge's gateway unknown, a port that clashes)
@@ -458,7 +458,7 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 	if two {
 		t.Proxies = append(t.Proxies, b.String())
 	}
-	if plat.directApps() {
+	if plat.direct != nil {
 		// sg-caddypublic stands in front of sg-caddy for the app domains.
 		_, pub, err := ingress.ProxyAddresses(plat.conf.EdgeSubnet)
 		if err != nil {

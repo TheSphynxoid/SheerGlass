@@ -231,6 +231,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 		delete(s.watch.last, "cert")
 	}
 	run("cert", every, s.watchCert)
+	run("direct", directEvery, s.watchDirect)
 	run("releases", releasesEvery, s.watchReleases)
 	run("plain-backups", releasesEvery, s.watchPlainBackups)
 	run("scrub", releasesEvery, s.watchScrub)

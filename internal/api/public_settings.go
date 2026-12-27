@@ -144,16 +144,14 @@ func (s *Service) applyPublic(ctx context.Context, org string, old, cur *setting
 	switch {
 	case cur.Public.Mode == settings.PublicDirect:
 		out.effects = append(out.effects, fmt.Sprintf("Runs %s on this box's ports 80 and 443; it gets its own certificate for %s.", ingress.CaddyPublicName, cur.Public.Hostname))
-		if s.directServesApps(cur) && !s.directServesApps(old) {
-			out.effects = append(out.effects, effectDirectApps)
+		if old.Public.Mode != settings.PublicDirect {
+			out.effects = append(out.effects, fmt.Sprintf(effectDirectApps, s.directCapOf()))
 		}
 		out.warnings = append(out.warnings, fmt.Sprintf("Direct mode: point an A record for %s at this box's public address yourself, "+
 			"SheerGlass does not write it (the container publishes IPv4 ports only); ports 80 and 443 must be reachable from the internet%s.", cur.Public.Hostname, challengeNote(cur.Public.DNS01)))
 	case old.Public.Mode == settings.PublicDirect:
 		out.effects = append(out.effects, fmt.Sprintf("Removes %s and closes its ports 80 and 443; its certificates stay on disk.", ingress.CaddyPublicName))
-		if s.directServesApps(old) {
-			out.effects = append(out.effects, effectDirectAppsGone)
-		}
+		out.effects = append(out.effects, effectDirectAppsGone)
 	}
 	if !moved {
 		return out, nil

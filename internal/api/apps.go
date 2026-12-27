@@ -641,6 +641,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return DeployResponse{}, err
 		}
 	}
+	// In direct mode sg-caddypublic serves the names that point at the
+	// box: this deploy's are looked up before it composes.
+	if bs := s.boxSnapshot(ctx, a.Org, snap); s.directMode(bs) {
+		s.lookDirect(ctx, bs, newDomains)
+	}
 	// The public entry is routed only to sg-edge's reported gateway
 	// (publiclocal.go); decided (in nodeInputs) before the transaction,
 	// which the stored assignment is read outside of. A gateway that moves
@@ -958,9 +963,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	switch {
 	case len(newDomains) > 0 && cf == nil:
-		if s.directServesApps(s.boxSnapshot(ctx, a.Org, snap)) {
-			// sg-caddypublic serves them: their records are the owner's.
-			warnings = append(warnings, directWarning(app, newDomains))
+		if bs := s.boxSnapshot(ctx, a.Org, snap); s.directMode(bs) {
+			// sg-caddypublic serves those that point at the box.
+			warnings = append(warnings, s.directDeployWarnings(ctx, a.Org, app, newDomains, bs)...)
 		} else {
 			warnings = append(warnings, unconfiguredWarning(app, newDomains, a.Org == s.settings.DefaultOrg()))
 		}

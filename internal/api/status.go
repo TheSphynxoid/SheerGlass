@@ -178,6 +178,11 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, gate...)
+	direct, err := s.directWarnings(ctx, sc, "")
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, direct...)
 	return out, nil
 }
 
@@ -286,6 +291,11 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, gate...)
+	direct, err := s.directWarnings(ctx, sc, "")
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, direct...)
 	// A node's key is the box's: its node.key_rotate entries are in the
 	// platform log, and only those of the organisation's nodes are read.
 	rot, err := s.keyRotations(ctx, time.Now().Add(-keyChangeWindow))

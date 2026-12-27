@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"sync"
@@ -154,16 +155,25 @@ type Service struct {
 	boundaryMu sync.Mutex
 	// tunnelMu orders the writes of the box tunnel's routes: each reads
 	// the whole list (tunnelHosts) and sends it, after its own commit.
-	tunnelMu           sync.Mutex
-	serverPin          func() string // Options.ServerPin
-	st                 *store.Store
-	log                *audit.Log
-	vault              *secrets.Vault
-	data               data.Driver
-	settings           *settings.Holder
-	ss                 *settings.Store
-	newCF              func(settings.Cloudflare, string) ingress.Cloudflare
-	cfOverride         ingress.Cloudflare
+	tunnelMu   sync.Mutex
+	serverPin  func() string // Options.ServerPin
+	st         *store.Store
+	log        *audit.Log
+	vault      *secrets.Vault
+	data       data.Driver
+	settings   *settings.Holder
+	ss         *settings.Store
+	newCF      func(settings.Cloudflare, string) ingress.Cloudflare
+	cfOverride ingress.Cloudflare
+	// direct is what direct mode learnt of the app domains
+	// (directroutes.go); directLookup and directCert, when set (tests),
+	// resolve a name and check its certificate in place of the system's
+	// resolver and the box's loopback; directCap, when not 0, replaces
+	// defaultDirectCap.
+	direct             directState
+	directLookup       func(context.Context, string) ([]netip.Addr, error)
+	directCert         func(context.Context, string) error
+	directCap          int
 	reschedule         func(org, schedule string) error
 	ignored            []string
 	version            string

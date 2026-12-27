@@ -558,6 +558,11 @@ const (
 	// Key is the app; Message names the gate word (NodeStatus.Gate) in
 	// parentheses and what to do.
 	WarnGateClosed = "gate-closed"
+	// WarnDirectRoute: in direct mode an app domain is not served by the
+	// box itself as it should be, or is served there and not by the
+	// tunnel. Key is the app; Message names the word (DirectWaitingForRecord
+	// and the others in directroutes.go) in parentheses and what to do.
+	WarnDirectRoute = "direct-route"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

@@ -23,6 +23,18 @@ release you know. The whole story of a release is in
   when `status` says `verifier-key-unreadable` or `verifier-key-missing`.
   Nothing replaces an unreadable key by itself: look for what damaged it
   first.
+- In direct mode the box also serves each app domain whose records all point
+  at it (at most 25 of each organisation), with Cloudflare on or off; one
+  that points elsewhere goes through the tunnel as before. Turning the
+  default organisation's Cloudflare on in direct mode now publishes every app
+  domain's tunnel route and record in the save itself (never over a record
+  SheerGlass did not write), and moves no name until its record does; turning
+  it off keeps the tunnel's routes. `status` and the app's page warn
+  `direct-route` for an app domain not served as it should be, naming why in
+  parentheses (`waiting-for-record`, `served-directly`, `over-cap`,
+  `certificate-missing`, `public-entry-held`). In direct mode a client on the
+  box itself (sg-edge, Docker's default pools, an app network) passes no
+  `ips` entry.
 
 ## v0.20.5
 

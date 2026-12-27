@@ -72,6 +72,8 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 // systemScopeCallers are the functions that call systemScope, each with
 // why it acts on every app of the organisation.
 var systemScopeCallers = map[string]string{
+	"Service.directHosted":       "direct mode looks up every app domain the ingress node serves, of every organisation granted it, as the tunnel's route list does",
+	"Service.directWarnings":     "the cap on the app domains the box serves itself counts every app of the organisation; only the apps the caller reads are named",
 	"Service.PlatformAuditProof": "an operator reads what continues the platform's log, which has no apps and no members",
 	// A node keeps the heads of the logs of the organisations it is granted:
 	// numbers and hashes of whole logs, never an entry.

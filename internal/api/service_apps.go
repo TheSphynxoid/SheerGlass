@@ -314,6 +314,11 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 		return AppDetail{}, err
 	}
 	d.Warnings = append(d.Warnings, gate...)
+	direct, err := s.directWarnings(ctx, sc, app)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	d.Warnings = append(d.Warnings, direct...)
 	if err := setAppState(ctx, sc, &d); err != nil {
 		return AppDetail{}, err
 	}

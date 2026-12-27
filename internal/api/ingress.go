@@ -48,7 +48,7 @@ type platform struct {
 	// direct is the public entry in direct mode: sg-caddypublic and its
 	// volume join the ingress node's assignment; nil in every other mode.
 	// Its Apps are filled in at compose, from the routes the node hosts
-	// (directAppHosts).
+	// (directServe).
 	direct *ingress.DirectEntry
 	// snap is the default organisation's settings, which the platform was
 	// made from.
@@ -141,39 +141,6 @@ func (s *Service) directEntry(ctx context.Context, org string, snap *settings.Sn
 	return d, nil
 }
 
-// directServesApps reports whether direct mode serves app domains under
-// snap, the default organisation's settings: public.mode is direct (with a
-// hostname and a public_listen, so that sg-caddypublic runs) and the
-// default organisation's Cloudflare is off, so that the tunnel carries no
-// app domain (Decision 4: a name whose record points at the tunnel would
-// fail its HTTP challenge over and over).
-func (s *Service) directServesApps(snap *settings.Snapshot) bool {
-	return snap != nil && snap.Public.Mode == settings.PublicDirect && snap.Public.Hostname != "" && s.publicListen != "" &&
-		s.cloudflare(s.settings.DefaultOrg(), snap) == nil
-}
-
-// directAppHosts are the app domains sg-caddypublic serves, sorted, each
-// once: every domain of hosted (the routes of every organisation's apps on
-// the ingress node, a closed one included: sg-caddy answers it the fixed
-// 403) when direct mode serves apps under snap (directServesApps); else
-// none. A domain that is no plain host is never routed, and the public
-// hostname is never an app's (publicHostTaken).
-func (s *Service) directAppHosts(snap *settings.Snapshot, hosted []hostedRoute) []string {
-	if !s.directServesApps(snap) {
-		return nil
-	}
-	pub := hostname.Canonical(snap.Public.Hostname)
-	var out []string
-	for _, h := range hosted {
-		d := hostname.Canonical(h.route.Domain)
-		if hostname.Valid(d) && d != pub && !slices.Contains(out, d) {
-			out = append(out, d)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 // boxSnapshot is the default organisation's settings: snap when org, whose
 // settings snap is, is the default organisation, else read; nil when they
 // can't be read (logged: a deploy's warning never fails it).
@@ -190,9 +157,9 @@ func (s *Service) boxSnapshot(ctx context.Context, org string, snap *settings.Sn
 	return d
 }
 
-// directWarning is what a deploy of app says of its domains ds when
-// sg-caddypublic serves them (direct mode, Cloudflare off): their records
-// are the owner's to write.
+// directWarning is what a deploy of app says of its domains ds that do not
+// point at the box in direct mode with Cloudflare off: their records are
+// the owner's to write.
 func directWarning(app string, ds []string) string {
 	return fmt.Sprintf("app %s exposes %s, which the box serves itself in direct mode: point an A (or AAAA) record for %s at the box; SheerGlass writes none in direct mode",
 		app, strings.Join(ds, ", "), strings.Join(ds, ", "))
@@ -374,8 +341,10 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 // route dials the name the node keeps, as keepOldNames composes it).
 // rolling is whether the node's agent can roll a container: its connector
 // then has two slots (ingress.Platform). verifier is the address sg-caddy
-// asks the node's verifier at, "" for none (nodeVerifier). When
-// sg-caddypublic serves app domains (p.direct.Apps), sg-caddy trusts it.
+// asks the node's verifier at, "" for none (nodeVerifier). In direct mode
+// sg-caddy trusts sg-caddypublic, whatever names it serves, and marks a
+// client on the box (the app networks' ranges in a, sg-edge's and
+// Docker's pools).
 func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *model.Assignment) error {
 	org := p.org
 	var routes []ingress.Route
@@ -387,7 +356,7 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *m
 		}
 	}
 	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public, rolling,
-		ingress.PlatformOptions{Verifier: verifier, DirectApps: p.directApps()})
+		ingress.PlatformOptions{Verifier: verifier, Direct: p.direct != nil, BoxRanges: boxNetRanges(a)})
 	if err != nil {
 		return err
 	}
@@ -403,9 +372,6 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *m
 	}
 	return nil
 }
-
-// directApps reports whether sg-caddypublic hands app domains to sg-caddy.
-func (p *platform) directApps() bool { return p.direct != nil && len(p.direct.Apps) > 0 }
 
 // publicHostTaken returns why app may not route domain under snap ("" if
 // it may): the public entry's hostname is the panel's, never an app's.

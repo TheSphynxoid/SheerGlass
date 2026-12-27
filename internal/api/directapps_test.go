@@ -2,8 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,12 +16,96 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
+
+// The box's public address, as public.hostname resolves in these tests,
+// and an address of Cloudflare's, where a name with a tunnel record
+// resolves.
+var (
+	boxAddr = netip.MustParseAddr("203.0.113.10")
+	cfAddr  = netip.MustParseAddr("104.16.0.1")
+)
+
+// fakeDNS is the resolver the direct watch asks: a name it does not know
+// does not exist; a failing name fails as a server that does not answer.
+type fakeDNS struct {
+	mu      sync.Mutex
+	addrs   map[string][]netip.Addr
+	failing map[string]bool
+}
+
+func newFakeDNS() *fakeDNS {
+	return &fakeDNS{addrs: map[string][]netip.Addr{publicHost: {boxAddr}}, failing: map[string]bool{}}
+}
+
+// set gives host addrs; none: host does not exist.
+func (d *fakeDNS) set(host string, addrs ...netip.Addr) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(addrs) == 0 {
+		delete(d.addrs, host)
+	} else {
+		d.addrs[host] = addrs
+	}
+}
+
+func (d *fakeDNS) fail(host string, on bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failing[host] = on
+}
+
+func (d *fakeDNS) lookup(_ context.Context, host string) ([]netip.Addr, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.failing[host] {
+		return nil, &net.DNSError{Err: "server misbehaving", Name: host, IsTemporary: true}
+	}
+	if a, ok := d.addrs[host]; ok {
+		return slices.Clone(a), nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+}
+
+// fakeCerts is the box's certificates as the direct watch checks them: a
+// name in missing has none.
+type fakeCerts struct {
+	mu      sync.Mutex
+	missing map[string]bool
+}
+
+func (c *fakeCerts) check(_ context.Context, host string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.missing[host] {
+		return errors.New("no certificate")
+	}
+	return nil
+}
+
+func (c *fakeCerts) setMissing(host string, on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.missing == nil {
+		c.missing = map[string]bool{}
+	}
+	c.missing[host] = on
+}
+
+// useDirectFakes points f's direct watch at a fake resolver and fake
+// certificates.
+func useDirectFakes(f *fixture) (*fakeDNS, *fakeCerts) {
+	d, c := newFakeDNS(), &fakeCerts{}
+	f.srv.Service().directLookup = d.lookup
+	f.srv.Service().directCert = c.check
+	return d, c
+}
 
 // directBox is a fixture in direct mode whose default organisation's
 // Cloudflare is on or off (cloudflare), its client built from the saved
-// settings, so that turning it off takes effect.
-func directBox(t *testing.T, cloudflare bool) (*fixture, *fakeCloudflare) {
+// settings, with the direct watch's fakes.
+func directBox(t *testing.T, cloudflare bool) (*fixture, *fakeCloudflare, *fakeDNS, *fakeCerts) {
 	t.Helper()
 	cf := newFakeCloudflare()
 	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
@@ -25,6 +114,7 @@ func directBox(t *testing.T, cloudflare bool) (*fixture, *fakeCloudflare) {
 		o.Settings["cloudflare.zones"] = []config.ZoneConf{
 			{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}, {ID: zoneIDGalerie, Name: "example.net"}}
 	})
+	dns, certs := useDirectFakes(f)
 	mustSaveSettings(t, f, map[string]any{"cloudflare.api_token": "cf-t0ken-value"}, false)
 	if cloudflare {
 		mustSaveSettings(t, f, map[string]any{"cloudflare.enabled": true, "cloudflare.account_id": "0123456789abcdef0123456789abcdef"}, false)
@@ -32,7 +122,48 @@ func directBox(t *testing.T, cloudflare bool) (*fixture, *fakeCloudflare) {
 	if _, err := enablePublic(t, f, "direct"); err != nil {
 		t.Fatal(err)
 	}
-	return f, cf
+	return f, cf, dns, certs
+}
+
+// directServed is the app domains the stored sg-caddypublic serves.
+func directServed(t *testing.T, f *fixture) []string {
+	t.Helper()
+	a, _ := storedAssignment(t, f)
+	c, ok := container(a, ingress.CaddyPublicName)
+	if !ok {
+		t.Fatalf("no sg-caddypublic in %v", containerNames(a))
+	}
+	return ingress.DirectServed(c)
+}
+
+// directWatch runs the direct watch at now, as the watcher does.
+func directWatch(t *testing.T, f *fixture, now time.Time) {
+	t.Helper()
+	if err := f.srv.Service().watchDirect(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// directWords are orgID's direct-route warnings in Status, by app: the
+// word in parentheses of each.
+func directWords(t *testing.T, f *fixture, orgID string) map[string][]string {
+	t.Helper()
+	st, err := f.srv.Service().Status(context.Background(), OwnerActor(orgID, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for _, w := range st.Warnings {
+		if w.Kind != WarnDirectRoute {
+			continue
+		}
+		i, j := strings.Index(w.Message, "("), strings.Index(w.Message, ")")
+		if i < 0 || j < i {
+			t.Fatalf("warning %q names no word", w.Message)
+		}
+		out[w.Key] = append(out[w.Key], w.Message[i+1:j])
+	}
+	return out
 }
 
 const blogSiteSpec = `name: blog
@@ -65,122 +196,214 @@ func publicOf(t *testing.T, a *model.Assignment) (model.Container, string) {
 	return c, string(c.Files[0].Content)
 }
 
-// Direct mode serves app domains on sg-caddypublic, through sg-caddy, only
-// when the tunnel does not carry them: with the default organisation's
-// Cloudflare off, every hosted domain; with it on, none (the tunnel
-// carries them, as before); in tunnel mode there is no sg-caddypublic and
-// sg-caddy trusts no second entry.
-func TestDirectAppsOnlyWithoutTheTunnel(t *testing.T) {
+// sg-caddypublic serves an app domain only while every address it resolves
+// to is the box's (public.hostname's): Caddy then orders no certificate
+// whose challenge would fail. A deploy looks its domains up; the watch
+// looks every name up again; a name waiting for its record says so; a
+// lookup that fails keeps what was known.
+func TestDirectServesOnlyNamesThatPointAtTheBox(t *testing.T) {
 	ctx := context.Background()
-	t.Run("cloudflare off", func(t *testing.T) {
-		f, cf := directBox(t, false)
-		for app, sp := range map[string]string{"shop": shopSpec, "blog": blogSiteSpec} {
-			if _, err := f.owner.Deploy(ctx, app, sp, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		a, _ := storedAssignment(t, f)
-		_, conf := publicOf(t, a)
-		for _, h := range []string{"blog.example.test", "shop.example.test"} {
-			if !strings.Contains(conf, `"https://`+h+`{http.request.uri}"`) || strings.Count(conf, `"`+h+`"`) != 3 {
-				t.Errorf("sg-caddypublic does not serve %s (a redirect, a route, its SNI, nothing else):\n%s", h, conf)
-			}
-		}
-		if !strings.Contains(conf, `"dial": "sg-caddy:80"`) || !strings.Contains(conf, `"dial": "`+publicListen+`"`) {
-			t.Errorf("sg-caddypublic's upstreams:\n%s", conf)
-		}
-		if i, j := strings.Index(conf, publicHost), strings.Index(conf, "blog.example.test"); i < 0 || j < i {
-			t.Errorf("the public hostname's route is not first:\n%s", conf)
-		}
-		if _, caddy := caddyJSON(t, a); !strings.Contains(caddy, directProxyRange(t)) {
-			t.Errorf("sg-caddy does not trust sg-caddypublic:\n%s", caddy)
-		}
-		if len(cf.cnames) != 0 || len(cf.ingress) != 0 {
-			t.Errorf("Cloudflare was written to: %v %v", cf.cnames, cf.ingress)
-		}
-	})
-	t.Run("cloudflare on", func(t *testing.T) {
-		f, cf := directBox(t, true)
-		if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	dns.set("mixed.example.test", boxAddr, netip.MustParseAddr("198.51.100.9"))
+	for app, sp := range map[string]string{"shop": shopSpec, "blog": blogSiteSpec, "mixed": exposedSpec("mixed", "mixed.example.test")} {
+		if _, err := f.owner.Deploy(ctx, app, sp, nil); err != nil {
 			t.Fatal(err)
 		}
-		a, _ := storedAssignment(t, f)
-		if _, conf := publicOf(t, a); strings.Contains(conf, "shop.example.test") || strings.Contains(conf, "sg-caddy:80") {
-			t.Errorf("sg-caddypublic serves an app the tunnel carries:\n%s", conf)
-		}
-		if _, caddy := caddyJSON(t, a); strings.Contains(caddy, directProxyRange(t)) {
-			t.Errorf("sg-caddy trusts sg-caddypublic, which hands it nothing:\n%s", caddy)
-		}
-		if got := cf.ingress["tun-sheerglass-box"]; !slices.Equal(got, []string{"shop.example.test"}) {
-			t.Errorf("tunnel hosts = %v", got)
-		}
-	})
-	t.Run("tunnel mode", func(t *testing.T) {
-		f, _, _ := publicEntryFixture(t)
-		if _, err := enablePublic(t, f, "tunnel"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
-			t.Fatal(err)
-		}
-		a, _ := storedAssignment(t, f)
-		if _, ok := container(a, ingress.CaddyPublicName); ok {
-			t.Error("sg-caddypublic in tunnel mode")
-		}
-		if _, caddy := caddyJSON(t, a); strings.Contains(caddy, directProxyRange(t)) {
-			t.Errorf("sg-caddy trusts sg-caddypublic in tunnel mode:\n%s", caddy)
-		}
-	})
-}
-
-// Turning the default organisation's Cloudflare off in direct mode moves
-// the app domains onto sg-caddypublic at once, and on again takes them
-// off; neither recreates sg-caddypublic or sg-caddy: only their Reload
-// files change.
-func TestDirectAppRoutesRecreateNothing(t *testing.T) {
-	ctx := context.Background()
-	f, _ := directBox(t, true)
-	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
-		t.Fatal(err)
+	}
+	if got := directServed(t, f); !slices.Equal(got, []string{"shop.example.test"}) {
+		t.Errorf("served %v, want shop alone", got)
+	}
+	words := directWords(t, f, org)
+	if !slices.Equal(words["blog"], []string{DirectWaitingForRecord}) || !slices.Equal(words["mixed"], []string{DirectWaitingForRecord}) || len(words["shop"]) != 0 {
+		t.Errorf("words %v, want blog and mixed waiting for their record", words)
 	}
 	a, _ := storedAssignment(t, f)
-	pub0, conf0 := publicOf(t, a)
-	caddy0, _ := caddyJSON(t, a)
-	for _, on := range []bool{false, true} {
-		res := mustSaveSettings(t, f, map[string]any{"cloudflare.enabled": on}, false)
-		a, _ := storedAssignment(t, f)
-		pub, conf := publicOf(t, a)
-		caddy, caddyConf := caddyJSON(t, a)
-		if pub.ConfigHash != pub0.ConfigHash || caddy.ConfigHash != caddy0.ConfigHash {
-			t.Errorf("cloudflare.enabled=%v: hashes %s %s, want %s %s: a container that serves is recreated",
-				on, pub.ConfigHash, caddy.ConfigHash, pub0.ConfigHash, caddy0.ConfigHash)
-		}
-		if !slices.Equal(pub.Ports, pub0.Ports) || !slices.Equal(pub.Mounts, pub0.Mounts) || !slices.Equal(pub.Networks, pub0.Networks) || pub.MemoryMB != pub0.MemoryMB {
-			t.Errorf("cloudflare.enabled=%v: sg-caddypublic changed besides its config: %+v", on, pub)
-		}
-		served := strings.Contains(conf, `"shop.example.test"`)
-		if served == on || strings.Contains(caddyConf, directProxyRange(t)) == on {
-			t.Errorf("cloudflare.enabled=%v: sg-caddypublic serves shop: %v, sg-caddy trusts it: %v", on, served, !on)
-		}
-		if on && conf != conf0 {
-			t.Errorf("Cloudflare on again: sg-caddypublic's config is not what it was:\n%s", conf)
-		}
-		said := effectDirectApps
-		if on {
-			said = effectDirectNoApps
-		}
-		if !slices.Contains(res.Effects, said) || !slices.Contains(res.Effects, "No containers change on box.") {
-			t.Errorf("cloudflare.enabled=%v: effects = %q, want %q and no container changed", on, res.Effects, said)
-		}
+	if _, caddy := caddyJSON(t, a); !strings.Contains(caddy, directProxyRange(t)) {
+		t.Errorf("sg-caddy does not trust sg-caddypublic:\n%s", caddy)
+	}
+	now := time.Now()
+	// blog's record now points at the box: the watch serves it.
+	dns.set("blog.example.test", boxAddr)
+	directWatch(t, f, now)
+	if got := directServed(t, f); !slices.Equal(got, []string{"blog.example.test", "shop.example.test"}) {
+		t.Errorf("served %v after blog's record, want blog and shop", got)
+	}
+	if words := directWords(t, f, org); len(words["blog"]) != 0 {
+		t.Errorf("blog still has %v", words["blog"])
+	}
+	// A lookup that fails tells nothing: shop stays.
+	dns.fail("shop.example.test", true)
+	directWatch(t, f, now.Add(directEvery))
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("a failed lookup took shop away: %v", got)
+	}
+	// A record taken away: the name goes at the next look.
+	dns.set("blog.example.test")
+	directWatch(t, f, now.Add(2*directEvery))
+	if got := directServed(t, f); slices.Contains(got, "blog.example.test") {
+		t.Errorf("blog served without a record: %v", got)
 	}
 }
 
-// A deploy in direct mode whose domain sg-caddypublic serves says to point
-// the name at the box, and nothing of Cloudflare; with Cloudflare on it
-// says nothing of the kind.
+// At most directCap names of each organisation are served directly, so
+// that none spends the box's ACME account for another; the rest say
+// over-cap. Two organisations on one node: an operator-assigned host of
+// the other is served and routed to its own app, and neither organisation
+// sees the other's names.
+func TestDirectNamesCappedPerOrg(t *testing.T) {
+	f, acme, dns := directTwoOrgs(t)
+	f.srv.Service().directCap = 2
+	for _, h := range []string{"a.example.test", "b.example.test", "c.example.test", "shop.acme.test"} {
+		dns.set(h, boxAddr)
+	}
+	for _, app := range []string{"a", "b", "c"} {
+		deployAs(t, f, org, app, exposedSpec(app, app+".example.test"), nil)
+	}
+	deployAs(t, f, acme.ID, "shop", exposedSpec("shop", "shop.acme.test"), nil)
+	directWatch(t, f, time.Now())
+	if got := directServed(t, f); !slices.Equal(got, []string{"a.example.test", "b.example.test", "shop.acme.test"}) {
+		t.Errorf("served %v, want two of the default organisation's and acme's", got)
+	}
+	if words := directWords(t, f, org); !slices.Equal(words["c"], []string{DirectOverCap}) || len(words) != 1 {
+		t.Errorf("the default organisation's words %v, want c over the cap and nothing else", words)
+	}
+	if words := directWords(t, f, acme.ID); len(words) != 0 {
+		t.Errorf("acme's words %v, want none", words)
+	}
+	// acme's host goes to acme's container through sg-caddy.
+	a, _ := storedAssignment(t, f)
+	c, _ := caddyJSON(t, a)
+	rs, err := ingress.StoredRoutes(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frags, err := appFragments(context.Background(), allApps(f.st, acme.ID), "shop")
+	if err != nil || len(frags) == 0 {
+		t.Fatalf("acme's fragments %v, %v", frags, err)
+	}
+	var web string
+	for _, fr := range frags {
+		var fa model.Assignment
+		if err := json.Unmarshal([]byte(fr.fragment), &fa); err != nil {
+			t.Fatal(err)
+		}
+		if j := labelled(&fa, "sheerglass.service", "web"); j >= 0 {
+			web = fa.Containers[j].Name
+		}
+	}
+	i := slices.IndexFunc(rs, func(r ingress.Route) bool { return r.Domain == "shop.acme.test" })
+	if i < 0 || web == "" || !rs[i].Dials(web) {
+		t.Errorf("shop.acme.test routed %+v, want acme's %s", rs, web)
+	}
+}
+
+// Turning Cloudflare on in direct mode, or off, leaves no app domain
+// unserved at any point: a name the box serves directly stays until it no
+// longer resolves to the box; the save that turns it on publishes the
+// tunnel route and the tagged record of each name (never over a record it
+// did not write), and a name whose owner keeps it at the box says so. Off,
+// the tunnel keeps its routes, and a name moves to the box once it points
+// there.
+func TestCloudflareSwitchLeavesNoNameUnserved(t *testing.T) {
+	ctx := context.Background()
+	f, cf, dns, _ := directBox(t, true)
+	const tunnelID = "tun-sheerglass-box"
+	// blog: SheerGlass's record, at the tunnel. shop: its owner's A record,
+	// at the box, which SheerGlass leaves alone.
+	cf.mu.Lock()
+	cf.dns["shop.example.test"] = ingress.ErrNotOurs
+	cf.mu.Unlock()
+	dns.set("blog.example.test", cfAddr)
+	dns.set("shop.example.test", boxAddr)
+	for app, sp := range map[string]string{"shop": shopSpec, "blog": blogSiteSpec} {
+		if _, err := f.owner.Deploy(ctx, app, sp, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	served := func(when string, names ...string) {
+		t.Helper()
+		direct := directServed(t, f)
+		a, _ := storedAssignment(t, f)
+		_, caddy := caddyJSON(t, a)
+		_, cfd := container(a, ingress.CloudflaredName)
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		for _, n := range names {
+			tunnel := cfd && slices.Contains(cf.ingress[tunnelID], n) && cf.cnames[n] == tunnelID+".cfargotunnel.com" &&
+				strings.Contains(caddy, `"`+n+`"`)
+			if !slices.Contains(direct, n) && !tunnel {
+				t.Errorf("%s: %s is served neither by the box nor by the tunnel (direct %v, tunnel %v)", when, n, direct, cf.ingress[tunnelID])
+			}
+		}
+	}
+	served("Cloudflare on", "shop.example.test", "blog.example.test")
+	if words := directWords(t, f, org); !slices.Equal(words["shop"], []string{DirectServedDirectly}) || len(words["blog"]) != 0 {
+		t.Errorf("words %v, want shop served-directly (its owner's record keeps it off the tunnel)", words)
+	}
+
+	res := mustSaveSettings(t, f, map[string]any{"cloudflare.enabled": false}, false)
+	if !slices.Contains(res.Effects, effectDirectCFOff) {
+		t.Errorf("effects %q, want %q", res.Effects, effectDirectCFOff)
+	}
+	served("Cloudflare off", "shop.example.test", "blog.example.test")
+	directWatch(t, f, now)
+	served("Cloudflare off, watched", "shop.example.test", "blog.example.test")
+	// blog's owner points it at the box with a record of their own.
+	dns.set("blog.example.test", boxAddr)
+	cf.mu.Lock()
+	cf.dns["blog.example.test"] = ingress.ErrNotOurs
+	cf.mu.Unlock()
+	directWatch(t, f, now.Add(directEvery))
+	served("blog repointed, watched", "shop.example.test", "blog.example.test")
+	if got := directServed(t, f); !slices.Contains(got, "blog.example.test") {
+		t.Errorf("blog points at the box and is not served by it: %v", got)
+	}
+	// news: deployed while Cloudflare is off, with no record yet.
+	if _, err := f.owner.Deploy(ctx, "news", exposedSpec("news", "news.example.test"), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	res = mustSaveSettings(t, f, map[string]any{"cloudflare.enabled": true}, false)
+	if !slices.Contains(res.Effects, effectDirectCFOn) {
+		t.Errorf("effects %q, want %q", res.Effects, effectDirectCFOn)
+	}
+	served("Cloudflare on again", "shop.example.test", "blog.example.test", "news.example.test")
+	cf.mu.Lock()
+	newsRecord, blogTarget := cf.cnames["news.example.test"], cf.dns["blog.example.test"]
+	cf.mu.Unlock()
+	if newsRecord != tunnelID+".cfargotunnel.com" {
+		t.Errorf("the save did not publish news's record: %q (warnings %q)", newsRecord, res.Warnings)
+	}
+	if !errors.Is(blogTarget, ingress.ErrNotOurs) {
+		t.Error("blog's record changed hands")
+	}
+	directWatch(t, f, now.Add(2*directEvery))
+	served("Cloudflare on again, watched", "shop.example.test", "blog.example.test", "news.example.test")
+	// blog's owner deletes their record; its next deploy writes the tunnel's.
+	cf.mu.Lock()
+	delete(cf.dns, "blog.example.test")
+	cf.mu.Unlock()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSiteSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	served("blog's tunnel record written", "shop.example.test", "blog.example.test")
+	dns.set("blog.example.test", cfAddr)
+	directWatch(t, f, now.Add(3*directEvery))
+	served("blog at the tunnel, watched", "shop.example.test", "blog.example.test")
+	if got := directServed(t, f); slices.Contains(got, "blog.example.test") {
+		t.Errorf("blog resolves to the tunnel and the box still serves it: %v", got)
+	}
+}
+
+// A deploy in direct mode with Cloudflare off whose domain does not point
+// at the box says to point its record there, and nothing of Cloudflare;
+// one that points there already says nothing of it; with Cloudflare on the
+// tunnel's record is written and nothing is said of an A record.
 func TestDirectWarnsToPointTheRecord(t *testing.T) {
 	ctx := context.Background()
-	f, _ := directBox(t, false)
+	f, _, _, _ := directBox(t, false)
 	res, err := f.owner.DeployResult(ctx, "shop", shopSpec, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -192,9 +415,16 @@ func TestDirectWarnsToPointTheRecord(t *testing.T) {
 	if slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "Cloudflare is off") }) {
 		t.Errorf("warnings = %q: Cloudflare is not what serves the app", res.Warnings)
 	}
-	g, _ := directBox(t, true)
-	res, err = g.owner.DeployResult(ctx, "shop", shopSpec, nil)
-	if err != nil {
+	g, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if res, err = g.owner.DeployResult(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "A (or AAAA) record") }) {
+		t.Errorf("warnings = %q for a name that points at the box", res.Warnings)
+	}
+	h, _, _, _ := directBox(t, true)
+	if res, err = h.owner.DeployResult(ctx, "shop", shopSpec, nil); err != nil {
 		t.Fatal(err)
 	}
 	if slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "A (or AAAA) record") }) {
@@ -202,8 +432,194 @@ func TestDirectWarnsToPointTheRecord(t *testing.T) {
 	}
 }
 
-// The verifier counts sg-caddypublic as an entry proxy when it hands app
-// domains to sg-caddy: its pinned address is never a client's.
+// directTwoOrgs is a box in direct mode with Cloudflare off and a second
+// organisation, acme, granted the node, with acme.test and every name
+// under it assigned to it.
+func directTwoOrgs(t *testing.T) (*fixture, store.Org, *fakeDNS) {
+	t.Helper()
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.Service().SaveSettings(ctx, OwnerActor(acme.ID, SourceCLI), settingsRequest(t, map[string]any{
+		"domain": "acme.test", "registry": "ghcr.io/acme"}), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.PutHostAssignment(ctx, store.HostAssignment{Host: "acme.test", Subtree: true, Org: acme.ID,
+		CreatedAt: time.Now(), CreatedBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, f.nodeID, acme.ID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return f, acme, dns
+}
+
+// An assigned host's record is in the box operator's zone: its
+// organisation is told the operator points it at the box, never to write
+// it itself, in the deploy and in its status.
+func TestDirectAssignedHostWarnsOfTheOperatorsRecord(t *testing.T) {
+	f, acme, _ := directTwoOrgs(t)
+	res := deployAs(t, f, acme.ID, "shop", exposedSpec("shop", "shop.acme.test"), nil)
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.Contains(w, "shop.acme.test") && strings.Contains(w, "the box's operator")
+	}) {
+		t.Errorf("warnings = %q, want the operator named", res.Warnings)
+	}
+	if slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, ": point an A") }) {
+		t.Errorf("warnings = %q tell a tenant to write in the operator's zone", res.Warnings)
+	}
+	st, err := f.srv.Service().Status(context.Background(), OwnerActor(acme.ID, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Warnings, func(w Warning) bool {
+		return w.Kind == WarnDirectRoute && strings.Contains(w.Message, "the box's operator") && !strings.Contains(w.Message, "point an A")
+	}) {
+		t.Errorf("acme's status %+v, want the operator named", st.Warnings)
+	}
+}
+
+// When sg-caddypublic is held back (sg-edge's gateway is not
+// public_listen's), a deploy says the box does not serve the domain yet
+// and why, and the app says public-entry-held.
+func TestDirectHeldSaysTheDomainIsNotServed(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	f.srv.Service().edgeGW.note(f.nodeID, "10.254.254.9")
+	res, err := f.owner.DeployResult(ctx, "shop", shopSpec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.Contains(w, "shop.example.test") && strings.Contains(w, "does not serve it yet") && strings.Contains(w, "public_listen")
+	}) {
+		t.Errorf("warnings = %q, want the domain said not served yet, and why", res.Warnings)
+	}
+	if words := directWords(t, f, org); !slices.Equal(words["shop"], []string{DirectEntryHeld}) {
+		t.Errorf("words %v, want shop public-entry-held", words)
+	}
+	d, err := f.srv.Service().App(ctx, OwnerActor(org, SourceCLI), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(d.Warnings, func(w Warning) bool { return w.Kind == WarnDirectRoute && strings.Contains(w.Message, DirectEntryHeld) }) {
+		t.Errorf("the app's warnings %+v, want public-entry-held", d.Warnings)
+	}
+}
+
+// A served name whose certificate the box does not present says
+// certificate-missing, until it does.
+func TestDirectCertificateMissingIsSaid(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, certs := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	certs.setMissing("shop.example.test", true)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	directWatch(t, f, now)
+	if words := directWords(t, f, org); !slices.Equal(words["shop"], []string{DirectCertificateMissing}) {
+		t.Errorf("words %v, want shop certificate-missing", words)
+	}
+	certs.setMissing("shop.example.test", false)
+	directWatch(t, f, now.Add(directEvery))
+	if words := directWords(t, f, org); len(words["shop"]) != 0 {
+		t.Errorf("words %v once the certificate is there", words)
+	}
+}
+
+// After a restart, before a name is looked up again, it is served as the
+// stored sg-caddypublic served it: a restart takes no name away.
+func TestDirectRestartKeepsServedNames(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Service().direct.reset()
+	dns.fail("shop.example.test", true)
+	if _, err := f.owner.Deploy(ctx, "blog", blogSiteSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("a recompose after a restart took shop away: %v", got)
+	}
+}
+
+// Names coming and going change only the two Caddys' Reload files: no
+// container that serves is recreated.
+func TestDirectAppRoutesRecreateNothing(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := storedAssignment(t, f)
+	pub0, _ := publicOf(t, a)
+	caddy0, _ := caddyJSON(t, a)
+	now := time.Now()
+	for i, addrs := range [][]netip.Addr{{boxAddr}, nil} {
+		dns.set("shop.example.test", addrs...)
+		directWatch(t, f, now.Add(time.Duration(i)*directEvery))
+		a, _ := storedAssignment(t, f)
+		pub, conf := publicOf(t, a)
+		caddy, _ := caddyJSON(t, a)
+		if pub.ConfigHash != pub0.ConfigHash || caddy.ConfigHash != caddy0.ConfigHash {
+			t.Errorf("step %d: hashes %s %s, want %s %s: a container that serves is recreated", i, pub.ConfigHash, caddy.ConfigHash, pub0.ConfigHash, caddy0.ConfigHash)
+		}
+		if !slices.Equal(pub.Ports, pub0.Ports) || !slices.Equal(pub.Mounts, pub0.Mounts) || !slices.Equal(pub.Networks, pub0.Networks) || pub.MemoryMB != pub0.MemoryMB {
+			t.Errorf("step %d: sg-caddypublic changed besides its config: %+v", i, pub)
+		}
+		if served := strings.Contains(conf, `"shop.example.test"`); served != (addrs != nil) {
+			t.Errorf("step %d: shop served %v", i, served)
+		}
+	}
+}
+
+// In tunnel mode there is no sg-caddypublic, and sg-caddy trusts no
+// second entry and marks no client.
+func TestTunnelModeTrustsNoDirectProxy(t *testing.T) {
+	f, _, _ := publicEntryFixture(t)
+	if _, err := enablePublic(t, f, "tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(context.Background(), "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := storedAssignment(t, f)
+	if _, ok := container(a, ingress.CaddyPublicName); ok {
+		t.Error("sg-caddypublic in tunnel mode")
+	}
+	if _, caddy := caddyJSON(t, a); strings.Contains(caddy, directProxyRange(t)) || strings.Contains(caddy, "sg_inside") {
+		t.Errorf("sg-caddy trusts sg-caddypublic in tunnel mode:\n%s", caddy)
+	}
+}
+
+// sg-caddy marks a client on the box in direct mode: sg-edge, Docker's
+// pools, and the range of each app network on the node.
+func TestDirectMarksAppNetworks(t *testing.T) {
+	f, _, _, _ := directBox(t, false)
+	sp := shopSpec + "networks:\n  default:\n    ipv4_subnet: 10.77.0.0/24\n"
+	if _, err := f.owner.Deploy(context.Background(), "shop", sp, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := storedAssignment(t, f)
+	_, caddy := caddyJSON(t, a)
+	for _, r := range []string{"10.254.254.0/24", "172.16.0.0/12", "192.168.0.0/16", "10.77.0.0/24"} {
+		if !strings.Contains(caddy, `"`+r+`"`) {
+			t.Errorf("sg-caddy does not mark %s as the box's:\n%s", r, caddy)
+		}
+	}
+}
+
+// The verifier counts sg-caddypublic as an entry proxy in direct mode: its
+// pinned address is never a client's.
 func TestDirectHopIsAVerifierProxy(t *testing.T) {
 	f, _ := gateBox(t, func(o *fixtureConf) {
 		o.Cloudflare = nil
@@ -211,6 +627,8 @@ func TestDirectHopIsAVerifierProxy(t *testing.T) {
 		o.Settings["public.mode"] = "direct"
 		o.Settings["public.hostname"] = publicHost
 	})
+	dns, _ := useDirectFakes(f)
+	dns.set("gate.example.test", boxAddr)
 	deployAs(t, f, org, "gate", gatedSpec("gate", "gate.example.test"), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	vt := a.Verify
@@ -226,5 +644,30 @@ func TestDirectHopIsAVerifierProxy(t *testing.T) {
 	}
 	if _, conf := publicOf(t, a); !strings.Contains(conf, `"gate.example.test"`) {
 		t.Errorf("sg-caddypublic does not serve the gated app:\n%s", conf)
+	}
+}
+
+// Turning direct mode on builds no Cloudflare client: whether the box
+// serves an app domain is the name's record, never Cloudflare's client.
+func TestDirectModeBuildsNoCloudflareClient(t *testing.T) {
+	cf := newFakeCloudflare()
+	var built []settings.Cloudflare
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
+		o.PublicListen = publicListen
+		o.NewCloudflare = func(c settings.Cloudflare, _ string) ingress.Cloudflare {
+			built = append(built, c)
+			return cf
+		}
+		o.Settings["cloudflare.zones"] = []config.ZoneConf{{ID: zoneIDExample, Name: "example.com"}, {ID: zoneIDTest, Name: "example.test"}}
+	})
+	useDirectFakes(f)
+	mustSaveSettings(t, f, map[string]any{"cloudflare.api_token": "cf-t0ken-value", "cloudflare.enabled": true,
+		"cloudflare.account_id": "0123456789abcdef0123456789abcdef"}, false)
+	built = nil
+	if _, err := enablePublic(t, f, "direct"); err != nil {
+		t.Fatal(err)
+	}
+	if len(built) != 0 {
+		t.Errorf("turning direct mode on built %d Cloudflare clients", len(built))
 	}
 }

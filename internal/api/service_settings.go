@@ -64,17 +64,21 @@ const (
 	effectNextDeploy = "Applies to deploys from now on; running apps keep their limits until redeployed."
 	effectReconnect  = "Cloudflare calls use the new account and zone from now on."
 	effectCFOff      = "Cloudflare is off."
-	// effectDirectApps and effectDirectNoApps: Cloudflare turned off or on
-	// in direct mode moves the app domains onto sg-caddypublic or off it.
-	effectDirectApps     = "The box serves the app domains itself (direct mode): point an A (or AAAA) record for each at the box; SheerGlass writes none in direct mode."
-	effectDirectAppsGone = "The app domains it served stop answering: the box serves them only in direct mode, and the tunnel carries them only while Cloudflare is on."
-	effectDirectNoApps   = "sg-caddypublic stops serving the app domains now (with Cloudflare on the tunnel carries them): a record that points one at the box no longer reaches its app. " +
-		"Deploy each app again for its tunnel route, and replace its A or AAAA record with the tunnel's: SheerGlass does not overwrite a record it did not write."
-	effectNoSchedule = "The control plane backup schedule takes effect when sheerglassd restarts."
-	effectNoJobs     = "No node holds backup jobs to replan."
-	effectTunnel     = "Tunnel routes and DNS follow at the next deploy."
-	effectNoNode     = "No registered node runs these containers."
-	effectNoPreview  = "Replaces the stored token, which can't be read; what changes on the box can't be told before."
+	// effectDirectApps and effectDirectAppsGone: direct mode turned on
+	// (with the cap, directCapOf) or off; effectDirectCFOn and
+	// effectDirectCFOff: the default organisation's Cloudflare turned on or
+	// off in direct mode, which moves no name by itself (directroutes.go).
+	effectDirectApps = "The box also serves each app domain whose A (or AAAA) records all point at it, at most %d of each organisation; " +
+		"SheerGlass writes no such record, and looks the names up every 5 minutes."
+	effectDirectAppsGone = "The app domains the box served itself stop answering there: point their records at the tunnel (with Cloudflare on) before."
+	effectDirectCFOn     = "SheerGlass publishes each app domain's tunnel route and record now, never over a record it did not write; " +
+		"the box keeps serving a name itself until its record no longer points at the box."
+	effectDirectCFOff = "Each app domain keeps its tunnel route; the box serves a name itself once its A (or AAAA) record points at the box."
+	effectNoSchedule  = "The control plane backup schedule takes effect when sheerglassd restarts."
+	effectNoJobs      = "No node holds backup jobs to replan."
+	effectTunnel      = "Tunnel routes and DNS follow at the next deploy."
+	effectNoNode      = "No registered node runs these containers."
+	effectNoPreview   = "Replaces the stored token, which can't be read; what changes on the box can't be told before."
 )
 
 // effectNextBackup is the effect of a reschedule: the next run of the
@@ -688,19 +692,17 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		if !cur.Cloudflare.Enabled {
 			effect = effectCFOff
 		}
-		if org == s.settings.DefaultOrg() && s.directServesApps(old) != s.directServesApps(cur) {
-			// In direct mode the default organisation's Cloudflare decides
-			// whether sg-caddypublic serves the app domains: the ingress
-			// node is recomposed, which reloads its Caddys alone.
-			a, err := s.applyRecompose(ctx, org, "ingress.node", old, cur, []string{cur.Ingress.Node}, dryRun)
-			if err != nil {
-				return applied{}, err
+		if org == s.settings.DefaultOrg() && s.directMode(cur) && old.Cloudflare.Enabled != cur.Cloudflare.Enabled {
+			// In direct mode a name is served where its record points
+			// (directroutes.go): off, the tunnel keeps its routes; on,
+			// the names are published now, as a deploy does.
+			if !cur.Cloudflare.Enabled {
+				return applied{effects: []string{effect, effectDirectCFOff}}, nil
 			}
-			msg := effectDirectApps
-			if cur.Cloudflare.Enabled {
-				msg = effectDirectNoApps
+			a := applied{effects: []string{effect, effectDirectCFOn}}
+			if !dryRun {
+				a.warnings = s.publishDirectTunnel(ctx, cur)
 			}
-			a.effects = append([]string{effect, msg}, a.effects...)
 			return a, nil
 		}
 		return applied{effects: []string{effect}}, nil
