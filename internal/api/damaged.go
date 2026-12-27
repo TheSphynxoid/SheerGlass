@@ -141,7 +141,8 @@ func sealedNow(ctx context.Context, st *store.Store, nodeID string) (*model.Assi
 }
 
 // carriedPart is what r's node has of r's app in its stored assignment: its
-// containers and networks, by their labels, and its volumes.
+// containers and networks, by their labels, its volumes, and the verifier's
+// entries of the routes to its containers.
 func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragmentRow) (*model.Assignment, error) {
 	a, gen, err := sealedNow(ctx, st, r.node)
 	if err != nil {
@@ -203,6 +204,28 @@ func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragm
 				return slices.ContainsFunc(c.Mounts, func(mt model.Mount) bool { return mt.Volume == m })
 			}) {
 			return nil, errNotCarried{"a volume of the app is not in it"}
+		}
+	}
+	// The verifier's entries of the routes to its containers (the stored
+	// sg-caddy's): the hashes its deploy kept, which a list of its keeps
+	// needing. The table's key is the node's, never carried. A stored
+	// sg-caddy that can't be read carries none: those routes are the fixed
+	// 403, and no other app's.
+	if a.Verify != nil {
+		if i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == ingress.CaddyName }); i >= 0 {
+			routes, _ := ingress.StoredRoutes(a.Containers[i])
+			for _, rt := range routes {
+				es := a.Verify.Routes[rt.Domain]
+				if len(es) == 0 || !slices.ContainsFunc(out.Containers, func(c model.Container) bool {
+					return rt.Dials(c.Name) || (c.PriorName != "" && rt.Dials(c.PriorName))
+				}) {
+					continue
+				}
+				if out.Verify == nil {
+					out.Verify = &model.VerifyTable{Routes: map[string][]model.VerifyEntry{}}
+				}
+				out.Verify.Routes[rt.Domain] = slices.Clone(es)
+			}
 		}
 	}
 	return out, nil

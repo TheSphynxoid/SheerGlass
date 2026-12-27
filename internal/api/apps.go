@@ -213,9 +213,10 @@ func (e errDeployForbidden) Error() string { return e.msg }
 // secretRefRe matches a ${secrets.NAME} reference in an env value.
 var secretRefRe = regexp.MustCompile(`\$\{secrets\.([^.}]+)\}`)
 
-// secretRefs is the set of secret names sp (nil for none) hands to its
-// containers: every service's and job's secrets: entry and every
-// ${secrets.NAME} in a service's or job's env.
+// secretRefs is the set of secret names sp (nil for none) uses: those it
+// hands to its containers (every service's and job's secrets: entry and
+// every ${secrets.NAME} in a service's or job's env), and the gate tokens
+// its lists name (expose.allow), whose hashes its deploy makes.
 func secretRefs(sp *spec.App) map[string]bool {
 	refs := map[string]bool{}
 	if sp == nil {
@@ -239,6 +240,9 @@ func secretRefs(sp *spec.App) map[string]bool {
 			refs[n] = true
 		}
 		env(j.Env)
+	}
+	for _, t := range gateTokens(sp) {
+		refs[t.name] = true
 	}
 	return refs
 }
@@ -575,6 +579,21 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if msg != "" {
 		return fail(msg)
 	}
+	// A list with a token is checked by the ingress node's verifier: the
+	// node must run one, and the app's fragment there keeps the tokens'
+	// hashes, made now from its vault (verify.go). Checked again in the
+	// transaction.
+	if msg, err := s.allowRefusal(ctx, s.st, sc, sp, ingID); err != nil {
+		return DeployResponse{}, err
+	} else if msg != "" {
+		return fail(msg)
+	}
+	var invalidGate errDeployInvalid
+	if err := s.putGateEntries(ctx, sc, app, sp, ingID, frags); errors.As(err, &invalidGate) {
+		return fail(invalidGate.msg)
+	} else if err != nil {
+		return DeployResponse{}, err
+	}
 	targets, err := s.backupTargets(ctx, a.Org, snap, true)
 	if err != nil {
 		return DeployResponse{}, err
@@ -741,6 +760,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return err
 		}
 		if msg != "" {
+			return errDeployInvalid{msg}
+		}
+		if msg, err := s.allowRefusal(ctx, tx, txs, sp, ingID); err != nil {
+			return err
+		} else if msg != "" {
 			return errDeployInvalid{msg}
 		}
 		if !mayReadSecrets {
@@ -912,6 +936,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if _, err := s.recompose(ctx, []string{boxIng}, nil, false); err != nil {
 			log.Printf("sheerglassd: api: recompose %s after its sg-edge gateway moved during deploy %s: %v", boxIng, depID, err)
 		}
+	}
+	if w := s.gateWarning(app, sp, ingID, snap.Ingress.Node); w != "" {
+		warnings = append(warnings, w)
 	}
 	switch {
 	case len(newDomains) > 0 && cf == nil:
@@ -1085,6 +1112,13 @@ func (s *Service) deletedSince(ctx context.Context, tx *store.Scoped, app string
 	for _, rn := range slices.Sorted(maps.Keys(sp.Resources)) {
 		if n := postgres.PasswordSecret(rn); sp.Resources[rn].Postgres != "" && has(before, n) && !has(ms, n) {
 			return n, nil
+		}
+	}
+	// A gate token's hash was made from the value read before the
+	// transaction.
+	for _, t := range gateTokens(sp) {
+		if !has(ms, t.name) {
+			return t.name, nil
 		}
 	}
 	return "", nil
@@ -1432,6 +1466,8 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 			moved = notice + " " + moved
 		}
 		w.Header().Set(noticeHeader, moved)
+	} else if notice != "" {
+		w.Header().Set(noticeHeader, notice)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1499,6 +1535,9 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 		if err := refuseSettingsManaged(name); err != nil {
 			return "", err
 		}
+		if err := refuseVerifierKey(name); err != nil {
+			return "", err
+		}
 		box, err := s.boxSecret(ctx, a.Org, name)
 		if err != nil {
 			return "", err
@@ -1524,7 +1563,7 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 	// the same transaction, so the app is in every scoped list. An app that
 	// was there when this began is never made again: renamed or removed
 	// since, its name is not this secret's to take.
-	return "", s.st.Tx(ctx, func(tx *store.Store) error {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
 		switch {
 		case newApp:
@@ -1556,6 +1595,25 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 		}
 		return s.vault.Set(ctx, txs, app, name, value, a.Name)
 	})
+	if err != nil {
+		return "", err
+	}
+	return s.gateNotice(ctx, sc, app, name), nil
+}
+
+// gateNotice is what setting app's secret name says when the app's lists
+// name it as a gate token (gateTokenNotice), read through sc; "" when they
+// don't, or the spec can't be read (the notice is no part of the set).
+func (s *Service) gateNotice(ctx context.Context, sc *store.Scoped, app, name string) string {
+	raw, _, err := sc.LatestSpec(ctx, app)
+	if err != nil {
+		return ""
+	}
+	a, err := effectiveSpec(ctx, sc, app, raw)
+	if err != nil {
+		return ""
+	}
+	return gateTokenNotice(app, name, a)
 }
 
 // handleReveal answers POST /v1/apps/{app}/secrets/{name}/reveal

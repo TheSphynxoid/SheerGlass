@@ -79,7 +79,7 @@ func platformNames(t *testing.T) []string {
 	}
 	ing := config.IngressConf{Node: "box", EdgeSubnet: "172.30.0.0/24", LocalPort: 18080,
 		CaddyImage: "caddy:2", CloudflaredImage: "cloudflare/cloudflared:1"}
-	ics, inets, err := ingress.Platform(ing, "default", "d-1", nil, []string{appNet}, "token", nil, true)
+	ics, inets, err := ingress.Platform(ing, "default", "d-1", nil, []string{appNet}, "token", nil, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}

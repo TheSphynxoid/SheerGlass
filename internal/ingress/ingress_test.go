@@ -33,7 +33,7 @@ func byName(t *testing.T, cs []model.Container, name string) model.Container {
 
 func TestPlatform(t *testing.T) {
 	routes := galerieRoutes(t)
-	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken, nil, false)
+	cs, nets, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default", "sg-blog-default", "sg-galerie-default"}, tunToken, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestPlatform(t *testing.T) {
 	// A route change rewrites caddy.json without changing Caddy's hash; the
 	// deployment id never changes it either.
 	more := append(slices.Clone(routes), Route{Domain: "b.example.test", Upstream: "sg-blog-site:80"})
-	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken, nil, false)
+	cs2, _, err := Platform(conf, "default", "d-2", more, []string{"sg-galerie-default", "sg-blog-default"}, tunToken, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestPlatform(t *testing.T) {
 	}
 
 	// No token: no cloudflared (Caddy still serves local checks).
-	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "", nil, false)
+	cs3, _, err := Platform(conf, "default", "d-3", routes, nil, "", nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestProxyAddresses(t *testing.T) {
 // ran before it existed: these hashes were taken from the release before
 // public.mode, so an unchanged hash means no recreate on upgrade.
 func TestPublicOffLeavesTodaysContainersUnchanged(t *testing.T) {
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil, false)
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestPublicRoute(t *testing.T) {
 func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
 	routes := galerieRoutes(t)
 	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
-	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, pub, false)
+	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, pub, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,13 +241,13 @@ func TestPlatformTunnelModeAddsTheRouteAndPinsCaddy(t *testing.T) {
 		t.Error("pinning did not change sg-caddy's hash")
 	}
 	// A public hostname that is also an app route is refused.
-	if _, _, err := Platform(conf, "default", "d-1", routes, nil, "", &PublicEntry{Hostname: "galerie.example.net", Listen: "10.254.254.1:7701"}, false); err == nil {
+	if _, _, err := Platform(conf, "default", "d-1", routes, nil, "", &PublicEntry{Hostname: "galerie.example.net", Listen: "10.254.254.1:7701"}, false, ""); err == nil {
 		t.Error("a public hostname equal to an app domain was accepted")
 	}
 }
 
 func TestCloudflaredMarksItsTokenSecret(t *testing.T) {
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil, false)
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestCloudflaredMarksItsTokenSecret(t *testing.T) {
 // headers (each a Reload file: no container's ConfigHash changed).
 func TestPlatformLegacyUnchanged(t *testing.T) {
 	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
-	cs, nets, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, pub, false)
+	cs, nets, err := Platform(conf, "default", "d-1", galerieRoutes(t), []string{"sg-galerie-default"}, tunToken, pub, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestConnectorAddresses(t *testing.T) {
 // trusts both slots. The token stays in its env alone.
 func TestPlatformRollingConnector(t *testing.T) {
 	routes := galerieRoutes(t)
-	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, nil, true)
+	cs, _, err := Platform(conf, "default", "d-1", routes, []string{"sg-galerie-default"}, tunToken, nil, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestPlatformRollingConnector(t *testing.T) {
 	// A /29 edge keeps one slot: the connector is as on a legacy node.
 	small := conf
 	small.EdgeSubnet = "10.1.1.8/29"
-	cs, _, err = Platform(small, "default", "d-1", routes, nil, tunToken, nil, true)
+	cs, _, err = Platform(small, "default", "d-1", routes, nil, tunToken, nil, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestPlatformRollingConnector(t *testing.T) {
 func TestPlatformPublicRouteFirst(t *testing.T) {
 	routes := []Route{{Domain: "a.example.net", Upstream: "sg-a-web:80"}, {Domain: "zz.example.net", Upstream: "sg-z-web:80"}}
 	pub := &PublicEntry{Hostname: "sheerglass.example.net", Listen: "10.254.254.1:7701"}
-	cs, _, err := Platform(conf, "default", "d-1", routes, nil, tunToken, pub, false)
+	cs, _, err := Platform(conf, "default", "d-1", routes, nil, tunToken, pub, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

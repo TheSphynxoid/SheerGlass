@@ -146,9 +146,11 @@ func decodeNodeKey(nodeID, enc string, err error) (pub seal.PublicKey, ok bool, 
 
 // sealAssignment seals the secret values of a, a freshly composed assignment
 // of node's, to the node's key, in place (tx names the node in a refusal): every SecretEnv value of its
-// containers and every backup target password; a.SealedTo is then the key id.
-// A node with no key leaves a unchanged and reports false. What kept has was
-// carried over sealed to that key (compose).
+// containers, every backup target password and the verifier's key
+// (sealVerify); a.SealedTo is then the key id. A node with no key leaves a
+// unchanged and reports false, but for the verifier's table, which it is
+// never sent (its key is never sent in the clear; compose gives such a
+// node none). What kept has was carried over sealed to that key (compose).
 func sealAssignment(ctx context.Context, tx *store.Store, node *store.NodeScoped, a *model.Assignment, kept *carried) (sealed bool, err error) {
 	nodeID := node.Node()
 	enc, _, err := node.NodeKey(ctx)
@@ -156,6 +158,10 @@ func sealAssignment(ctx context.Context, tx *store.Store, node *store.NodeScoped
 		return false, keyHeld(ctx, tx, nodeID)
 	}
 	pub, ok, err := decodeNodeKey(nodeID, enc, err)
+	if err == nil && !ok && a.Verify != nil {
+		log.Printf("sheerglassd: node %s has no key, so it is sent no verifier: the routes whose lists have a token answer 403", nodeID)
+		a.Verify = nil
+	}
 	if err != nil || !ok {
 		return false, err
 	}
@@ -171,6 +177,9 @@ func sealAssignment(ctx context.Context, tx *store.Store, node *store.NodeScoped
 		}
 	}
 	if err := sealBackups(pub, a.Backups, kept); err != nil {
+		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
+	}
+	if err := sealVerify(pub, a.Verify); err != nil {
 		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
 	}
 	a.SealedTo = seal.KeyID(pub)
@@ -296,6 +305,9 @@ func (s *Service) sealedBehind(ctx context.Context, all *store.Scoped, nodeID st
 	}
 	if a.SealedTo == "" {
 		return false, nil
+	}
+	if a.Verify != nil && !a.Verify.KeySealed {
+		return true, nil
 	}
 	names := map[string][]string{}
 	rows, err := nodeFragmentRows(ctx, all, nodeID)
@@ -440,7 +452,8 @@ func (s *Server) requireSealCapability(w http.ResponseWriter, r *http.Request, n
 }
 
 // plainView returns a copy of a with the sealed values taken out: sealed env
-// values, which names are sealed, sealed backup passwords. Sealed values are
+// values, which names are sealed, sealed backup passwords, the verifier's
+// sealed key (the key itself never changes). Sealed values are
 // random, so two assignments are the same when their plain views are; a
 // changed sealed env value shows in the container's config hash, which is of
 // plaintext. (A changed sealed backup password does not show: the next
@@ -460,6 +473,11 @@ func plainView(a *model.Assignment) model.Assignment {
 		}
 		c.Sealed = nil
 		out.Containers[i] = c
+	}
+	if a.Verify != nil && a.Verify.KeySealed {
+		v := *a.Verify
+		v.Key, v.KeySealed = "", false
+		out.Verify = &v
 	}
 	if a.Backups != nil {
 		out.Backups = make([]model.BackupJob, len(a.Backups))

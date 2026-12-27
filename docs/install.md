@@ -1323,6 +1323,32 @@ The listener itself answers only the ingress proxies' pinned addresses
 (403 to any other peer on `sg-edge`), and only the public routes. Nothing
 else on the host is opened.
 
+**The verifier's port.** A service whose `expose.allow` list has a token
+entry is checked by the verifier, which the ingress node's agent runs on the
+same gateway at `ingress.verify_port` (`702` by default, always below 1024).
+`sg-caddy` asks it from `sg-edge` in every mode, with or without
+`public_listen`, so a firewall that drops incoming traffic by default needs
+the same rule for that port. Replace `<verify_port>` with yours:
+
+```sh
+# ufw
+ufw allow proto tcp from <edge_subnet> to <gateway> port <verify_port>
+
+# firewalld (only if the connection is still dropped, as above)
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<edge_subnet>" destination address="<gateway>" port port="<verify_port>" protocol="tcp" accept'
+firewall-cmd --reload
+
+# nftables
+nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <verify_port> accept
+
+# iptables
+iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <verify_port> -j ACCEPT
+```
+
+Without it every request to a gated service is refused with 403, never let
+through. The verifier answers only the ingress proxies' addresses, and holds
+keyed hashes of the tokens, never a token.
+
 `sheerglass status` warns `public-entry-no-request` when the public entry
 has been on and routed for 10 minutes and no request has reached the
 listener from the proxies since it was routed (or since `sheerglassd`

@@ -196,7 +196,11 @@ func TunnelName(node string) string { return "sheerglass-" + node }
 // sg-edge only) as its health check and a stop grace beyond its own. It is
 // Unaddressed, so a roll keeps it on sg-edge throughout. Caddy trusts both
 // slots. Without rolling the output is what it was before.
-func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool) ([]model.Container, []model.NetworkSpec, error) {
+//
+// verifier is the verifier's address (CaddyOptions.Verifier), "" when the
+// node has none: a list with a token is then the fixed 403. It is in
+// Caddy's Reload file alone, so it changes no container.
+func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool, verifier string) ([]model.Container, []model.NetworkSpec, error) {
 	var caddyIP netip.Addr
 	if public != nil {
 		if public.Hostname == "" || public.Listen == "" {
@@ -218,7 +222,7 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 			return nil, nil, err
 		}
 	}
-	caddyJSON, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: cfg.EdgeSubnet, TwoSlots: twoSlots})
+	caddyJSON, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: cfg.EdgeSubnet, TwoSlots: twoSlots, Verifier: verifier})
 	if err != nil {
 		return nil, nil, err
 	}

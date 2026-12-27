@@ -8504,6 +8504,14 @@
             }
           },
           {
+            "description": "1: the agent runs the verifier, which checks the tokens of an expose.allow list.",
+            "in": "query",
+            "name": "verify",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "1: the agent opens answers sealed to its key.",
             "in": "query",
             "name": "seal",

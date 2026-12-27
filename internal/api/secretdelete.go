@@ -47,6 +47,7 @@ const (
 	UseRun      = "run"      // a run that waits to start
 	UseApproval = "approval" // an agent's request that waits for approval
 	UseTunnel   = "tunnel"   // the box's Cloudflare tunnel
+	UseGate     = "gate"     // a service's expose.allow, as a gate token
 	UseUnknown  = "unknown"  // a stored spec can't be read
 )
 
@@ -256,6 +257,14 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 			u.uses = append(u.uses, SecretUse{Kind: UseService, Name: sn, Env: vars, Text: "service " + code(sn) + ", as " + joinAnd(codes(vars))})
 		}
 	}
+	// A gate token: the verifier checks the hash its deploy made, so the
+	// gate goes on admitting the value until the next deploy, which is
+	// refused without it.
+	gates := gateUses(&cur, name)
+	for _, sn := range gates {
+		u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: sn,
+			Text: "service " + code(sn) + "'s gate, as a token of " + code(sn+".expose.allow")})
+	}
 	older := false
 	for _, sn := range slices.Sorted(maps.Keys(was.Services)) {
 		if vars := secretVars(name, was.Services[sn].Secrets, was.Services[sn].Env); len(vars) > 0 && !services[sn] {
@@ -292,6 +301,14 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 	}
 	if err := s.holdUses(ctx, sc, &u, app, name, services); err != nil {
 		return u, err
+	}
+	if len(gates) > 0 {
+		paths := make([]string, len(gates))
+		for i, sn := range gates {
+			paths[i] = code(sn + ".expose.allow")
+		}
+		u.after = append(u.after, "The gate of "+joinAnd(paths)+" goes on admitting the value it was deployed with. "+
+			"The next deploy is refused until the token is set again or the entry is removed from the list.")
 	}
 	switch {
 	case len(services) > 0:
@@ -585,6 +602,9 @@ func (s *Service) settingsIn(ctx context.Context, sc *store.Scoped) (*settings.S
 // what can't go: a name a setting owns, the password of the nodes' own
 // backups, and that of a backup target in use.
 func (s *Service) planDeleteOwn(ctx context.Context, sc *store.Scoped, name string, box bool) (SecretDeletePlan, error) {
+	if err := refuseVerifierKey(name); err != nil {
+		return SecretDeletePlan{}, err
+	}
 	if key := settingKeyOf(name); key != "" {
 		return SecretDeletePlan{}, serviceErr(KindInvalid, "%s belongs to the setting %s, so it isn't deleted as a secret: it is changed in Settings (`sheerglass settings set %s`)", name, key, key)
 	}
@@ -652,6 +672,9 @@ func (s *Service) backupSecretScope(ctx context.Context, a Actor, name string) (
 	if err := checkSecretName(name); err != nil {
 		return nil, err
 	}
+	if err := refuseVerifierKey(name); err != nil {
+		return nil, err
+	}
 	box, err := s.boxSecret(ctx, a.Org, name)
 	if err != nil {
 		return nil, err
@@ -704,6 +727,9 @@ func (s *Service) platformSecretScope(ctx context.Context, a Actor, name string)
 		return nil, serviceErr(KindForbidden, "forbidden: deleting a box secret needs an operator on the private listener")
 	}
 	if err := checkSecretName(name); err != nil {
+		return nil, err
+	}
+	if err := refuseVerifierKey(name); err != nil {
 		return nil, err
 	}
 	def := s.settings.DefaultOrg()

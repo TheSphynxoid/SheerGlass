@@ -512,3 +512,28 @@ func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) e
 	}
 	return nil
 }
+
+// noteVerify stores whether nodeID's agent said it runs the verifier (on),
+// as noteRolling does the rolling flag: a change audits node.verify (as
+// actor) and recomposes the node, so an ingress node gains the verifier's
+// table and the routes whose lists have a token are checked (or, for an
+// agent rolled back, those routes become the fixed 403), under a raised
+// generation; the flag is put back when that recompose fails. A poll that
+// changes nothing only reads.
+func (s *Server) noteVerify(ctx context.Context, nodeID, actor string, on bool) error {
+	changed, err := s.st.SetNodeVerify(ctx, nodeID, on)
+	if err != nil || !changed {
+		return err
+	}
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+		if _, rerr := s.st.SetNodeVerify(ctx, nodeID, !on); rerr != nil {
+			log.Printf("sheerglassd: api: node %s: restoring its verify flag: %v", nodeID, rerr)
+		}
+		return err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.verify",
+		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
+		log.Printf("sheerglassd: api: node %s: audit node.verify (on=%v): %v", nodeID, on, err)
+	}
+	return nil
+}

@@ -119,6 +119,9 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 	if err := refuseSettingsManaged(name); err != nil {
 		return "", err
 	}
+	if err := refuseVerifierKey(name); err != nil {
+		return "", err
+	}
 	def := s.settings.DefaultOrg()
 	box, err := s.boxSecret(ctx, def, name)
 	if err != nil {
@@ -198,6 +201,9 @@ func (s *Service) SetBackupSecret(ctx context.Context, a Actor, name, value stri
 		return "", err
 	}
 	if err := refuseSettingsManaged(name); err != nil {
+		return "", err
+	}
+	if err := refuseVerifierKey(name); err != nil {
 		return "", err
 	}
 	box, err := s.boxSecret(ctx, a.Org, name)

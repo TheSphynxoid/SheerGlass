@@ -316,8 +316,9 @@ func (s *Service) publicGatewayProblem(ctx context.Context, org string, snap *se
 }
 
 // noteEdgeGateway records the sg-edge gateway nodeID reported and, when it
-// is a known one that changed and nodeID is the box's ingress node with the
-// public entry (the default organisation's) on, recomposes it so the route
+// is newly known or changed and nodeID is the box's ingress node with the
+// public entry (the default organisation's) on, or whose agent runs the
+// verifier (which listens there, verify.go), recomposes it so the route
 // follows. Failures are logged: the report is not refused for them.
 func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
 	if !s.edgeGW.note(nodeID, gw) {
@@ -325,16 +326,23 @@ func (s *Service) noteEdgeGateway(ctx context.Context, nodeID, gw string) {
 	}
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
-	if err != nil || snap.Public.Mode == settings.PublicOff || s.publicListen == "" {
+	if err != nil {
+		return
+	}
+	public := snap.Public.Mode != settings.PublicOff && s.publicListen != ""
+	verifies, err := s.st.NodeVerify(ctx, nodeID)
+	if err != nil || (!public && !verifies) {
 		return
 	}
 	nodes, err := s.boxNodes(ctx)
 	if err != nil || ingressNodeID(snap, nodes) != nodeID {
 		return
 	}
-	// Only the public entry's own route moving restarts its quiet window
-	// (publicquiet.go).
-	s.watchPublic()
+	if public {
+		// Only the public entry's own route moving restarts its quiet
+		// window (publicquiet.go).
+		s.watchPublic()
+	}
 	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		log.Printf("sheerglassd: node %s: recompose after its sg-edge gateway changed: %v", nodeID, err)
 	}

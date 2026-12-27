@@ -72,6 +72,10 @@ type Options struct {
 	// save of ingress.edge_subnet that would leave it outside the new
 	// subnet's gateway is refused.
 	PublicListen string
+	// Listen is listen from sheerglassd.yaml, the private listener's
+	// address ("" when unknown): the verifier's port (ingress.verify_port)
+	// may not be its port.
+	Listen string
 	// EdgeGatewaysFile keeps the sg-edge gateways the nodes reported
 	// (state_dir/EdgeGatewaysFile), so a restart starts with them; ""
 	// keeps them in memory only.
@@ -168,6 +172,7 @@ type Service struct {
 	tpm          tpmOnce    // atRest.TPM's answer
 	zoneCount    zoneCount  // the encryption page's count of unmanaged zones
 	publicListen string     // Options.PublicListen
+	listen       string     // Options.Listen
 	updateMu     sync.Mutex
 	releaseHTTP  *http.Client
 	latestCache  latestCache
@@ -276,7 +281,7 @@ func NewService(opts Options) *Service {
 		refusedWrites: refusalTally{groupKeys: maxRefusedKeysPerCaller},
 		st:            opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, atRest: opts.AtRest, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
+		publicListen: opts.PublicListen, listen: opts.Listen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, atRest: opts.AtRest, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, attemptClk: opts.AttemptClock, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	rand.Read(s.nameKey[:]) // never fails (crypto/rand)

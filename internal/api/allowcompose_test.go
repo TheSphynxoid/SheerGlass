@@ -9,8 +9,8 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 )
 
-// gateSpec is acme's app whose list has a token: no verifier checks it
-// (the node has none), so its list can't be built.
+// gateSpec is acme's app whose list has a token: it is checked by the
+// node's verifier, and can't be built while there is none.
 const gateSpec = `version: 2
 name: gate
 services:
@@ -68,11 +68,24 @@ func TestUnbuildableListClosesOnlyItsApp(t *testing.T) {
 			}
 		}
 	}
-	// A list that needs a verifier the node lacks.
+	// A list that needs a verifier the node lacks: deployed while the
+	// node's agent ran one, which it no longer does (rolled back).
+	f.keyNode(t)
+	announceVerifier(t, f)
+	if err := f.vault.Set(ctx, allApps(f.st, acme.ID), "gate", "GATE", gateValue, "owner"); err != nil {
+		t.Fatal(err)
+	}
 	deployAs(t, f, acme.ID, "gate", gateSpec, nil)
-	routed("acme's gate deployed", "gate.acme.test")
+	routed("acme's gate deployed")
+	if err := f.srv.noteVerify(ctx, f.nodeID, "node", false); err != nil {
+		t.Fatal(err)
+	}
+	routed("the node's agent rolled back", "gate.acme.test")
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
 	routed("the default organisation's shop deployed again", "gate.acme.test")
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil {
+		t.Errorf("a node whose agent runs no verifier has a table: %+v", a.Verify)
+	}
 
 	// A stored list that no longer builds (one Validate refuses, stored by
 	// an older server, say): its app is closed, nothing else.

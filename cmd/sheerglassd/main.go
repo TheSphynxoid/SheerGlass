@@ -1100,6 +1100,7 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 		}
 	}
 	s.opts.PublicListen = s.cfg.PublicListen
+	s.opts.Listen = s.cfg.Listen
 	return s, nil
 }
 

@@ -351,9 +351,15 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	for _, n := range nodes {
 		box[n.ID] = true
 	}
+	var verifyKey []byte
+	if ingNode != "" {
+		if verifyKey, err = s.storedVerifierKey(ctx, ingNode); err != nil {
+			return nil, err
+		}
+	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct,
-		box: box, reaches: s.selfReaches(ctx, snap)}, nil
+		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones
@@ -633,8 +639,26 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			}
 			hosted = append(hosted, hs...)
 		}
-		if err := plat.add(hosted, rolling, out); err != nil {
+		// The verifier checks the lists' tokens by the hashes each app's
+		// deploy kept in its fragment (verify.go).
+		fragOf := func(org, app string) *model.Assignment {
+			for _, p := range parts {
+				if p.all.Org() == org {
+					return p.frags[app]
+				}
+			}
+			return nil
+		}
+		vt, verifier, err := s.nodeVerifier(ctx, tx, node, plat, hosted, fragOf)
+		if err != nil {
 			return nil, nil, err
+		}
+		if err := plat.add(hosted, rolling, verifier, out); err != nil {
+			return nil, nil, err
+		}
+		if vt != nil {
+			vt.Peers = verifyPeers(out)
+			out.Verify = vt
 		}
 	}
 	if plat != nil && plat.telemetry != nil && plat.telemetry.nodeID == nodeID {

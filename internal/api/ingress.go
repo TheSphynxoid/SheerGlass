@@ -54,6 +54,10 @@ type platform struct {
 	// (model.Assignment.Reaches).
 	box     map[string]bool
 	reaches []model.Reach
+	// verifyKey is the ingress node's verifier key (verify.go) as stored,
+	// nil when it has none or it can't be read: a list with a token is
+	// then the fixed 403.
+	verifyKey []byte
 }
 
 // selfReaches is what the control plane reaches beyond the box under
@@ -306,8 +310,9 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 // the node's renames flag, so that on a node that cannot rename every
 // route dials the name the node keeps, as keepOldNames composes it).
 // rolling is whether the node's agent can roll a container: its connector
-// then has two slots (ingress.Platform).
-func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) error {
+// then has two slots (ingress.Platform). verifier is the address sg-caddy
+// asks the node's verifier at, "" for none (nodeVerifier).
+func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *model.Assignment) error {
 	org := p.org
 	var routes []ingress.Route
 	var nets []string
@@ -317,7 +322,7 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) 
 			nets = append(nets, h.network)
 		}
 	}
-	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public, rolling)
+	cs, ns, err := ingress.Platform(p.conf, org, p.deployment, routes, nets, p.token, p.public, rolling, verifier)
 	if err != nil {
 		return err
 	}

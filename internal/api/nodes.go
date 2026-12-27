@@ -632,6 +632,13 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		assignmentError(w, err)
 		return
 	}
+	// So does a change of its verify capability: the ingress node's lists
+	// with a token are checked by its verifier, or are the fixed 403. A
+	// failed recompose is logged and tried again at the next poll (the
+	// flag was put back), as the stats capability's below.
+	if err := s.noteVerify(ctx, p.nodeID, p.actor(), r.URL.Query().Get(verifyCapability) == "1"); err != nil {
+		log.Printf("sheerglassd: api: node %s: the change of its verify capability is tried again at its next poll: %v", p.nodeID, err)
+	}
 	// And of its stats capability: the telemetry node's sg-otel loses the
 	// Docker socket once its agent measures the containers itself. A failed
 	// recompose is logged and tried again at the next poll (the flag was put

@@ -165,7 +165,7 @@ func TestDirectPublishesOnly80And443(t *testing.T) {
 		t.Errorf("protocols = %s", raw)
 	}
 	// The loopback port stays on sg-caddy, which gets no public route.
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil, false)
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

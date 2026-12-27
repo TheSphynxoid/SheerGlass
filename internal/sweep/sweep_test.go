@@ -206,6 +206,17 @@ func TestSecretSweep(t *testing.T) {
 		d, err := b.svc.Deployment(ctx, b.owner, b.ids["GET /v1/deployments/{id}"])
 		return err == nil && d.State == api.DeployDone
 	})
+	// A gate token (expose.allow): its deploy keeps the token's keyed hash
+	// in the app's fragment, for the ingress node's verifier, and nothing
+	// of the token itself.
+	b.step(t, []string{"gate token"}, func() error {
+		if err := cl.SetSecret(ctx, "gate", "GATE", mk+"-gate-token-padding"); err != nil {
+			return err
+		}
+		_, err := cl.Deploy(ctx, "gate", "version: 2\nname: gate\nservices:\n  web:\n    image: nginx:1.27\n    expose:\n      port: 8080\n"+
+			"      domain: gate.example.net\n      allow:\n        - token: GATE\n", nil)
+		return err
+	})
 	b.step(t, []string{"method SetEnv", "route PUT /v1/apps/{app}/env/{name}"}, func() error { return cl.SetEnv(ctx, "shop", "web.OVERRIDE", pl) })
 	// The override goes out with the next deploy (the failing one below).
 
