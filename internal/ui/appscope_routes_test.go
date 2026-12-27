@@ -108,7 +108,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /platform/notify":   platform, "POST /platform/notify/channels": platform, "POST /platform/notify/channels/{name}": platform,
 		"POST /platform/notify/channels/{name}/delete": platform, "POST /platform/notify/channels/{name}/test": platform,
 		"POST /platform/notify/channels/{name}/secret": platform,
-		"GET /platform/cleanup":                        platform, "POST /platform/cleanup/{node}": platform, "GET /platform/encryption": platform,
+		"GET /platform/cleanup":                        platform, "POST /platform/cleanup/{node}": platform, "POST /platform/nodes/{node}/verifier-key": platform, "GET /platform/encryption": platform,
 		"GET /{$}": list, "GET /events/overview": list, "GET /apps": list, "GET /audit": query, "GET /audit/head": org, "GET /backups": list,
 		"GET /secrets":    org,
 		"GET /apps/{app}": path, "GET /apps/{app}/deployments": path, "GET /apps/{app}/domains": path,

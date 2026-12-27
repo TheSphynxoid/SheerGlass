@@ -91,10 +91,11 @@ var proofNotAsked = []struct{ why, routes string }{
 		POST /platform/notify/channels/{name}
 		POST /platform/notify/channels/{name}/test
 	`},
-	{"an operator's work on the box that shows no credential: accepting a break in the audit log, assigning a host, a cleanup, an update and its check, and setting a box secret, whose value is never shown (AcceptAuditBreak, AssignHost, RequestCleanup, RequestUpdate, SetPlatformSecret)", `
+	{"an operator's work on the box that shows no credential: accepting a break in the audit log, assigning a host, a cleanup, an update and its check, setting a box secret, whose value is never shown, and replacing a verifier key that can't be read, which nobody is shown and which only makes keyed hashes of tokens already set (AcceptAuditBreak, AssignHost, RequestCleanup, RequestUpdate, SetPlatformSecret, ReplaceVerifierKey)", `
 		POST /platform/audit/accept
 		POST /platform/hosts
 		POST /platform/cleanup/{node}
+		POST /platform/nodes/{node}/verifier-key
 		POST /settings/updates
 		POST /settings/updates/check
 		POST /platform/secrets

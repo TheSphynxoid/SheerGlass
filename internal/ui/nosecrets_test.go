@@ -637,11 +637,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		// Unknown nodes, organisations and hosts; a secret typed where a
 		// slip could put one (the organisation). A host is not a secret (a
 		// refusal quotes it): one that is no hostname.
-		"POST /platform/nodes/{node}/grant":    {path: "/platform/nodes/no-such-node/grant", form: url.Values{"org": {app}}},
-		"POST /platform/nodes/{node}/revoke":   {path: "/platform/nodes/no-such-node/revoke", form: url.Values{"org": {app}, "confirm": {"yes"}}},
-		"POST /platform/hosts":                 {form: url.Values{"host": {"Not A Host!"}, "org": {app}}},
-		"POST /platform/hosts/{host}/unassign": {path: "/platform/hosts/no-such.example.com/unassign", form: url.Values{"confirm": {"yes"}}},
-		"POST /platform/cleanup/{node}":        {path: "/platform/cleanup/no-such-node"},
+		"POST /platform/nodes/{node}/grant":        {path: "/platform/nodes/no-such-node/grant", form: url.Values{"org": {app}}},
+		"POST /platform/nodes/{node}/revoke":       {path: "/platform/nodes/no-such-node/revoke", form: url.Values{"org": {app}, "confirm": {"yes"}}},
+		"POST /platform/hosts":                     {form: url.Values{"host": {"Not A Host!"}, "org": {app}}},
+		"POST /platform/hosts/{host}/unassign":     {path: "/platform/hosts/no-such.example.com/unassign", form: url.Values{"confirm": {"yes"}}},
+		"POST /platform/cleanup/{node}":            {path: "/platform/cleanup/no-such-node"},
+		"POST /platform/nodes/{node}/verifier-key": {path: "/platform/nodes/no-such-node/verifier-key"},
 		// A bad name: the value typed is not echoed.
 		"POST /platform/secrets": {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 		// A URL with a token, to a private host: refused, naming the host
