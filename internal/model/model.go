@@ -29,6 +29,46 @@ type Assignment struct {
 	// backup target). A Reach with no Host is one that can't be told, and
 	// no pin there is made.
 	Reaches []Reach `json:"reaches,omitempty"`
+	// Verify, on the ingress node of an agent that announced verify=1 and
+	// while some route's allow list has an entry the verifier decides, is
+	// the verifier's table. nil elsewhere: no verifier listens.
+	Verify *VerifyTable `json:"verify,omitempty"`
+}
+
+// VerifyTable is what the node's verifier decides by: the routes whose
+// lists have entries it decides, and who may ask. Its key is sealed to the
+// node (seal.VerifierBinding, seal.VerifierKeyName), never sent in the
+// clear; a MAC is HMAC-SHA-256 under it, so the table holds no token.
+type VerifyTable struct {
+	// Port is the verifier's port on sg-edge's gateway, below 1024.
+	Port int `json:"port"`
+	// Key is the hex of the 32-byte HMAC key, sealed when KeySealed (always:
+	// an agent refuses a table whose key is not).
+	Key       string `json:"key,omitempty"`
+	KeySealed bool   `json:"key_sealed,omitempty"`
+	// Routes are, by route id (Sg-Route, the canonical domain), the
+	// entries of its list that need the verifier.
+	Routes map[string][]VerifyEntry `json:"routes"`
+	// Peers are the containers that may ask (sg-caddy, sg-caddypublic,
+	// sg-caddytailnet): their addresses on sg-edge, inspected.
+	Peers []string `json:"peers"`
+	// Proxies are the addresses on sg-edge of the entry proxies that are
+	// no peers (cloudflared's slots): never a client's address.
+	Proxies []string `json:"proxies,omitempty"`
+}
+
+// VerifyEntry is one entry of a list as the verifier decides it: each of
+// its conditions must hold.
+type VerifyEntry struct {
+	// Prefixes hold only for a request that came through an entry proxy
+	// (Sg-Via: entry) whose client address lies in one of them.
+	Prefixes []string `json:"prefixes,omitempty"`
+	// Slot is the Sg-Token slot its token comes in; -1: no token.
+	Slot int `json:"slot"`
+	// Bearer: the slot is Authorization, whose value is "Bearer <token>".
+	Bearer bool `json:"bearer,omitempty"`
+	// MAC is the hex of HMAC-SHA-256(key, token).
+	MAC string `json:"mac,omitempty"`
 }
 
 // Reach is a host the control plane reaches, and what it is.

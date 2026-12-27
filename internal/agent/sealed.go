@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -134,8 +135,12 @@ func (a *Agent) setKeys(r *seal.KeyRing) {
 	a.keysMu.Unlock()
 }
 
-// needsOpening reports whether as holds any sealed value.
+// needsOpening reports whether as holds any sealed value: the verifier's
+// key always is.
 func needsOpening(as *model.Assignment) bool {
+	if as.Verify != nil {
+		return true
+	}
 	for i := range as.Containers {
 		if len(as.Containers[i].Sealed) > 0 {
 			return true
@@ -225,10 +230,40 @@ func (a *Agent) openAssignment(as *model.Assignment) (*model.Assignment, error) 
 			t.Password, t.PasswordSealed = v, false
 		}
 	}
+	// The verifier's key is opened here only to know it opens: the copy for
+	// the runtime keeps it sealed, and syncVerifier opens it again for the
+	// verifier alone.
+	if as.Verify != nil {
+		if key, err := a.openVerifierKey(as.Verify); err != nil {
+			failed = append(failed, "verifier key")
+		} else {
+			clear(key)
+		}
+	}
 	if len(failed) > 0 {
 		return nil, &cannotOpen{what: failed, keys: as.SealedTo}
 	}
 	return &out, nil
+}
+
+// openVerifierKey is t's HMAC key, opened: verifyKeyLen bytes, written as
+// hex inside its sealed value. A key that is not sealed is refused, never
+// used: one sent in the clear would be kept in the clear (the persisted
+// assignment). The error names nothing but the key.
+func (a *Agent) openVerifierKey(t *model.VerifyTable) ([]byte, error) {
+	if !t.KeySealed || !strings.HasPrefix(t.Key, seal.Prefix) {
+		return nil, errors.New("the verifier's key is not sealed")
+	}
+	v, err := a.ring().Open(seal.VerifierBinding, seal.VerifierKeyName, t.Key)
+	if err != nil {
+		return nil, errors.New("cannot open the verifier's sealed key")
+	}
+	key, err := hex.DecodeString(v)
+	if err != nil || len(key) != verifyKeyLen {
+		clear(key)
+		return nil, errors.New("the verifier's key is not 32 bytes")
+	}
+	return key, nil
 }
 
 // openRegistryAuth returns a copy of r with its password opened (nil stays

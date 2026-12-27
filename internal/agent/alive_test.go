@@ -44,7 +44,7 @@ func TestApplyShowsTheNodeAlive(t *testing.T) {
 			t.Errorf("poll %d asked for what is after %d: an assignment it would lose", i, after)
 		}
 	}
-	for _, want := range []string{"seal=1", "rolling=1", "rename=1", "alive=applying", "version=v0.18.0"} {
+	for _, want := range []string{"seal=1", "rolling=1", "rename=1", "verify=1", "alive=applying", "version=v0.18.0"} {
 		if !strings.Contains(fs.queries[0], want) {
 			t.Errorf("the poll %q lacks %s: the server would take the node for an older agent", fs.queries[0], want)
 		}

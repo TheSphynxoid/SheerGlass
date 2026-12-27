@@ -276,6 +276,15 @@ type Agent struct {
 	// logReadTimeout bounds a log read's engine calls (defaultLogReadTimeout
 	// when 0).
 	logReadTimeout time.Duration
+
+	// The verifier (verify.go): made on first use (theVerifier), safe from
+	// any goroutine. verifyRun is the goroutine that keeps it listening,
+	// touched by Run's goroutine only (syncVerifier). verifyClock is its
+	// clock (clock.Real when nil).
+	verifierOnce sync.Once
+	verifierV    *Verifier
+	verifyRun    *verifierRun
+	verifyClock  clock.Clock
 }
 
 // New returns an Agent with the production intervals.
@@ -334,7 +343,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	if created {
 		a.logf("sheerglass-agent: made this node's key %s; it is reported with the next report", ring.Current.KeyID())
 	}
+	// The verifier closes when Run ends, and answers from the persisted
+	// table before the first apply, which may take long: Caddy's config is
+	// that table's while it does.
+	defer a.stopVerifier()
 	if prev != nil {
+		a.syncVerifier(ctx, prev)
 		a.apply(ctx, prev)
 		a.dropRetiredKeyFor(prev)
 	}
@@ -720,6 +734,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return
 	}
+	// The verifier's table is the assignment's, whatever the apply's
+	// outcome: Caddy's config and the verifier's go together.
+	a.syncVerifier(ctx, as)
 	for _, e := range rep.Events {
 		a.event(EventRuntime, scrub.text(e))
 	}

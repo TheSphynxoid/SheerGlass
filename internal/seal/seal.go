@@ -64,6 +64,14 @@ const (
 	ChallengeName      = "challenge"
 )
 
+// Fixed binding for the verifier's HMAC key (model.VerifyTable.Key): the
+// server seals it to the ingress node, and only the agent's verifier opens
+// it.
+const (
+	VerifierBinding = "verifier"
+	VerifierKeyName = "key"
+)
+
 // ChallengeBinding is the container a node's rotation challenge is bound to.
 func ChallengeBinding(nodeID string) string { return ChallengeContainer + "/" + nodeID }
 

@@ -1,0 +1,726 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+// The verifier (v0.21.0) decides the entries of an allow list that Caddy
+// can't: those with a token. sg-caddy (and sg-caddypublic, and later the
+// tailnet's Caddy) asks it with a subrequest of its own making
+// (ingress.listRoutes): GET ingress.VerifierPath with Sg-Route (the route
+// id), Sg-Via (entry or other), Sg-Client (Caddy's client address) and
+// Sg-Token-<slot> for each header a route's tokens come in. It answers 200
+// to admit, 403 to refuse and 429 when a peer asks too often or too many
+// checks are under way; Caddy admits on 200 alone, so anything else, or no
+// answer, is the list's 403.
+//
+// It runs as root, in the agent, on sg-edge's gateway at a port below
+// 1024, which only root can bind. Who may ask: only the containers the
+// table names as peers, by their addresses on sg-edge, read from Docker
+// (EdgeAddress: a managed container only). It holds, per route, the
+// HMAC-SHA-256 of each token under the node's verifier key, which arrives
+// sealed in the assignment and is opened in memory only. It compares in
+// constant time, logs no header value and keeps nothing of a request: its
+// counters are in memory.
+//
+// It runs beside the work: its own goroutines, a table under an atomic
+// pointer, no lock an apply holds (neither a.mu nor the work lock), so an
+// apply never stops it answering.
+
+// The verifier's limits (Decision 1).
+const (
+	verifyRate, verifyBurst = 500, 1000 // checks a second, per peer
+	verifyMaxInFlight       = 64
+	verifyMaxHeaderBytes    = 8 << 10
+	verifyDeadline          = time.Second // bounds a check's wait (a refresh)
+	// verifyRefreshEvery is how often an unknown peer may make the
+	// verifier read its peers' addresses again.
+	verifyRefreshEvery = time.Second
+	// verifyKeyLen is the HMAC key's length.
+	verifyKeyLen = 32
+	// verifyMaxBuckets bounds the rate limiter's memory: buckets are made
+	// for peers only, which are a few.
+	verifyMaxBuckets = 16
+)
+
+// The server's own timeouts (net/http's real time; a check's own wait is
+// bounded by verifyDeadline on the verifier's clock). Caddy keeps its
+// connections to the verifier idle for up to two minutes: an idle timeout
+// longer than that leaves the closing to Caddy.
+const (
+	verifyReadHeaderTimeout = 2 * time.Second
+	verifyReadTimeout       = 5 * time.Second
+	verifyWriteTimeout      = 5 * time.Second
+	verifyIdleTimeout       = 3 * time.Minute
+)
+
+// verifyMACLen is the length of a MAC: SHA-256's.
+const verifyMACLen = sha256.Size
+
+// PeerAddrs tells a container's address on sg-edge. The docker runtime's
+// EdgeAddress is this: an error wrapping runtime.ErrNoContainer says the
+// container is not there to ask (or not SheerGlass's, or not on sg-edge).
+type PeerAddrs interface {
+	EdgeAddress(ctx context.Context, container string) (netip.Addr, error)
+}
+
+// noPeers is the PeerAddrs of a runtime that can't tell: every peer is
+// unknown, and every check refused.
+type noPeers struct{}
+
+func (noPeers) EdgeAddress(context.Context, string) (netip.Addr, error) {
+	return netip.Addr{}, runtime.ErrNoContainer
+}
+
+// Verifier answers the checks. Its table is replaced whole (Update), never
+// changed in place; nil refuses every check.
+type Verifier struct {
+	clk   clock.Clock
+	peers PeerAddrs
+	// logf logs what the verifier can't do (a peer it can't look up), by
+	// container name only; nil logs nothing.
+	logf func(format string, args ...any)
+
+	table atomic.Pointer[verifyState]
+	known atomic.Pointer[peerAddrs]
+
+	// refreshMu is held by the refresh under way; a check that finds it
+	// held does not wait for it. lastRefresh and said are under it.
+	refreshMu   sync.Mutex
+	lastRefresh time.Time
+	said        string
+
+	limitMu sync.Mutex
+	buckets map[netip.Addr]*bucket
+
+	slots chan struct{} // the checks in flight
+
+	// Counted in memory only, never logged with anything of a request.
+	admitted, refused, limited atomic.Int64
+
+	// inCheck, when set, runs while a check holds its slot (tests).
+	inCheck func()
+}
+
+// verifyState is a table as the verifier decides by: parsed and checked
+// once, at Update.
+type verifyState struct {
+	key     []byte
+	routes  map[string][]verifyEntry
+	peers   []string     // container names
+	proxies []netip.Addr // never a client's address
+}
+
+type verifyEntry struct {
+	prefixes []netip.Prefix
+	slot     int
+	bearer   bool
+	mac      []byte
+}
+
+// peerAddrs are the peers' addresses as last read, by container name. A
+// name the current table does not list admits nothing (isPeer).
+type peerAddrs struct {
+	byName map[string]netip.Addr
+}
+
+type bucket struct {
+	tokens float64
+	at     time.Time
+}
+
+// NewVerifier is a verifier with no table: it refuses every check until
+// Update gives it one.
+func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
+	if clk == nil {
+		clk = clock.Real
+	}
+	if peers == nil {
+		peers = noPeers{}
+	}
+	v := &Verifier{clk: clk, peers: peers, buckets: map[netip.Addr]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight)}
+	v.known.Store(&peerAddrs{})
+	return v
+}
+
+// Update makes t, with key (opened), the table the verifier decides by; a
+// nil t, a key that is not verifyKeyLen bytes or a table it can't read
+// refuses everything. The verifier keeps its own copy of key. A peer's
+// address already read is kept while t still lists its name; a new name
+// is read at the next refresh (the agent's after an apply, or an unknown
+// peer's).
+func (v *Verifier) Update(t *model.VerifyTable, key []byte) {
+	st := compileTable(t, key)
+	if st == nil {
+		v.table.Store(nil)
+		return
+	}
+	v.table.Store(st)
+}
+
+// compileTable is t as the verifier decides by, nil when nothing of it may
+// be used: no table, a key of the wrong length, or an address of an entry
+// proxy that does not parse (one it can't read could be a client's). An
+// entry it can't read whole admits nothing: no part of one is read alone.
+func compileTable(t *model.VerifyTable, key []byte) *verifyState {
+	if t == nil || len(key) != verifyKeyLen {
+		return nil
+	}
+	st := &verifyState{key: bytes.Clone(key), routes: map[string][]verifyEntry{}}
+	for _, n := range t.Peers {
+		if n != "" && !slices.Contains(st.peers, n) {
+			st.peers = append(st.peers, n)
+		}
+	}
+	for _, s := range t.Proxies {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" {
+			return nil
+		}
+		st.proxies = append(st.proxies, a.Unmap())
+	}
+	for id, es := range t.Routes {
+		if id == "" {
+			continue
+		}
+		var out []verifyEntry
+		for _, e := range es {
+			if ce, ok := compileEntry(e); ok {
+				out = append(out, ce)
+			}
+		}
+		if len(out) > 0 {
+			st.routes[id] = out
+		}
+	}
+	return st
+}
+
+// compileEntry is e as the verifier decides it; false for an entry it can't
+// read, or one it does not decide (no token: Caddy decides an entry of
+// addresses alone).
+func compileEntry(e model.VerifyEntry) (verifyEntry, bool) {
+	if e.Slot < 0 || e.Slot >= spec.MaxAllowTokens || len(e.Prefixes) > spec.MaxAllowPrefixes {
+		return verifyEntry{}, false
+	}
+	m, err := hex.DecodeString(e.MAC)
+	if err != nil || len(m) != verifyMACLen {
+		return verifyEntry{}, false
+	}
+	ce := verifyEntry{slot: e.Slot, bearer: e.Bearer, mac: m}
+	for _, s := range e.Prefixes {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p != p.Masked() || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().Zone() != "" {
+			return verifyEntry{}, false
+		}
+		ce.prefixes = append(ce.prefixes, p)
+	}
+	return ce, true
+}
+
+// ServeHTTP answers one check: 200, 403 or 429, with no body.
+func (v *Verifier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c := v.decide(r)
+	switch c {
+	case http.StatusOK:
+		v.admitted.Add(1)
+	case http.StatusTooManyRequests:
+		v.limited.Add(1)
+	default:
+		c = http.StatusForbidden
+		v.refused.Add(1)
+	}
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(c)
+}
+
+// decide is the answer to r: who asks first (a peer, within its rate and
+// the checks in flight), then what it asks.
+func (v *Verifier) decide(r *http.Request) int {
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return http.StatusForbidden
+	}
+	peer := ap.Addr().Unmap()
+	st := v.table.Load()
+	if st == nil {
+		return http.StatusForbidden
+	}
+	if !v.isPeer(st, peer) && !v.refreshFor(r.Context(), peer) {
+		return http.StatusForbidden
+	}
+	if !v.take(peer) {
+		return http.StatusTooManyRequests
+	}
+	select {
+	case v.slots <- struct{}{}:
+	default:
+		return http.StatusTooManyRequests
+	}
+	defer func() { <-v.slots }()
+	if v.inCheck != nil {
+		v.inCheck()
+	}
+	if st.admits(r, v.known.Load()) {
+		return http.StatusOK
+	}
+	return http.StatusForbidden
+}
+
+// isPeer reports whether a is the address last read of a container st
+// names as a peer.
+func (v *Verifier) isPeer(st *verifyState, a netip.Addr) bool {
+	known := v.known.Load()
+	for _, n := range st.peers {
+		if pa, ok := known.byName[n]; ok && pa == a {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshFor reads the peers' addresses again for a check from a, which is
+// none of them, at most once each verifyRefreshEvery and never while
+// another refresh is under way; it reports whether a is a peer then.
+func (v *Verifier) refreshFor(parent context.Context, a netip.Addr) bool {
+	if !v.refreshMu.TryLock() {
+		return false
+	}
+	defer v.refreshMu.Unlock()
+	now := v.clk.Now()
+	if !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < verifyRefreshEvery {
+		return false
+	}
+	v.lastRefresh = now
+	ctx, cancel := v.withDeadline(parent)
+	defer cancel()
+	v.resolve(ctx)
+	st := v.table.Load()
+	return st != nil && v.isPeer(st, a)
+}
+
+// refresh reads the peers' addresses again now, whatever the time since
+// the last (the agent's, after an Update), waiting for a refresh under
+// way. ctx bounds it.
+func (v *Verifier) refresh(ctx context.Context) {
+	v.refreshMu.Lock()
+	defer v.refreshMu.Unlock()
+	v.lastRefresh = v.clk.Now()
+	v.resolve(ctx)
+}
+
+// withDeadline is parent, ended after verifyDeadline on the verifier's
+// clock.
+func (v *Verifier) withDeadline(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	t := v.clk.NewTimer(verifyDeadline)
+	go func() {
+		defer t.Stop()
+		select {
+		case <-t.C():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// resolve reads the address of each peer the table names; the caller
+// holds refreshMu. A lookup that says the container is not there to ask
+// drops its address; one that fails otherwise (the engine slow or in
+// trouble) keeps the address read before, so that trouble reading is no
+// outage. What it can't read is logged by name, once per change.
+func (v *Verifier) resolve(ctx context.Context) {
+	st := v.table.Load()
+	if st == nil {
+		return
+	}
+	old := v.known.Load()
+	next := &peerAddrs{byName: map[string]netip.Addr{}}
+	var missing []string
+	for _, n := range st.peers {
+		var a netip.Addr
+		var err error
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else {
+			a, err = v.peers.EdgeAddress(ctx, n)
+		}
+		switch {
+		case err == nil && a.IsValid():
+			next.byName[n] = a.Unmap()
+		case err != nil && !errors.Is(err, runtime.ErrNoContainer):
+			if pa, ok := old.byName[n]; ok {
+				next.byName[n] = pa
+			}
+			missing = append(missing, n)
+		default:
+			missing = append(missing, n)
+		}
+	}
+	v.known.Store(next)
+	said := strings.Join(missing, ", ")
+	if said != v.said {
+		v.said = said
+		if said != "" && v.logf != nil {
+			v.logf("sheerglass-agent: the verifier cannot tell the address on %s of %s; it answers no check from there", ingress.EdgeNetwork, said)
+		}
+	}
+}
+
+// take spends one check of peer's rate, and reports whether it had one.
+func (v *Verifier) take(peer netip.Addr) bool {
+	now := v.clk.Now()
+	v.limitMu.Lock()
+	defer v.limitMu.Unlock()
+	b := v.buckets[peer]
+	if b == nil {
+		if len(v.buckets) >= verifyMaxBuckets {
+			clear(v.buckets) // peers changed: their buckets start full
+		}
+		b = &bucket{tokens: verifyBurst, at: now}
+		v.buckets[peer] = b
+	}
+	if d := now.Sub(b.at); d > 0 {
+		b.tokens = min(verifyBurst, b.tokens+d.Seconds()*verifyRate)
+		b.at = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+func (v *Verifier) bucketCount() int {
+	v.limitMu.Lock()
+	defer v.limitMu.Unlock()
+	return len(v.buckets)
+}
+
+// admits reports whether some entry of r's route admits r. r must be the
+// one request Caddy builds: GET of exactly VerifierPath, no body, one
+// route, one via, one client address that parses and is no entry proxy's
+// own (a proxy that sent no client address leaves its own as the client's).
+func (st *verifyState) admits(r *http.Request, known *peerAddrs) bool {
+	if r.Method != http.MethodGet || r.RequestURI != ingress.VerifierPath {
+		return false
+	}
+	if r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+		return false
+	}
+	if headerBytes(r.Header) > verifyMaxHeaderBytes {
+		return false
+	}
+	route, ok := one(r.Header, "Sg-Route")
+	if !ok {
+		return false
+	}
+	entries := st.routes[route]
+	if len(entries) == 0 {
+		return false
+	}
+	via, ok := one(r.Header, "Sg-Via")
+	if !ok || via != "entry" && via != "other" {
+		return false
+	}
+	cs, ok := one(r.Header, "Sg-Client")
+	if !ok {
+		return false
+	}
+	client, err := netip.ParseAddr(cs)
+	if err != nil || client.Zone() != "" {
+		return false
+	}
+	if u := client.Unmap(); slices.Contains(st.proxies, u) || slices.ContainsFunc(st.peers, func(n string) bool {
+		a, ok := known.byName[n]
+		return ok && a == u
+	}) {
+		return false
+	}
+	// The MAC of each slot's token, made once for the request.
+	var macs [2 * spec.MaxAllowTokens][]byte
+	for _, e := range entries {
+		if len(e.prefixes) > 0 {
+			// A mapped client is in no IPv4 range: compileEntry refuses
+			// mapped ranges, and Contains compares families.
+			if via != "entry" || !slices.ContainsFunc(e.prefixes, func(p netip.Prefix) bool { return p.Contains(client) }) {
+				continue
+			}
+		}
+		i := e.slot * 2
+		if e.bearer {
+			i++
+		}
+		if macs[i] == nil {
+			tok, ok := slotToken(r.Header, e.slot, e.bearer)
+			if !ok {
+				macs[i] = []byte{} // no token: matches no MAC
+			} else {
+				m := hmac.New(sha256.New, st.key)
+				m.Write([]byte(tok))
+				macs[i] = m.Sum(nil)
+			}
+		}
+		if len(macs[i]) == verifyMACLen && hmac.Equal(macs[i], e.mac) {
+			return true
+		}
+	}
+	return false
+}
+
+// one is the single value of header k; false when there is none or more
+// than one.
+func one(h http.Header, k string) (string, bool) {
+	vs := h.Values(k)
+	if len(vs) != 1 {
+		return "", false
+	}
+	return vs[0], true
+}
+
+// slotToken is the token in slot: its one value, never empty, with no
+// comma (Caddy joins two headers with one). In a Bearer slot the value is
+// "Bearer <token>": the scheme in any case, one space, a token that does
+// not begin with a space.
+func slotToken(h http.Header, slot int, bearer bool) (string, bool) {
+	s, ok := one(h, "Sg-Token-"+strconv.Itoa(slot))
+	if !ok || s == "" || strings.Contains(s, ",") {
+		return "", false
+	}
+	if !bearer {
+		return s, true
+	}
+	scheme, tok, ok := strings.Cut(s, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" || tok[0] == ' ' || tok[0] == '\t' {
+		return "", false
+	}
+	return tok, true
+}
+
+// headerBytes is about what h took on the wire: each name and value, and
+// ": " and CRLF for each.
+func headerBytes(h http.Header) int {
+	n := 0
+	for k, vs := range h {
+		for _, v := range vs {
+			n += len(k) + len(v) + 4
+		}
+	}
+	return n
+}
+
+// server is the http.Server the verifier runs in: bounded headers, bounded
+// reads and writes, and no log of its own (net/http's would quote a
+// request).
+func (v *Verifier) server() *http.Server {
+	return &http.Server{
+		Handler:           v,
+		ReadHeaderTimeout: verifyReadHeaderTimeout,
+		ReadTimeout:       verifyReadTimeout,
+		WriteTimeout:      verifyWriteTimeout,
+		IdleTimeout:       verifyIdleTimeout,
+		MaxHeaderBytes:    verifyMaxHeaderBytes,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+}
+
+// verifierListenAddr is where the verifier listens: gw, sg-edge's IPv4
+// gateway, at port, below 1024 so that only root can bind it.
+func verifierListenAddr(gw netip.Addr, port int) (netip.AddrPort, error) {
+	if !gw.Is4() || gw.IsUnspecified() || gw.IsMulticast() || gw == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return netip.AddrPort{}, errors.New("the verifier listens on an IPv4 gateway only")
+	}
+	if port < 1 || port > 1023 {
+		return netip.AddrPort{}, fmt.Errorf("the verifier's port %d is not below 1024", port)
+	}
+	return netip.AddrPortFrom(gw, uint16(port)), nil
+}
+
+// runVerifier opens <gw>:<port> and answers checks there until ctx ends
+// (nil then), or the listener fails. The socket is SO_REUSEADDR
+// (verifyControl), so a restarted agent binds it again at once.
+func (a *Agent) runVerifier(ctx context.Context, gw netip.Addr, port int) error {
+	ap, err := verifierListenAddr(gw, port)
+	if err != nil {
+		return err
+	}
+	lc := net.ListenConfig{Control: verifyControl}
+	l, err := lc.Listen(ctx, "tcp4", ap.String())
+	if err != nil {
+		return err
+	}
+	srv := a.theVerifier().server()
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	stop := context.AfterFunc(ctx, func() { srv.Close() })
+	defer stop()
+	err = srv.Serve(l)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// theVerifier is the agent's verifier, made on first use with the
+// runtime's PeerAddrs (none: every check refused).
+func (a *Agent) theVerifier() *Verifier {
+	a.verifierOnce.Do(func() {
+		var p PeerAddrs = noPeers{}
+		if pa, ok := a.Runtime.(PeerAddrs); ok {
+			p = pa
+		}
+		clk := a.verifyClock
+		if clk == nil {
+			clk = clock.Real
+		}
+		v := NewVerifier(clk, p)
+		v.logf = a.logf
+		a.verifierV = v
+	})
+	return a.verifierV
+}
+
+// verifierRun is the goroutine that keeps the verifier listening at port
+// (verifierLoop). gw is the gateway it listens on, once it does.
+type verifierRun struct {
+	port   int
+	gw     atomic.Pointer[netip.Addr]
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// syncVerifier makes the verifier as's: its table, and a listener at its
+// port while it has one; none closes it. It runs in Run's goroutine, before
+// the first apply (so that a restarted agent answers while it applies) and
+// after each apply. It never waits on the verifier's checks: Update is a
+// swap, and the refresh is bounded by the engine's timeout.
+func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
+	var t *model.VerifyTable
+	if as != nil {
+		t = as.Verify
+	}
+	v := a.theVerifier()
+	if t == nil {
+		v.Update(nil, nil)
+		a.stopVerifier()
+		return
+	}
+	key, err := a.openVerifierKey(t)
+	if err != nil {
+		// handle refused such an assignment; one persisted by an older
+		// agent can still hold it. Names only.
+		a.logf("sheerglass-agent: generation %d: %v; the verifier refuses every check", as.Generation, err)
+		v.Update(nil, nil)
+	} else {
+		v.Update(t, key)
+		clear(key)
+		rctx, cancel := context.WithTimeout(ctx, a.engineWait())
+		v.refresh(rctx)
+		cancel()
+	}
+	a.listenVerifier(ctx, t.Port)
+}
+
+// listenVerifier keeps a verifierLoop at port, starting one when there is
+// none, or the port or sg-edge's gateway changed.
+func (a *Agent) listenVerifier(ctx context.Context, port int) {
+	if r := a.verifyRun; r != nil && r.port == port {
+		gw := r.gw.Load()
+		now, ok := a.readEdgeGateway(ctx)
+		if gw == nil || !ok || now == *gw {
+			return
+		}
+	}
+	a.stopVerifier()
+	rctx, cancel := context.WithCancel(ctx)
+	r := &verifierRun{port: port, cancel: cancel, done: make(chan struct{})}
+	a.verifyRun = r
+	go a.verifierLoop(rctx, r)
+}
+
+// stopVerifier closes the verifier's listener and waits until it is.
+func (a *Agent) stopVerifier() {
+	if r := a.verifyRun; r != nil {
+		r.cancel()
+		<-r.done
+		a.verifyRun = nil
+	}
+}
+
+// verifierLoop listens at r.port on sg-edge's gateway until ctx ends,
+// trying again each second while it can't (no gateway yet, the port
+// taken). What it can't do is logged once per change.
+func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
+	defer close(r.done)
+	clk := a.verifyClock
+	if clk == nil {
+		clk = clock.Real
+	}
+	said := ""
+	for {
+		var err error
+		if gw, ok := a.readEdgeGateway(ctx); !ok {
+			err = fmt.Errorf("%s's gateway is not known", ingress.EdgeNetwork)
+		} else {
+			r.gw.Store(&gw)
+			err = a.runVerifier(ctx, gw, r.port)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("the listener ended")
+		}
+		if msg := err.Error(); msg != said {
+			said = msg
+			a.logf("sheerglass-agent: the verifier cannot listen at port %d: %v; trying again", r.port, err)
+		}
+		if clk.Sleep(ctx, time.Second) != nil {
+			return
+		}
+	}
+}
+
+// readEdgeGateway is sg-edge's IPv4 gateway, read within the engine's
+// timeout; false when the runtime can't tell. Safe from any goroutine
+// (edgeGateway, the report's, keeps state of Run's loop).
+func (a *Agent) readEdgeGateway(ctx context.Context) (netip.Addr, bool) {
+	g, ok := a.Runtime.(edgeGatewayer)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	gctx, cancel := context.WithTimeout(ctx, a.engineWait())
+	defer cancel()
+	s, err := g.NetworkGateway(gctx, ingress.EdgeNetwork)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	gw, err := netip.ParseAddr(s)
+	if err != nil || !gw.Is4() {
+		return netip.Addr{}, false
+	}
+	return gw, true
+}

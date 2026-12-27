@@ -35,6 +35,11 @@ const rollingCapability = "rolling"
 // renameCapability is the poll query key (value "1") an A2b agent sends.
 const renameCapability = "rename"
 
+// verifyCapability is the poll query key (value "1") of an agent that runs
+// the verifier (v0.21.0): its ingress node may then be sent an
+// Assignment.Verify, and an allow list with a token entry may route there.
+const verifyCapability = "verify"
+
 // statsCapability is the poll query key (value "1") of an agent that
 // measures its containers and sends the figures to VictoriaMetrics itself
 // (v0.20.0): on the telemetry node, sg-otel then loses the Docker socket.

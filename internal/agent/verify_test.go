@@ -1,0 +1,986 @@
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
+)
+
+// The verifier's fixtures: one key, two routes, the entry proxies on an
+// edge subnet of 10.9.0.0/24.
+var (
+	vKey      = func() []byte { k := sha256.Sum256([]byte("the verifier's test key")); return k[:] }()
+	vStart    = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	caddyIP   = netip.MustParseAddr("10.9.0.3")
+	publicIP  = netip.MustParseAddr("10.9.0.4")
+	cfdIP     = netip.MustParseAddr("10.9.0.2")
+	strangeIP = netip.MustParseAddr("10.9.0.50")
+)
+
+const (
+	routeA = "a.example.net"
+	routeB = "b.example.net"
+	tokA   = "tok-A-0123456789"
+	tokX   = "tok-X-0123456789"
+	tokB   = "tok-B-0123456789"
+)
+
+func mac(key []byte, token string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(token))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// fakePeers is a PeerAddrs: by container name, the address it answers;
+// hang makes every lookup wait for its ctx.
+type fakePeers struct {
+	mu     sync.Mutex
+	addrs  map[string]netip.Addr
+	calls  int
+	hang   bool
+	failed map[string]error
+}
+
+func (f *fakePeers) EdgeAddress(ctx context.Context, name string) (netip.Addr, error) {
+	f.mu.Lock()
+	f.calls++
+	hang := f.hang
+	a, ok := f.addrs[name]
+	err := f.failed[name]
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return netip.Addr{}, ctx.Err()
+	}
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	if !ok {
+		return netip.Addr{}, runtime.ErrNoContainer
+	}
+	return a, nil
+}
+
+func (f *fakePeers) set(name string, a netip.Addr) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addrs[name] = a
+}
+
+func (f *fakePeers) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func newPeers() *fakePeers {
+	return &fakePeers{addrs: map[string]netip.Addr{"sg-caddy": caddyIP, "sg-caddypublic": publicIP}}
+}
+
+// table is routeA with a Bearer token (slot 0, Authorization) and a token
+// in X-Gate (slot 1); routeB with one token in its slot 0, a named header.
+func table() *model.VerifyTable {
+	return &model.VerifyTable{
+		Port: 853,
+		Routes: map[string][]model.VerifyEntry{
+			routeA: {{Slot: 0, Bearer: true, MAC: mac(vKey, tokA)}, {Slot: 1, MAC: mac(vKey, tokX)}},
+			routeB: {{Slot: 0, MAC: mac(vKey, tokB)}},
+		},
+		Peers:   []string{"sg-caddy", "sg-caddypublic"},
+		Proxies: []string{cfdIP.String(), "10.9.0.5"},
+	}
+}
+
+func newTestVerifier(t *testing.T, tab *model.VerifyTable) (*Verifier, *fakePeers, *clock.Fake) {
+	t.Helper()
+	clk := clock.NewFake(vStart)
+	p := newPeers()
+	v := NewVerifier(clk, p)
+	v.Update(tab, vKey)
+	return v, p, clk
+}
+
+// req is a check from peer with the headers h (a nil value leaves the
+// header out); the defaults are a request from the entry for routeA.
+func req(peer netip.Addr, h map[string]string) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, "/v1/check", nil)
+	r.RemoteAddr = netip.AddrPortFrom(peer, 40000).String()
+	base := map[string]string{"Sg-Route": routeA, "Sg-Via": "entry", "Sg-Client": "198.51.100.7"}
+	for k, v := range base {
+		if _, ok := h[k]; !ok {
+			r.Header.Set(k, v)
+		}
+	}
+	for k, v := range h {
+		if v != "\x00" {
+			r.Header.Set(k, v)
+		}
+	}
+	return r
+}
+
+const absent = "\x00"
+
+func code(v *Verifier, r *http.Request) int {
+	w := httptest.NewRecorder()
+	v.ServeHTTP(w, r)
+	if w.Body.Len() != 0 {
+		return -w.Code // an answer with a body is wrong whatever its status
+	}
+	return w.Code
+}
+
+func wantCode(t *testing.T, v *Verifier, what string, r *http.Request, want int) {
+	t.Helper()
+	if got := code(v, r); got != want {
+		t.Errorf("%s: %d, want %d", what, got, want)
+	}
+}
+
+func TestVerifierAdmitsOnlyItsTokens(t *testing.T) {
+	v, _, _ := newTestVerifier(t, table())
+	ok := func(what string, h map[string]string) { t.Helper(); wantCode(t, v, what, req(caddyIP, h), 200) }
+	no := func(what string, h map[string]string) { t.Helper(); wantCode(t, v, what, req(caddyIP, h), 403) }
+
+	ok("its Bearer token", map[string]string{"Sg-Token-0": "Bearer " + tokA})
+	ok("its named token", map[string]string{"Sg-Token-0": "", "Sg-Token-1": tokX})
+	ok("from another peer", map[string]string{"Sg-Token-0": "Bearer " + tokA})
+	wantCode(t, v, "from sg-caddypublic", req(publicIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 200)
+	ok("through no entry proxy", map[string]string{"Sg-Via": "other", "Sg-Token-0": "Bearer " + tokA})
+	ok("its route's token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB})
+
+	no("a wrong token", map[string]string{"Sg-Token-0": "Bearer wrong"})
+	no("its token one letter short", map[string]string{"Sg-Token-0": "Bearer " + tokA[1:]})
+	no("its token with more", map[string]string{"Sg-Token-0": "Bearer " + tokA + "x"})
+	no("no token", nil)
+	no("empty slots", map[string]string{"Sg-Token-0": "", "Sg-Token-1": ""})
+	no("the named token in Authorization", map[string]string{"Sg-Token-0": "Bearer " + tokX})
+	no("the Bearer token in the named header", map[string]string{"Sg-Token-1": tokA})
+	no("the Bearer form in the named header", map[string]string{"Sg-Token-1": "Bearer " + tokA})
+	no("a slot no entry has", map[string]string{"Sg-Token-2": tokX})
+	no("another route's token", map[string]string{"Sg-Token-1": tokB})
+	no("another route's token in its slot", map[string]string{"Sg-Token-0": tokB})
+	no("a's token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokX})
+	no("a's Bearer token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-0": "Bearer " + tokA})
+	no("an unknown route", map[string]string{"Sg-Route": "c.example.net", "Sg-Token-0": "Bearer " + tokA})
+	no("a route in another case", map[string]string{"Sg-Route": "A.example.net", "Sg-Token-0": "Bearer " + tokA})
+	no("no route", map[string]string{"Sg-Route": absent, "Sg-Token-0": "Bearer " + tokA})
+	no("no Sg-Via", map[string]string{"Sg-Via": absent, "Sg-Token-0": "Bearer " + tokA})
+	no("a Sg-Via of neither", map[string]string{"Sg-Via": "Entry", "Sg-Token-0": "Bearer " + tokA})
+
+	// The client address: there, one that parses, and no entry proxy's own.
+	for what, c := range map[string]string{
+		"no client":                 absent,
+		"an empty client":           "",
+		"a client that won't parse": "198.51.100.7:80",
+		"a client with a zone":      "fe80::1%eth0",
+		"two clients":               "198.51.100.7, 198.51.100.8",
+		"sg-caddy as the client":    caddyIP.String(),
+		"sg-caddypublic as client":  publicIP.String(),
+		"cloudflared as the client": cfdIP.String(),
+		"cloudflared's other slot":  "10.9.0.5",
+		"cloudflared, mapped":       "::ffff:" + cfdIP.String(),
+		"sg-caddy, mapped":          "::ffff:" + caddyIP.String(),
+	} {
+		no(what, map[string]string{"Sg-Client": c, "Sg-Token-0": "Bearer " + tokA})
+	}
+
+	// Only GET /v1/check, exactly, without a body.
+	good := func() *http.Request { return req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}) }
+	for _, uri := range []string{"/v1/check?", "/v1/check?x=1", "/v1/check/", "/v1/checks", "//v1/check", "/v1/Check",
+		"/v1/check#x", "http://sg-caddy/v1/check", "/v1/../v1/check", "*"} {
+		r := good()
+		r.RequestURI = uri
+		wantCode(t, v, "URI "+uri, r, 403)
+	}
+	for _, m := range []string{http.MethodPost, http.MethodHead, http.MethodPut, "get"} {
+		r := good()
+		r.Method = m
+		wantCode(t, v, "method "+m, r, 403)
+	}
+	r := good()
+	r.Body, r.ContentLength = io.NopCloser(strings.NewReader("x")), 1
+	wantCode(t, v, "a body", r, 403)
+	r = good()
+	r.TransferEncoding = []string{"chunked"}
+	wantCode(t, v, "a chunked body", r, 403)
+	wantCode(t, v, "the same request after all that", good(), 200)
+}
+
+func TestBearerParsing(t *testing.T) {
+	v, _, _ := newTestVerifier(t, table())
+	for _, s := range []string{"Bearer " + tokA, "bearer " + tokA, "BEARER " + tokA, "bEaReR " + tokA} {
+		wantCode(t, v, fmt.Sprintf("%q", s), req(caddyIP, map[string]string{"Sg-Token-0": s}), 200)
+	}
+	for _, s := range []string{
+		tokA, "Bearer", "Bearer ", "Bearer  " + tokA, "Bearer\t" + tokA, " Bearer " + tokA, "Bearer " + tokA + " ",
+		"Bearer" + tokA, "Basic " + tokA, "Token " + tokA, "Bearer: " + tokA, "Bearer " + " " + tokA, "Bearer\u00a0" + tokA,
+		"Bearer " + tokA + "\t",
+	} {
+		wantCode(t, v, fmt.Sprintf("%q", s), req(caddyIP, map[string]string{"Sg-Token-0": s}), 403)
+	}
+	// A named header's value is the token whole: no scheme is taken off.
+	wantCode(t, v, "a scheme in a named header", req(caddyIP, map[string]string{"Sg-Token-1": "Bearer " + tokX}), 403)
+	wantCode(t, v, "a named header's token", req(caddyIP, map[string]string{"Sg-Token-1": tokX}), 200)
+}
+
+func TestTwoTokenHeadersRefused(t *testing.T) {
+	tab := table()
+	tab.Routes[routeB] = append(tab.Routes[routeB], model.VerifyEntry{Slot: 0, MAC: mac(vKey, tokB+","+tokB)})
+	v, _, _ := newTestVerifier(t, tab)
+	for what, s := range map[string]string{
+		"two Bearer tokens joined":     "Bearer " + tokA + ", Bearer " + tokA,
+		"two Bearer tokens, no space":  "Bearer " + tokA + ",Bearer " + tokA,
+		"a token and an empty one":     "Bearer " + tokA + ",",
+		"an empty one and a token":     ", Bearer " + tokA,
+		"the token with a comma after": "Bearer " + tokA + ",x",
+	} {
+		wantCode(t, v, what, req(caddyIP, map[string]string{"Sg-Token-0": s}), 403)
+	}
+	// Two headers, as a peer could send them itself.
+	r := req(caddyIP, nil)
+	r.Header.Add("Sg-Token-0", "Bearer "+tokA)
+	r.Header.Add("Sg-Token-0", "Bearer "+tokA)
+	wantCode(t, v, "two Sg-Token-0 headers", r, 403)
+	r = req(caddyIP, map[string]string{"Sg-Token-1": tokX})
+	r.Header.Add("Sg-Token-1", tokX)
+	wantCode(t, v, "two Sg-Token-1 headers", r, 403)
+	// A comma never matches, even when the MAC is of a value with one.
+	wantCode(t, v, "a token with a comma", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB + "," + tokB}), 403)
+	wantCode(t, v, "b's token alone", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 200)
+	// Two routes, two clients, two vias: each refused.
+	for _, k := range []string{"Sg-Route", "Sg-Via", "Sg-Client"} {
+		r := req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA})
+		r.Header.Add(k, r.Header.Get(k))
+		wantCode(t, v, "two "+k, r, 403)
+	}
+}
+
+func TestPrefixesHoldOnlyViaTheEntry(t *testing.T) {
+	tab := table()
+	tab.Routes = map[string][]model.VerifyEntry{
+		routeA: {{Prefixes: []string{"203.0.113.0/24", "2001:db8::/32"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)}},
+		// An entry of addresses alone is Caddy's: it admits nothing here.
+		routeB: {{Prefixes: []string{"203.0.113.0/24"}, Slot: -1}},
+	}
+	v, _, _ := newTestVerifier(t, tab)
+	tok := "Bearer " + tokA
+	for _, c := range []struct {
+		via, client string
+		want        int
+	}{
+		{"entry", "203.0.113.9", 200},
+		{"entry", "2001:db8::9", 200},
+		{"other", "203.0.113.9", 403},
+		{"other", "2001:db8::9", 403},
+		{"entry", "203.0.114.9", 403},
+		{"entry", "2001:db9::9", 403},
+		{"entry", "::ffff:203.0.113.9", 403}, // mapped: never a v4 range
+		{"entry", "203.0.113.9%eth0", 403},
+		{"Entry", "203.0.113.9", 403},
+		{"entry ", "203.0.113.9", 403},
+	} {
+		wantCode(t, v, c.via+" "+c.client, req(caddyIP, map[string]string{"Sg-Via": c.via, "Sg-Client": c.client, "Sg-Token-0": tok}), c.want)
+	}
+	wantCode(t, v, "an entry of addresses alone", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Client": "203.0.113.9"}), 403)
+}
+
+func TestAndEntryNeedsEveryCondition(t *testing.T) {
+	tab := table()
+	tab.Routes = map[string][]model.VerifyEntry{routeA: {
+		{Prefixes: []string{"203.0.113.0/24"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		{Slot: 1, MAC: mac(vKey, tokX)},
+	}}
+	v, _, _ := newTestVerifier(t, tab)
+	in, out := "203.0.113.9", "198.51.100.7"
+	for _, c := range []struct {
+		what   string
+		client string
+		h      map[string]string
+		want   int
+	}{
+		{"its token in its range", in, map[string]string{"Sg-Token-0": "Bearer " + tokA}, 200},
+		{"its token outside its range", out, map[string]string{"Sg-Token-0": "Bearer " + tokA}, 403},
+		{"its range without its token", in, nil, 403},
+		{"its range with a wrong token", in, map[string]string{"Sg-Token-0": "Bearer " + tokX}, 403},
+		{"the other entry's token from anywhere", out, map[string]string{"Sg-Token-1": tokX}, 200},
+		{"the other entry's token in the range", in, map[string]string{"Sg-Token-1": tokX}, 200},
+	} {
+		h := map[string]string{"Sg-Client": c.client}
+		for k, x := range c.h {
+			h[k] = x
+		}
+		wantCode(t, v, c.what, req(caddyIP, h), c.want)
+	}
+}
+
+// A table the verifier can't use whole drops what it can't use, never
+// more than that: an entry it can't read admits nothing, and no part of
+// one is read alone.
+func TestUnreadableEntriesAdmitNothing(t *testing.T) {
+	tok := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	for what, e := range map[string]model.VerifyEntry{
+		"a MAC that is no hex":       {Slot: 0, Bearer: true, MAC: "zz" + mac(vKey, tokA)[2:]},
+		"a short MAC":                {Slot: 0, Bearer: true, MAC: mac(vKey, tokA)[:62]},
+		"no MAC":                     {Slot: 0, Bearer: true},
+		"a slot out of range":        {Slot: 8, Bearer: true, MAC: mac(vKey, tokA)},
+		"a slot below -1":            {Slot: -2, Bearer: true, MAC: mac(vKey, tokA)},
+		"a range that won't parse":   {Prefixes: []string{"198.51.100.0/33"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"a range not masked":         {Prefixes: []string{"198.51.100.7/24"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"a range of everything":      {Prefixes: []string{"0.0.0.0/0"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"a mapped range":             {Prefixes: []string{"::ffff:198.51.100.0/120"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"a good range and a bad one": {Prefixes: []string{"198.51.100.0/24", "nonsense"}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"an empty range":             {Prefixes: []string{""}, Slot: 0, Bearer: true, MAC: mac(vKey, tokA)},
+		"no condition at all":        {Slot: -1},
+	} {
+		tab := table()
+		tab.Routes = map[string][]model.VerifyEntry{routeA: {e}}
+		v, _, _ := newTestVerifier(t, tab)
+		wantCode(t, v, what, req(caddyIP, tok), 403)
+	}
+	// A key that is not 32 bytes, an unreadable proxy address: nothing.
+	for what, f := range map[string]func(*model.VerifyTable) []byte{
+		"a short key":     func(*model.VerifyTable) []byte { return vKey[:31] },
+		"no key":          func(*model.VerifyTable) []byte { return nil },
+		"a bad proxy":     func(t *model.VerifyTable) []byte { t.Proxies = append(t.Proxies, "10.9.0.x"); return vKey },
+		"a zoned proxy":   func(t *model.VerifyTable) []byte { t.Proxies = []string{"fe80::1%eth0"}; return vKey },
+		"no peer listed":  func(t *model.VerifyTable) []byte { t.Peers = nil; return vKey },
+		"too many ranges": func(t *model.VerifyTable) []byte { t.Routes[routeA][0].Prefixes = manyPrefixes(65); return vKey },
+	} {
+		tab := table()
+		if what == "too many ranges" {
+			tab.Routes[routeA][0].Prefixes = nil
+		}
+		key := f(tab)
+		v, _, _ := newTestVerifier(t, nil)
+		v.Update(tab, key)
+		h := tok
+		if what == "too many ranges" {
+			h = map[string]string{"Sg-Token-0": "Bearer " + tokA, "Sg-Client": "10.1.0.1"}
+		}
+		wantCode(t, v, what, req(caddyIP, h), 403)
+	}
+}
+
+func manyPrefixes(n int) []string {
+	var out []string
+	for i := range n {
+		out = append(out, fmt.Sprintf("10.%d.0.0/16", i))
+	}
+	return out
+}
+
+func TestNilTableRefusesAll(t *testing.T) {
+	v, _, _ := newTestVerifier(t, table())
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	wantCode(t, v, "with the table", req(caddyIP, good), 200)
+	v.Update(nil, nil)
+	wantCode(t, v, "without one", req(caddyIP, good), 403)
+	v.Update(table(), vKey)
+	wantCode(t, v, "with it again", req(caddyIP, good), 200)
+	v.Update(table(), nil)
+	wantCode(t, v, "a table without its key", req(caddyIP, good), 403)
+	// A verifier never given a table refuses too.
+	fresh := NewVerifier(clock.NewFake(vStart), newPeers())
+	wantCode(t, fresh, "a new verifier", req(caddyIP, good), 403)
+	// The key the verifier holds is its own copy: the caller's may be
+	// cleared.
+	key := bytes.Clone(vKey)
+	v.Update(table(), key)
+	clear(key)
+	wantCode(t, v, "after the caller's copy was cleared", req(caddyIP, good), 200)
+}
+
+func TestUnknownPeerRefused(t *testing.T) {
+	v, p, clk := newTestVerifier(t, table())
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	wantCode(t, v, "a stranger", req(strangeIP, good), 403)
+	first := p.count()
+	if first == 0 {
+		t.Fatal("an unknown peer made no refresh")
+	}
+	for range 50 {
+		wantCode(t, v, "a stranger again", req(strangeIP, good), 403)
+	}
+	clk.Advance(verifyRefreshEvery - time.Nanosecond)
+	wantCode(t, v, "a stranger just before a second", req(strangeIP, good), 403)
+	if n := p.count(); n != first {
+		t.Fatalf("%d lookups after 51 strangers within a second, want %d (one refresh)", n, first)
+	}
+	// Known peers make no refresh.
+	for range 20 {
+		wantCode(t, v, "a peer", req(caddyIP, good), 200)
+	}
+	if n := p.count(); n != first {
+		t.Fatalf("known peers made %d lookups", n-first)
+	}
+	// sg-caddy is made again with another address: refused until a refresh,
+	// which comes at most once a second.
+	moved := netip.MustParseAddr("10.9.0.7")
+	p.set("sg-caddy", moved)
+	wantCode(t, v, "moved, within the second", req(moved, good), 403)
+	clk.Advance(time.Nanosecond)
+	wantCode(t, v, "moved, after a second", req(moved, good), 200)
+	wantCode(t, v, "its old address", req(caddyIP, good), 403)
+	// A container whose name is not listed is no peer, whatever it is.
+	p.set("sg-otel", strangeIP)
+	clk.Advance(verifyRefreshEvery)
+	wantCode(t, v, "an unlisted container", req(strangeIP, good), 403)
+	// A refresh the engine never answers ends at verifyDeadline on the
+	// clock, and refuses.
+	p.mu.Lock()
+	p.hang = true
+	p.mu.Unlock()
+	clk.Advance(verifyRefreshEvery)
+	done := make(chan int, 1)
+	go func() { done <- code(v, req(strangeIP, good)) }()
+	clk.BlockUntil(1)
+	select {
+	case c := <-done:
+		t.Fatalf("the refresh ended before its deadline: %d", c)
+	default:
+	}
+	clk.Advance(verifyDeadline)
+	if c := <-done; c != 403 {
+		t.Errorf("a refresh past its deadline: %d, want 403", c)
+	}
+	// Meanwhile and after, known peers are answered.
+	wantCode(t, v, "a peer after a hung refresh", req(moved, good), 200)
+	// A lookup that fails but does not say the container is gone keeps the
+	// address it had.
+	p.mu.Lock()
+	p.hang, p.failed = false, map[string]error{"sg-caddy": errors.New("engine trouble")}
+	p.mu.Unlock()
+	clk.Advance(verifyRefreshEvery)
+	wantCode(t, v, "a stranger while the engine fails", req(strangeIP, good), 403)
+	wantCode(t, v, "a peer the engine failed to look up", req(moved, good), 200)
+	// One that says it is gone drops it.
+	p.mu.Lock()
+	p.failed = map[string]error{"sg-caddy": fmt.Errorf("sg-caddy: %w", runtime.ErrNoContainer)}
+	p.mu.Unlock()
+	clk.Advance(verifyRefreshEvery)
+	wantCode(t, v, "a stranger once sg-caddy is gone", req(strangeIP, good), 403)
+	wantCode(t, v, "sg-caddy's address once it is gone", req(moved, good), 403)
+	wantCode(t, v, "sg-caddypublic still", req(publicIP, good), 200)
+	// A table without sg-caddypublic drops it at once.
+	tab := table()
+	tab.Peers = []string{"sg-caddy"}
+	v.Update(tab, vKey)
+	wantCode(t, v, "a peer no longer listed", req(publicIP, good), 403)
+}
+
+func TestRateLimitIsPerPeerAndBounded(t *testing.T) {
+	v, _, clk := newTestVerifier(t, table())
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	bad := map[string]string{"Sg-Token-0": "Bearer wrong"}
+	for i := range verifyBurst {
+		h := good
+		if i%2 == 1 {
+			h = bad // a refusal costs as much as an admission
+		}
+		if c := code(v, req(caddyIP, h)); c == 429 {
+			t.Fatalf("check %d of the burst was over the rate", i)
+		}
+	}
+	wantCode(t, v, "past the burst", req(caddyIP, good), 429)
+	wantCode(t, v, "another peer", req(publicIP, good), 200)
+	clk.Advance(100 * time.Millisecond) // verifyRate/10
+	for i := range verifyRate / 10 {
+		if c := code(v, req(caddyIP, good)); c != 200 {
+			t.Fatalf("check %d after 100ms: %d", i, c)
+		}
+	}
+	wantCode(t, v, "past what 100ms refilled", req(caddyIP, good), 429)
+	// The bucket holds no more than the burst, however long it was idle.
+	clk.Advance(time.Hour)
+	n := 0
+	for code(v, req(caddyIP, good)) == 200 {
+		n++
+		if n > 2*verifyBurst {
+			break
+		}
+	}
+	if n != verifyBurst {
+		t.Errorf("%d checks after an hour, want the burst, %d", n, verifyBurst)
+	}
+	// Strangers hold no bucket, however many.
+	for i := range 300 {
+		code(v, req(netip.AddrFrom4([4]byte{10, 9, 1, byte(i)}), good))
+	}
+	if n := v.bucketCount(); n > 2 {
+		t.Errorf("%d buckets, want one per peer at most", n)
+	}
+}
+
+func TestInFlightCap(t *testing.T) {
+	v, _, _ := newTestVerifier(t, table())
+	entered, release := make(chan struct{}), make(chan struct{})
+	v.inCheck = func() { entered <- struct{}{}; <-release }
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	codes := make(chan int, verifyMaxInFlight)
+	for range verifyMaxInFlight {
+		go func() { codes <- code(v, req(caddyIP, good)) }()
+		<-entered
+	}
+	v.inCheck = nil
+	wantCode(t, v, "one past the cap", req(publicIP, good), 429)
+	close(release)
+	for range verifyMaxInFlight {
+		if c := <-codes; c != 200 {
+			t.Errorf("a check in flight: %d", c)
+		}
+	}
+	wantCode(t, v, "once they ended", req(publicIP, good), 200)
+}
+
+// serveVerifier runs v as runVerifier does, on a loopback port, for a
+// peer at 127.0.0.1.
+func serveVerifier(t *testing.T, v *Verifier) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(v)
+	srv.Config = v.server()
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String()
+}
+
+// rawCheck sends the request text and returns the status of the answer.
+func rawCheck(t *testing.T, addr, text string) int {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	go io.WriteString(c, text) // the server may answer before it has read it all
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		return 0 // closed without an answer: refused
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func loopbackTable() *model.VerifyTable {
+	tab := table()
+	tab.Proxies = nil
+	return tab
+}
+
+func loopbackVerifier(t *testing.T) (*Verifier, *fakePeers) {
+	t.Helper()
+	p := newPeers()
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	v := NewVerifier(clock.NewFake(vStart), p)
+	v.Update(loopbackTable(), vKey)
+	return v, p
+}
+
+func checkText(extra string) string {
+	return "GET /v1/check HTTP/1.1\r\nHost: a.example.net\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +
+		"Sg-Token-0: Bearer " + tokA + "\r\n" + extra + "Connection: close\r\n\r\n"
+}
+
+func TestHeaderLimit(t *testing.T) {
+	v, _ := loopbackVerifier(t)
+	addr := serveVerifier(t, v)
+	if c := rawCheck(t, addr, checkText("")); c != 200 {
+		t.Fatalf("a check within the limit: %d", c)
+	}
+	for _, n := range []int{verifyMaxHeaderBytes, verifyMaxHeaderBytes + 4096, 4 * verifyMaxHeaderBytes} {
+		pad := "X-Pad: " + strings.Repeat("p", n) + "\r\n"
+		if c := rawCheck(t, addr, checkText(pad)); c == 200 {
+			t.Errorf("a check with %d bytes of padding was admitted", n)
+		}
+	}
+	// Many small headers count as much as one large one.
+	var many strings.Builder
+	for i := range verifyMaxHeaderBytes / 16 {
+		fmt.Fprintf(&many, "X-P%d: pppppppp\r\n", i)
+	}
+	if c := rawCheck(t, addr, checkText(many.String())); c == 200 {
+		t.Error("a check with many headers over the limit was admitted")
+	}
+	if v.server().MaxHeaderBytes != verifyMaxHeaderBytes || v.server().ReadHeaderTimeout <= 0 {
+		t.Errorf("the server's limits: %d bytes, %s", v.server().MaxHeaderBytes, v.server().ReadHeaderTimeout)
+	}
+}
+
+// The verifier answers while an apply holds the work lock and Run's loop:
+// it takes neither.
+func TestVerifierAnswersDuringApply(t *testing.T) {
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	applying, release := make(chan struct{}), make(chan struct{})
+	rt := &peerRuntime{peers: newPeers()}
+	rt.onApply = func(as *model.Assignment) {
+		if as.Generation == 2 {
+			close(applying)
+			<-release
+		}
+	}
+	fs := newFakeServer(t, verifyAsg(t, 1, k), verifyAsg(t, 2, k))
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.verifyClock = clock.NewFake(vStart)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	defer close(release)
+	<-applying
+	if _, ok := a.work.tryExclusive(); ok {
+		t.Fatal("the work lock is not held during the apply")
+	}
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	for range 10 {
+		wantCode(t, a.theVerifier(), "a check during the apply", req(caddyIP, good), 200)
+	}
+	wantCode(t, a.theVerifier(), "a wrong token during the apply", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer x"}), 403)
+}
+
+// peerRuntime is a fakeRuntime whose containers have addresses on sg-edge,
+// and whose sg-edge has gateway (none when invalid).
+type peerRuntime struct {
+	fakeRuntime
+	peers   *fakePeers
+	gateway string
+}
+
+func (p *peerRuntime) EdgeAddress(ctx context.Context, name string) (netip.Addr, error) {
+	return p.peers.EdgeAddress(ctx, name)
+}
+
+func (p *peerRuntime) NetworkGateway(context.Context, string) (string, error) { return p.gateway, nil }
+
+// verifyAsg is generation gen with one container and the verifier's table,
+// its key sealed to k.
+func verifyAsg(t *testing.T, gen int64, k *seal.KeyPair) *model.Assignment {
+	t.Helper()
+	as := asg(gen, "sg-caddy")
+	as.Verify = table()
+	sk, err := seal.Seal(k.Public, seal.VerifierBinding, seal.VerifierKeyName, hex.EncodeToString(vKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	as.Verify.Key, as.Verify.KeySealed, as.SealedTo = sk, true, k.KeyID()
+	return as
+}
+
+func TestKeyNeverInAgentState(t *testing.T) {
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	var seen atomic.Pointer[model.Assignment]
+	rt := &peerRuntime{peers: newPeers()}
+	rt.onApply = func(as *model.Assignment) { seen.Store(as) }
+	cp := newFakeServer(t, verifyAsg(t, 1, k))
+	a := newTestAgent(t, cp.srv.URL, dir, rt)
+	a.verifyClock = clock.NewFake(vStart)
+	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	runFor(t, a, func() bool { return code(a.theVerifier(), req(caddyIP, good)) == 200 })
+
+	clearHex := hex.EncodeToString(vKey)
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(b, []byte(clearHex)) || bytes.Contains(b, vKey) || bytes.Contains(bytes.ToLower(b), []byte(clearHex)) {
+			t.Errorf("%s holds the verifier's key in the clear", filepath.Base(p))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, AssignmentFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"key":"`+seal.Prefix) || !strings.Contains(string(raw), `"key_sealed":true`) {
+		t.Errorf("assignment.json does not hold the sealed key: %s", raw)
+	}
+	if got := seen.Load(); got == nil || got.Verify == nil || !strings.HasPrefix(got.Verify.Key, seal.Prefix) {
+		t.Error("the runtime was handed the verifier's key opened")
+	}
+	if !strings.HasPrefix(a.current.Verify.Key, seal.Prefix) {
+		t.Error("the agent's kept assignment holds the key opened")
+	}
+	for _, r := range cp.rawReports() {
+		if strings.Contains(r, clearHex) || strings.Contains(r, a.current.Verify.Key) {
+			t.Error("a report carries the verifier's key")
+		}
+	}
+}
+
+// An assignment whose verifier key is not sealed, or can't be opened, is
+// refused whole and never persisted: the key is never kept in the clear.
+func TestUnsealedVerifierKeyRefused(t *testing.T) {
+	for what, f := range map[string]func(*model.VerifyTable, *seal.KeyPair){
+		"in the clear": func(v *model.VerifyTable, _ *seal.KeyPair) { v.Key, v.KeySealed = hex.EncodeToString(vKey), false },
+		"none":         func(v *model.VerifyTable, _ *seal.KeyPair) { v.Key, v.KeySealed = "", false },
+		"sealed to another key": func(v *model.VerifyTable, _ *seal.KeyPair) {
+			other, _ := seal.GenerateKey()
+			v.Key, _ = seal.Seal(other.Public, seal.VerifierBinding, seal.VerifierKeyName, hex.EncodeToString(vKey))
+		},
+		"bound to another name": func(v *model.VerifyTable, k *seal.KeyPair) {
+			v.Key, _ = seal.Seal(k.Public, seal.VerifierBinding, "other", hex.EncodeToString(vKey))
+		},
+		"not 32 bytes": func(v *model.VerifyTable, k *seal.KeyPair) {
+			v.Key, _ = seal.Seal(k.Public, seal.VerifierBinding, seal.VerifierKeyName, hex.EncodeToString(vKey[:16]))
+		},
+		"not hex": func(v *model.VerifyTable, k *seal.KeyPair) {
+			v.Key, _ = seal.Seal(k.Public, seal.VerifierBinding, seal.VerifierKeyName, strings.Repeat("z", 64))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			dir := t.TempDir()
+			k := nodeKey(t, dir)
+			as := verifyAsg(t, 1, k)
+			f(as.Verify, k)
+			rt := &peerRuntime{peers: newPeers()}
+			cp := newFakeServer(t, as)
+			a := newTestAgent(t, cp.srv.URL, dir, rt)
+			a.verifyClock = clock.NewFake(vStart)
+			runFor(t, a, func() bool {
+				for _, e := range cp.events() {
+					if e.Kind == EventRejected {
+						return true
+					}
+				}
+				return false
+			})
+			if len(rt.appliedGens()) != 0 {
+				t.Error("applied")
+			}
+			if _, err := os.Stat(filepath.Join(dir, AssignmentFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("persisted: %v", err)
+			}
+			for _, e := range cp.events() {
+				if strings.Contains(e.Message, hex.EncodeToString(vKey)) || strings.Contains(e.Message, as.Verify.Key) && as.Verify.Key != "" {
+					t.Errorf("the event names the key: %q", e.Message)
+				}
+			}
+			wantCode(t, a.theVerifier(), "a check", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 403)
+		})
+	}
+}
+
+// The verifier logs no header value, and keeps none: a marked token, route
+// and client go through every path (admitted, refused, a stranger, over
+// the rate, malformed, too large) and no log holds the mark.
+func TestVerifierLogsNoValue(t *testing.T) {
+	const mark = "MARK-7f3a9c"
+	var logs bytes.Buffer
+	var mu sync.Mutex
+	logf := func(f string, args ...any) { mu.Lock(); fmt.Fprintf(&logs, f+"\n", args...); mu.Unlock() }
+	var std bytes.Buffer
+	log.SetOutput(&std) // what net/http would log without the server's own logger
+	defer log.SetOutput(os.Stderr)
+
+	tab := loopbackTable()
+	tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Slot: 0, Bearer: true, MAC: mac(vKey, mark)})
+	tab.Peers = append(tab.Peers, "sg-caddytailnet")
+	p := newPeers()
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	p.failed = map[string]error{"sg-caddytailnet": errors.New("engine trouble " + mark)}
+	clk := clock.NewFake(vStart)
+	v := NewVerifier(clk, p)
+	v.logf = logf
+	v.Update(tab, vKey)
+	addr := serveVerifier(t, v)
+	marked := func(extra string) string {
+		return "GET /v1/check HTTP/1.1\r\nHost: " + mark + "\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +
+			"Sg-Token-0: Bearer " + mark + "\r\n" + extra + "Connection: close\r\n\r\n"
+	}
+	if c := rawCheck(t, addr, marked("")); c != 200 {
+		t.Fatalf("the marked token: %d", c)
+	}
+	for _, text := range []string{
+		strings.Replace(marked(""), "Bearer "+mark, "Bearer "+mark+"x", 1),
+		strings.Replace(marked(""), routeA, mark, 1),
+		strings.Replace(marked(""), "198.51.100.7", mark, 1),
+		strings.Replace(marked(""), "/v1/check", "/v1/check?"+mark, 1),
+		strings.Replace(marked(""), "/v1/check", "/"+mark, 1),
+		strings.Replace(marked(""), "GET", "POST", 1),
+		marked("X-Pad: " + mark + strings.Repeat("p", 3*verifyMaxHeaderBytes) + "\r\n"),
+		marked("Bad Header: " + mark + "\r\n"),
+		"GET /v1/check?" + mark + " HTTP/9.9\r\n\r\n",
+		mark + "\r\n\r\n",
+		marked("Content-Length: 40\r\n") + mark,
+	} {
+		rawCheck(t, addr, text)
+	}
+	// From a stranger: a refresh that fails for sg-caddytailnet, and logs.
+	p.set("sg-caddy", caddyIP)
+	code(v, req(strangeIP, map[string]string{"Sg-Token-0": "Bearer " + mark, "Sg-Route": mark}))
+	// Over the rate, and in flight.
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	clk.Advance(verifyRefreshEvery)
+	for range verifyBurst + 5 {
+		code(v, req(netip.MustParseAddr("127.0.0.1"), map[string]string{"Sg-Token-0": "Bearer " + mark}))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(logs.String(), "sg-caddytailnet") {
+		t.Errorf("the failed lookup was not logged: %q", logs.String())
+	}
+	for what, s := range map[string]string{"the verifier's log": logs.String(), "the standard log": std.String()} {
+		if strings.Contains(s, mark) {
+			t.Errorf("%s holds the mark: %q", what, s)
+		}
+		if strings.Contains(s, hex.EncodeToString(vKey)) || strings.Contains(s, mac(vKey, mark)) {
+			t.Errorf("%s holds the key or a MAC", what)
+		}
+	}
+}
+
+// The verifier listens only on a port below 1024 of an IPv4 gateway.
+func TestVerifierRefusesAPortAnyoneCouldBind(t *testing.T) {
+	gw := netip.MustParseAddr("127.0.0.1")
+	for _, c := range []struct {
+		gw   netip.Addr
+		port int
+	}{
+		{gw, 0}, {gw, 1024}, {gw, 8080}, {gw, -1}, {gw, 65536}, {gw, 65536 + 853},
+		{netip.IPv4Unspecified(), 853}, {netip.IPv6Loopback(), 853}, {netip.Addr{}, 853},
+		{netip.MustParseAddr("224.0.0.1"), 853}, {netip.MustParseAddr("255.255.255.255"), 853},
+	} {
+		if ap, err := verifierListenAddr(c.gw, c.port); err == nil {
+			t.Errorf("verifierListenAddr(%s, %d) = %s", c.gw, c.port, ap)
+		}
+	}
+	if ap, err := verifierListenAddr(netip.MustParseAddr("172.18.0.1"), 853); err != nil || ap.String() != "172.18.0.1:853" {
+		t.Errorf("the edge gateway: %s, %v", ap, err)
+	}
+	a := newTestAgent(t, "http://127.0.0.1:1", t.TempDir(), &fakeRuntime{})
+	if err := a.runVerifier(context.Background(), gw, 8080); err == nil {
+		t.Error("runVerifier opened port 8080")
+	}
+}
+
+// freeLowPort is a port below 1024 that 127.0.0.1 can bind now.
+func freeLowPort(t *testing.T) int {
+	t.Helper()
+	for p := 990; p > 600; p-- {
+		l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", p))
+		if err == nil {
+			l.Close()
+			return p
+		}
+	}
+	t.Skip("no port below 1024 can be bound here")
+	return 0
+}
+
+// canBindLow: binding below 1024 needs root on Linux; Windows has no such
+// ports.
+func canBindLow() bool { return goruntime.GOOS == "windows" || os.Geteuid() == 0 }
+
+// The agent opens the verifier on sg-edge's gateway at the table's port
+// after an apply, and closes it when an assignment has no table.
+func TestVerifierOpensAndClosesWithTheTable(t *testing.T) {
+	if !canBindLow() {
+		t.Skip("needs root to bind a port below 1024")
+	}
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	port := freeLowPort(t)
+	p := newPeers()
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	rt := &peerRuntime{peers: p, gateway: "127.0.0.1"}
+	one := verifyAsg(t, 1, k)
+	one.Verify.Port, one.Verify.Proxies = port, nil
+	fs := newFakeServer(t, one)
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.verifyClock = clock.NewFake(vStart)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	stopped := false
+	defer func() {
+		if !stopped {
+			cancel()
+			<-done
+		}
+	}()
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	testwait.For(t, "the verifier to answer", func() bool { return dialCheck(addr) == 200 })
+	// The next assignment has no table: the port closes.
+	fs.mu.Lock()
+	fs.queue = append(fs.queue, asg(2, "sg-caddy"))
+	fs.mu.Unlock()
+	testwait.For(t, "the verifier to close", func() bool { return dialCheck(addr) == 0 })
+	// And a restarted agent opens it again from its persisted assignment
+	// before it applies.
+	fs.mu.Lock()
+	fs.queue = append(fs.queue, func() *model.Assignment {
+		as := verifyAsg(t, 3, k)
+		as.Verify.Port, as.Verify.Proxies = port, nil
+		return as
+	}())
+	fs.mu.Unlock()
+	testwait.For(t, "the verifier to open again", func() bool { return dialCheck(addr) == 200 })
+	cancel()
+	<-done
+	stopped = true
+	if c := dialCheck(addr); c != 0 {
+		t.Fatalf("the verifier answers after Run ended: %d", c)
+	}
+	block := make(chan struct{})
+	rt.mu.Lock()
+	rt.onApply = func(*model.Assignment) { <-block }
+	rt.mu.Unlock()
+	a2 := newTestAgent(t, fs.srv.URL, dir, rt)
+	a2.verifyClock = clock.NewFake(vStart)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() { done2 <- a2.Run(ctx2) }()
+	defer func() { close(block); cancel2(); <-done2 }()
+	testwait.For(t, "the restarted verifier to answer during its first apply", func() bool { return dialCheck(addr) == 200 })
+}
+
+// dialCheck sends a good check to addr; 0 when nothing listens.
+func dialCheck(addr string) int {
+	c, err := net.DialTimeout("tcp", addr, testwait.Ceiling)
+	if err != nil {
+		return 0
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(testwait.Ceiling))
+	io.WriteString(c, checkText(""))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		return 0
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
