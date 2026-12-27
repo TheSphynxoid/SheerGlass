@@ -2443,3 +2443,19 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     across breaks of less than 15 minutes; a node kept busy for 90 minutes by many short applies
     raises it too. Fix: count the time a pending deployment waited, per
     deployment, once every deploy reports its own progress.
+
+## Service access (v0.21.0)
+
+- **A gate taken away refuses its tokens for about a second.** When a
+  deploy takes a list's tokens away (opens the service, or leaves it
+  addresses alone), the verifier stops admitting them at the start of the
+  ingress node's apply, and Caddy reloads its file about a second later:
+  meanwhile a request with a token gets the list's 403. A Caddy that
+  rolls keeps the old config longer. Fix: keep a route only the old table
+  holds under the old table during the apply (the new config never asks
+  for it).
+- **A token added to a gated service works once the deploy has finished.**
+  During the ingress node's apply the verifier admits only what both its
+  old and new tables admit, so a new token is refused until the apply
+  ends; an unchanged one is admitted throughout, a removed one refused at
+  once.
