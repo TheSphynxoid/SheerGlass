@@ -195,6 +195,7 @@ type Service struct {
 	publicWatch  atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
 	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
 	damagedSeen  sync.Map         // damaged records already logged (damaged.go)
+	recomposeDue sync.Map         // node id -> true: a change to it could not be composed; its next poll does (verify.go)
 	renames      renameState      // the prefix rename's lock and sends (rename.go)
 	renameWake   chan struct{}    // Options.RenameWake
 	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
@@ -265,6 +266,10 @@ type Service struct {
 	afterSettingsCommit atomic.Pointer[func()]
 	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
 	afterLogsRecheck    atomic.Pointer[func(ok bool)]    // a followed log stream, after each check of its principal
+	// beforeRegatedRecompose: regated, before its recompose; an error fails it.
+	beforeRegatedRecompose atomic.Pointer[func() error]
+	// beforeReplaceTx: ReplaceVerifierKey, after its reads and before its transaction.
+	beforeReplaceTx atomic.Pointer[func()]
 
 	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
 	// step.

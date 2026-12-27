@@ -134,7 +134,7 @@ var columnGroups = []columnGroup{
 		notify_channels.config_failures notify_deliveries.attempts oauth_codes.lifetime_s runs.timeout_ns runs.exit_code
 		runs.output_len specs.version volume_usage.used_bytes volume_usage.cap_bytes`},
 	{KindPublic, "a yes or no, or a state's number", `
-		accounts.totp accounts.operator accounts.email_prompt_dismissed app_fragments.settled backup_runs.ok cleanup_runs.ok
+		accounts.totp accounts.operator accounts.email_prompt_dismissed app_fragments.settled app_fragments.verify_closed backup_runs.ok cleanup_runs.ok
 		data_keys.active host_assignments.subtree imports.ok invites.operator node_grants.grant_hold nodes.rolling nodes.renames nodes.stats
 		notify_channels.box notify_channels.enabled notify_events.box notify_inbox.box notify_rules.email notify_rules.enabled
 		notify_state.open oauth_clients.first_party oauth_codes.used runs.stop_requested`},

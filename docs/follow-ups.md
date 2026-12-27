@@ -2467,13 +2467,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   journal says "the verifier cannot read sg-edge's subnets", at most once
   a minute; nothing else does. Fix: report it with the node, as a word
   the server knows.
-- **A deploy racing a verifier key's replacement keeps the old key's
-  hashes.** When the key is gone (not unreadable: then a deploy is
-  refused), a deploy that made a key before an operator's
-  `platform verifier-key replace` committed stores hashes under that key,
-  which the new one does not match: its tokens answer 403 until the app is
-  deployed again. Fix: compare the key's set time in the deploy's
-  transaction, as its tokens' are.
+- **Some gates closed by the server itself are said only once.** A set,
+  fill-in or deletion of a gate token whose app's record on the ingress
+  node can't be read closes that app's gate there (its carried hashes are
+  dropped) until the app is deployed again; a set of a value that can be no
+  token admits none. The set's notice says so; `status` has no word for
+  either. A deletion whose recompose failed is composed at the node's next
+  poll, but only the log says it is pending (the answer of a deletion
+  carries no notice). Fix: a per-app gate word in status.
 - **The verifier's key is never rotated.** Each ingress node's key is made
   once, in the default organisation's `_platform` vault, and kept. Fix: an
   operator's rotation that makes a new key and redeploys every gated app,

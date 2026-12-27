@@ -122,6 +122,8 @@ var systemScopeCallers = map[string]string{
 	"Service.verifierKey":        "the ingress node's verifier key is the box's: made once in the default organisation's _platform, whichever organisation's deploy needs it first",
 	"Service.ReplaceVerifierKey": "an operator's new verifier key for a node is the box's, in the default organisation's _platform, and each app's entries on the node are rewritten in its own organisation",
 	"Service.regateNode":         "the token entries of every app on the node, of every organisation it serves, are made again from their tokens under the node's new verifier key",
+	"Service.regate":             "a gate token's entries are hashed under the ingress node's verifier key, the box's, read in the set's or deletion's transaction from the default organisation's _platform",
+	"Service.gateKeyChanged":     "a deploy checks in its transaction that the ingress node's verifier key, the box's, is still the one its hashes are under",
 	"Service.verifierKeyState":   "the ingress node's verifier key is the box's: read from the default organisation's _platform for the node's composition and its status",
 	"Service.checkedBehind":      "a node's stored assignment is checked, before it is served, against every fragment on the node (every app placed on it)",
 	"Service.tunnelHosts":        "the box tunnel's routes are the exposed hosts of every app, of every organisation granted the ingress node, that the box publishes (its own, and hosts an operator assigned); each PutTunnelIngress replaces the whole list (it reads only hosts)",
@@ -222,12 +224,17 @@ type fragmentRow struct {
 	// only the lists that say so return such a row.
 	damaged error
 	carried bool // fragment is from the node's stored assignment (damaged.go)
+	// verifyClosed: a gate token of the app was set or deleted while this
+	// fragment could not be read, so the verifier entries carried for it
+	// from the node's stored table are dropped (regate) until its next
+	// deploy writes the fragment again.
+	verifyClosed bool
 }
 
 // fragmentRows lists sc's apps' stored fragments, damaged ones too, by app
 // then node.
 func fragmentRows(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc, verify_closed FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
 	return scanFragments(ctx, sc, rows, err)
 }
@@ -281,7 +288,7 @@ func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragment
 // appFragmentRows lists app's stored fragments through sc, damaged ones too,
 // by node: none for an app outside sc's apps.
 func appFragmentRows(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc, verify_closed FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
 		ORDER BY node_id`, sql.Named("app", app))
 	return scanFragments(ctx, sc, rows, err)
@@ -296,7 +303,7 @@ func nodeFragments(ctx context.Context, sc *store.Scoped, nodeID string) ([]frag
 // ones too, by app. Composition reads them through a handle on every app (a
 // node's assignment carries every app placed on it).
 func nodeFragmentRows(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, generation, fragment_enc, verify_closed FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node
 		ORDER BY app`, sql.Named("node", nodeID))
 	return scanFragments(ctx, sc, rows, err)
@@ -311,7 +318,7 @@ func scanFragments(ctx context.Context, sc *store.Scoped, rows *sql.Rows, err er
 	for rows.Next() {
 		var f fragmentRow
 		var cell []byte
-		if err := rows.Scan(&f.app, &f.node, &f.generation, &cell); err != nil {
+		if err := rows.Scan(&f.app, &f.node, &f.generation, &cell, &f.verifyClosed); err != nil {
 			return nil, err
 		}
 		var damaged bool

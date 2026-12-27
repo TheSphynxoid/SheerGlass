@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -116,8 +118,14 @@ const (
 // there and can't be opened, or is not one SheerGlass made); "" with the
 // key.
 func (s *Service) verifierKeyState(ctx context.Context, nodeID string) ([]byte, string, error) {
-	def := s.settings.DefaultOrg()
-	v, err := s.vault.Resolve(ctx, s.systemScope(def), ingress.PlatformApp, verifierKeyName(nodeID))
+	return s.verifierKeyIn(ctx, s.systemScope(s.settings.DefaultOrg()), nodeID)
+}
+
+// verifierKeyIn is verifierKeyState through sys, a handle on the default
+// organisation's every app: one bound to a transaction reads the key as
+// that transaction sees it.
+func (s *Service) verifierKeyIn(ctx context.Context, sys *store.Scoped, nodeID string) ([]byte, string, error) {
+	v, err := s.vault.Resolve(ctx, sys, ingress.PlatformApp, verifierKeyName(nodeID))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, GateKeyMissing, nil
@@ -257,32 +265,50 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 // node, the verifier's entries of a (gateEntries) under the node's key,
 // made now if it is the first: what compose merges into the node's table.
 // An app without a token entry gets none.
-func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app string, a *spec.App, ingID string, frags map[string]*model.Assignment) error {
+//
+// It returns the SHA-256 of the key its hashes are under (nil when it made
+// none), which the deploy's transaction checks again (gateKeyChanged): a
+// key replaced meanwhile would leave them under one the node no longer
+// has.
+func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app string, a *spec.App, ingID string, frags map[string]*model.Assignment) ([]byte, error) {
 	if !needsVerifier(a) {
-		return nil
+		return nil, nil
 	}
 	f := frags[ingID]
 	if f == nil {
-		return fmt.Errorf("app %s exposes a list with a token, and has no fragment on the ingress node %s", app, ingID)
+		return nil, fmt.Errorf("app %s exposes a list with a token, and has no fragment on the ingress node %s", app, ingID)
 	}
 	if _, state, err := s.verifierKeyState(ctx, ingID); err != nil {
-		return err
+		return nil, err
 	} else if state == GateKeyUnreadable {
 		// Never made again by a deploy: an operator looks, then replaces it.
-		return errDeployInvalid{fmt.Sprintf("app %s exposes a list with a token, and the verifier key of the ingress node %s can't be read; "+
+		return nil, errDeployInvalid{fmt.Sprintf("app %s exposes a list with a token, and the verifier key of the ingress node %s can't be read; "+
 			"an operator replaces it with `sheerglass platform verifier-key replace <node>`, which makes every app's token entries there again", app, ingID)}
 	}
 	key, err := s.verifierKey(ctx, ingID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer clear(key)
 	routes, err := s.gateEntries(ctx, sc, app, a, key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	f.Verify = &model.VerifyTable{Routes: routes}
-	return nil
+	sum := sha256.Sum256(key)
+	return sum[:], nil
+}
+
+// gateKeyChanged reports whether the verifier key of nodeID, as the
+// transaction tx sees it, is no longer the one whose SHA-256 is sum.
+func (s *Service) gateKeyChanged(ctx context.Context, tx *store.Store, nodeID string, sum []byte) (bool, error) {
+	key, _, err := s.verifierKeyIn(ctx, s.systemScope(s.settings.DefaultOrg()).In(tx), nodeID)
+	if err != nil {
+		return false, err
+	}
+	defer clear(key)
+	now := sha256.Sum256(key)
+	return key == nil || !bytes.Equal(now[:], sum), nil
 }
 
 // allowRefusal is why a's lists can't be served on the ingress node ingID
@@ -619,64 +645,65 @@ func gateUses(a *spec.App, name string) []string {
 	return out
 }
 
-// gateTokenNotice is what setting app's secret name says when a's lists
-// name it ("" when none does): the gate takes its new value at once.
-func gateTokenNotice(app, name string, a *spec.App) string {
-	svcs := gateUses(a, name)
-	if len(svcs) == 0 {
-		return ""
-	}
-	paths := make([]string, len(svcs))
-	for i, sn := range svcs {
-		paths[i] = sn + ".expose.allow"
-	}
-	return fmt.Sprintf("%s is a gate token of %s: the gate admits the new value from now on, and no longer the old one; no container of %s is recreated",
-		name, strings.Join(paths, ", "), app)
+// gateOutcome is what regate did to a token's entries: how many it made
+// the value's (admitted) or took out (removed), and why a value was not
+// admitted: refused (the value can be no token), noKey (the ingress
+// node's verifier key can't be read), damaged (the app's fragment there
+// can't be read, so its carried entries were closed). nodes are those
+// whose fragments changed; paths the lists that name the token.
+type gateOutcome struct {
+	admitted, removed int
+	refused           string
+	noKey, damaged    bool
+	nodes             []string
+	paths             []string
 }
 
-// gateHashes is what regate rewrites: for each node, the key under which
-// app's fragment there holds the hashes of a token (nil: the key can't be
-// read, and the token's entries are taken out).
-type gateHashes map[string][]byte
+// notice is what a set (deleted false) or a deletion says of o, for the
+// secret name of app: what happened, never more. "" when no gate names it
+// and nothing changed.
+func (o gateOutcome) notice(app, name string, deleted bool) string {
+	if len(o.paths) == 0 && len(o.nodes) == 0 {
+		return ""
+	}
+	what := name + " is a gate token"
+	if len(o.paths) > 0 {
+		what += " of " + strings.Join(o.paths, ", ")
+	}
+	var parts []string
+	switch {
+	case deleted && (o.removed > 0 || o.damaged):
+		parts = append(parts, "the gate refuses it from now on")
+	case o.admitted > 0:
+		parts = append(parts, "the gate admits the new value from now on, and no longer the old one; no container of "+app+" is recreated")
+	case o.refused != "":
+		parts = append(parts, "the gate does not admit it: "+o.refused+"; it admits no value of "+name+" until one that can be a token is set")
+	case o.noKey:
+		parts = append(parts, "the ingress node's verifier key can't be read, so the gate admits no value of "+name+" until an operator replaces it (`sheerglass platform verifier-key replace <node>`)")
+	case o.damaged:
+		parts = append(parts, "the app's record on the ingress node can't be read, so its gate admits no token until the app is deployed again")
+	case !deleted && len(o.paths) > 0:
+		parts = append(parts, "the gate takes the value at the app's next deploy")
+	}
+	if !deleted && o.admitted > 0 && o.damaged {
+		parts = append(parts, "the app's record on one node can't be read, so the gate there admits no token until the app is deployed again")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return what + ": " + strings.Join(parts, "; ")
+}
 
-// gateKeys are the verifier keys of the nodes where app has a fragment,
-// read through sc before the transaction that changes the secret name
-// (vault reads can't run inside one), when a fragment's gate holds the
-// token or the app's latest spec names it as one; nil otherwise, so a
-// secret no gate uses costs a read of the fragments and the spec.
-func (s *Service) gateKeys(ctx context.Context, sc *store.Scoped, app, name string) (gateHashes, error) {
-	rows, err := appFragments(ctx, sc, app)
-	if err != nil {
-		return nil, err
+// tokenValueReason is why v can be no gate token, in a few words; "" when
+// it can be one.
+func tokenValueReason(v string) string {
+	if len(v) < spec.MinTokenBytes {
+		return fmt.Sprintf("it is too short (%d bytes; a gate token needs %d or more)", len(v), spec.MinTokenBytes)
 	}
-	used := false
-	for _, r := range rows {
-		var f model.Assignment
-		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
-			return nil, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
-		}
-		used = used || holdsToken(f.Verify, name)
+	if tokenValueRefusal("", "", v) != "" {
+		return "it has a comma, a space or tab at one end, or a control character, so no request carries it whole in a header"
 	}
-	if !used {
-		raw, _, err := sc.LatestSpec(ctx, app)
-		if err == nil {
-			if a, err := effectiveSpec(ctx, sc, app, raw); err == nil {
-				used = len(gateUses(a, name)) > 0
-			}
-		}
-	}
-	if !used || len(rows) == 0 {
-		return nil, nil
-	}
-	out := gateHashes{}
-	for _, r := range rows {
-		key, err := s.storedVerifierKey(ctx, r.node)
-		if err != nil {
-			return nil, err
-		}
-		out[r.node] = key
-	}
-	return out, nil
+	return ""
 }
 
 // holdsToken reports whether t holds an entry of the token name.
@@ -692,59 +719,162 @@ func holdsToken(t *model.VerifyTable, name string) bool {
 	return false
 }
 
-// regate rewrites, through tx (in the transaction that sets or deletes the
-// secret), the entries of the token name in app's fragments: each gets the
-// hash of value under its node's key (keys), or is taken out when the
-// secret is deleted (value nil), the value can't be a token, or the node's
-// key was not read. Nothing else of a fragment changes, so the recompose
-// that follows changes the verifier's table alone. It returns the nodes
-// whose fragment changed.
-func regate(ctx context.Context, tx *store.Scoped, app, name string, value *string, keys gateHashes) ([]string, error) {
-	var nodes []string
-	err := rewriteFragmentsOn(ctx, tx, app, func(node string, f *model.Assignment) (bool, error) {
-		if !holdsToken(f.Verify, name) {
-			return false, nil
+// regate makes app's verifier entries of the token name what the secret is
+// now, in the transaction tx that sets (value) or deletes (value nil) it,
+// through in (app's handle bound to tx). Everything is read there: the
+// app's fragments, its latest spec and each node's verifier key, so a
+// deploy that committed before is seen. For each fragment that holds a
+// verifier table, the token's entries are taken out and, on a set of a
+// value that can be a token under a key that can be read, made again for
+// each entry of the deployed lists that names it (so a set after a
+// deletion admits it again). A fragment that can't be read, of an app
+// whose lists may name the token, is closed: its entries carried from the
+// node's stored table are dropped until the next deploy. Nothing else of
+// a fragment changes, so the recompose that follows changes the
+// verifier's table alone.
+func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped, app, name string, value *string) (gateOutcome, error) {
+	var o gateOutcome
+	var sp *spec.App
+	if raw, _, err := in.LatestSpec(ctx, app); err == nil {
+		if a, err := effectiveSpec(ctx, in, app, raw); err == nil {
+			sp = a
 		}
-		key := keys[node]
+	} else if !errors.Is(err, store.ErrNotFound) && !unreadable(err) {
+		return o, err
+	}
+	if sp != nil {
+		for _, sn := range gateUses(sp, name) {
+			o.paths = append(o.paths, sn+".expose.allow")
+		}
+	}
+	rows, err := appFragmentRows(ctx, in, app)
+	if err != nil {
+		return o, err
+	}
+	sys := s.systemScope(s.settings.DefaultOrg()).In(tx)
+	for _, r := range rows {
+		if r.damaged != nil {
+			if (sp == nil || len(o.paths) > 0) && !r.verifyClosed {
+				if _, err := in.Q().ExecContext(ctx, `UPDATE app_fragments SET verify_closed=1
+					WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
+					sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+					return o, err
+				}
+				o.nodes = append(o.nodes, r.node)
+			}
+			if sp == nil || len(o.paths) > 0 {
+				o.damaged = true
+			}
+			continue
+		}
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil || f.Verify == nil {
+			continue
+		}
+		if !holdsToken(f.Verify, name) && (value == nil || len(o.paths) == 0) {
+			continue
+		}
+		var key []byte
+		if value != nil {
+			if key, _, err = s.verifierKeyIn(ctx, sys, r.node); err != nil {
+				return o, err
+			}
+		}
+		before, _ := json.Marshal(f.Verify)
 		for domain, es := range f.Verify.Routes {
-			var kept []model.VerifyEntry
-			for _, e := range es {
-				if e.Secret != name {
-					kept = append(kept, e)
-					continue
+			kept := slices.DeleteFunc(slices.Clone(es), func(e model.VerifyEntry) bool { return e.Secret == name })
+			o.removed += len(es) - len(kept)
+			f.Verify.Routes[domain] = kept
+		}
+		if value != nil {
+			reason := tokenValueReason(*value)
+			switch {
+			case reason != "":
+				o.refused = reason
+			case len(key) != verifierKeyLen:
+				o.noKey = true
+			case sp != nil:
+				for _, e := range ingress.ExposedDomains(sp) {
+					for _, en := range sp.Services[e.Service].Expose.Allow {
+						if en.Token != name {
+							continue
+						}
+						h := gateHeader(en)
+						f.Verify.Routes[e.Route.Domain] = append(f.Verify.Routes[e.Route.Domain], model.VerifyEntry{
+							Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
+							MAC: hex.EncodeToString(model.VerifyMAC(key, e.Route.Domain, h, *value)), Secret: name,
+						})
+						o.admitted++
+					}
 				}
-				if value == nil || len(key) != verifierKeyLen || tokenValueRefusal("", name, *value) != "" {
-					continue
-				}
-				e.MAC = hex.EncodeToString(model.VerifyMAC(key, domain, e.Header, *value))
-				kept = append(kept, e)
 			}
-			if len(kept) == 0 {
+			clear(key)
+		}
+		for domain, es := range f.Verify.Routes {
+			if len(es) == 0 {
 				delete(f.Verify.Routes, domain)
-			} else {
-				f.Verify.Routes[domain] = kept
 			}
 		}
-		nodes = append(nodes, node)
-		return true, nil
-	})
-	return nodes, err
+		if after, _ := json.Marshal(f.Verify); string(after) == string(before) {
+			continue
+		}
+		b, err := json.Marshal(&f)
+		if err != nil {
+			return o, err
+		}
+		sealed, err := sealFragment(ctx, in, app, r.node, b)
+		if err != nil {
+			return o, err
+		}
+		if _, err := in.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment_enc=@fragment
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
+			sql.Named("fragment", sealed), sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+			return o, err
+		}
+		o.nodes = append(o.nodes, r.node)
+	}
+	return o, nil
 }
 
-// regated recomposes nodes, whose fragments regate changed for app's
+// regated recomposes o's nodes, whose fragments regate changed for app's
 // secret name, after the change committed: the verifier then checks the
-// value as it is now. what is "set" or "deleted". A failure is logged and
-// said ("" when none): the fragments hold the change, and the node's next
-// compose (a deploy, a save, the server's start) sends it.
-func (s *Service) regated(ctx context.Context, app, name, what string, nodes []string) string {
-	if len(nodes) == 0 {
+// value as it is now. A failure is logged, the nodes are marked for a
+// recompose that each one's next poll makes before it is answered
+// (recomposeDue), and the notice says so ("" when none failed).
+func (s *Service) regated(ctx context.Context, app, name string, o gateOutcome) string {
+	if len(o.nodes) == 0 {
 		return ""
 	}
-	if _, err := s.recompose(ctx, nodes, nil, false); err != nil {
-		log.Printf("sheerglassd: api: recompose %s after the gate token %s of %s was %s: %v", strings.Join(nodes, ", "), name, app, what, err)
-		return fmt.Sprintf("the gate token %s of %s is %s, and the ingress node is not told yet: it is at its next compose (a deploy, a settings save or the server's start); the gate admits what it did until then", name, app, what)
+	err := error(nil)
+	if h := s.beforeRegatedRecompose.Load(); h != nil {
+		err = (*h)()
+	}
+	if err == nil {
+		_, err = s.recompose(ctx, o.nodes, nil, false)
+	}
+	if err != nil {
+		log.Printf("sheerglassd: api: recompose %s after the gate token %s of %s changed: %v; it is made again at the node's next poll", strings.Join(o.nodes, ", "), name, app, err)
+		for _, n := range o.nodes {
+			s.recomposeDue.Store(n, true)
+		}
+		return "the ingress node is not told yet: it is at its next poll, within a minute; until then the gate checks the token as before"
 	}
 	return ""
+}
+
+// recomposeDueNode recomposes nodeID when a change to it could not be
+// composed (recomposeDue): the node's poll calls it before it reads its
+// assignment, so the node is never sent the older table after a poll that
+// could compose. A failure keeps it due, for the next poll.
+func (s *Service) recomposeDueNode(ctx context.Context, nodeID string) {
+	if _, due := s.recomposeDue.Load(nodeID); !due {
+		return
+	}
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+		log.Printf("sheerglassd: api: node %s: its due recompose failed again; it is tried at its next poll: %v", nodeID, err)
+		return
+	}
+	s.recomposeDue.Delete(nodeID)
 }
 
 // gateWarning is what a deploy of a, app's spec, says when its lists need

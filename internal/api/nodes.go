@@ -646,6 +646,10 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	if err := s.noteStats(ctx, p.nodeID, p.actor(), r.URL.Query().Get(statsCapability) == "1"); err != nil {
 		log.Printf("sheerglassd: api: node %s: the change of its stats capability is tried again at its next poll: %v", p.nodeID, err)
 	}
+	// A change to the node that could not be composed when it was made (a
+	// gate token's set or deletion, say) is composed now, before the node
+	// is answered.
+	s.recomposeDueNode(ctx, p.nodeID)
 	answered := func() {
 		s.setTarget(w, key)
 		s.setChallenge(w, r, p.nodeID)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -552,19 +553,16 @@ func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan str
 		return err
 	}
 	// A gate token's entries go in the deletion's transaction, and the
-	// verifier refuses the token once its node is recomposed, right after.
-	keys, err := s.gateKeys(ctx, sc, app, name)
-	if err != nil {
-		return err
-	}
-	nodes, err := s.deletePlanned(ctx, a, sc, app, name, plan, keys, func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error) {
+	// verifier refuses the token once its node is recomposed, right after
+	// (or at its next poll, when that fails).
+	gate, err := s.deletePlanned(ctx, a, sc, app, name, plan, true, func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error) {
 		return s.planDeleteSecret(ctx, tx, app, name, deploying)
 	})
 	if err != nil {
 		return err
 	}
-	if msg := s.regated(ctx, app, name, "deleted", nodes); msg != "" {
-		return serviceErr(KindUnavailable, "%s", msg)
+	if msg := s.regated(ctx, app, name, gate); msg != "" {
+		log.Printf("sheerglassd: api: the deletion of %s/%s: %s", app, name, msg)
 	}
 	return nil
 }
@@ -573,19 +571,20 @@ func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan str
 // that makes its plan again (replan, which is told whether a deploy of app
 // was under way right before) and finds the digest plan. A deploy that
 // begins later finds the secret there and is refused once it is gone
-// (deletedSince); one that ended before has stored its spec. The entries
-// of a gate token go in the same transaction (regate, under keys, nil for
-// a secret no fragment's gate holds); the nodes whose fragments changed
-// are returned, to recompose once it committed.
-func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, app, name, plan string, keys gateHashes,
-	replan func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error)) ([]string, error) {
+// (deletedSince); one that ended before has stored its spec. With gates
+// (an app's own secret), the entries of a gate token go in the same
+// transaction (regate); what it did is returned, to recompose its nodes
+// once it committed.
+func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, app, name, plan string, gates bool,
+	replan func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error)) (gateOutcome, error) {
+	var gate gateOutcome
 	if plan == "" {
-		return nil, serviceErr(KindInvalid, deleteNeedsPlan)
+		return gate, serviceErr(KindInvalid, deleteNeedsPlan)
 	}
 	deploying := s.deploying.underWay(sc.Org(), app)
 	s.heldHook(heldTx, app)
-	var nodes []string
-	err := sc.Tx(ctx, func(tx *store.Scoped) error {
+	err := s.st.Tx(ctx, func(st *store.Store) error {
+		tx := sc.In(st)
 		p, err := replan(tx, deploying)
 		if err != nil {
 			return err
@@ -600,13 +599,13 @@ func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, 
 		if !found {
 			return fmt.Errorf("api: delete secret %s/%s: it was listed and is not there", app, name)
 		}
-		if keys == nil {
+		if !gates {
 			return nil
 		}
-		nodes, err = regate(ctx, tx, app, name, nil, keys)
+		gate, err = s.regate(ctx, st, tx, app, name, nil)
 		return err
 	})
-	return nodes, err
+	return gate, err
 }
 
 // settingsIn is sc's organisation's settings as its transaction sees them:
@@ -735,7 +734,7 @@ func (s *Service) DeleteBackupSecret(ctx context.Context, a Actor, name, plan st
 	if err != nil {
 		return err
 	}
-	_, err = s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, nil, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
+	_, err = s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, false, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
 		return s.planDeleteOwn(ctx, tx, name, false)
 	})
 	return err
@@ -786,7 +785,7 @@ func (s *Service) DeletePlatformSecret(ctx context.Context, a Actor, name, plan 
 	if err != nil {
 		return err
 	}
-	_, err = s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, nil, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
+	_, err = s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, false, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
 		return s.planDeleteOwn(ctx, tx, name, true)
 	})
 	return err

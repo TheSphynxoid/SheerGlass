@@ -210,8 +210,10 @@ func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragm
 	// sg-caddy's): the hashes its deploy kept, which a list of its keeps
 	// needing. The table's key is the node's, never carried. A stored
 	// sg-caddy that can't be read carries none: those routes are the fixed
-	// 403, and no other app's.
-	if a.Verify != nil {
+	// 403, and no other app's. Nor does one whose gate token was set or
+	// deleted since it became unreadable (verifyClosed): those hashes may
+	// admit a value that is no longer the token.
+	if a.Verify != nil && !r.verifyClosed {
 		if i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == ingress.CaddyName }); i >= 0 {
 			routes, _ := ingress.StoredRoutes(a.Containers[i])
 			for _, rt := range routes {

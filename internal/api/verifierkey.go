@@ -90,7 +90,17 @@ func (s *Service) ReplaceVerifierKey(ctx context.Context, a Actor, node string) 
 		}
 	}
 	def := s.settings.DefaultOrg()
+	if h := s.beforeReplaceTx.Load(); h != nil {
+		(*h)()
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		// The key as it was found: a deploy that made one meanwhile, or
+		// another replacement, has hashes under it.
+		if k, now, err := s.verifierKeyIn(ctx, s.systemScope(def).In(tx), nodeID); err != nil {
+			return err
+		} else if clear(k); now != was {
+			return serviceErr(KindConflict, "the verifier key of node %s changed while it was being replaced; nothing was changed: see `sheerglass status`, and run it again if it still says %s", node, was)
+		}
 		if err := s.vault.Set(ctx, s.systemScope(def).In(tx), ingress.PlatformApp, verifierKeyName(nodeID),
 			base64.RawURLEncoding.EncodeToString(key), a.Name); err != nil {
 			return err
@@ -122,6 +132,9 @@ func (s *Service) ReplaceVerifierKey(ctx context.Context, a Actor, node string) 
 		return VerifierKeyReplaced{}, err
 	}
 	s.damagedSeen.Delete("verifier/" + nodeID)
+	// A compose that read the old key and stores after the one below is
+	// made again at the node's next poll.
+	s.recomposeDue.Store(nodeID, true)
 	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		log.Printf("sheerglassd: api: recompose node %s after its verifier key was replaced: %v", nodeID, err)
 		return res, serviceErr(KindUnavailable, "the verifier key of node %s is replaced, and the node is not composed yet: it is at its next compose (a deploy, a settings save or the server's start)", node)

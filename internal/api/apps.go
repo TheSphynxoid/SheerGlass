@@ -589,7 +589,8 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return fail(msg)
 	}
 	var invalidGate errDeployInvalid
-	if err := s.putGateEntries(ctx, sc, app, sp, ingID, frags); errors.As(err, &invalidGate) {
+	gateKeySum, err := s.putGateEntries(ctx, sc, app, sp, ingID, frags)
+	if errors.As(err, &invalidGate) {
 		return fail(invalidGate.msg)
 	} else if err != nil {
 		return DeployResponse{}, err
@@ -800,6 +801,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return err
 		} else if set != "" {
 			return errDeployRetry{msg: fmt.Sprintf("the secret %s of app %s was set while it was deploying; deploy again", set, app)}
+		}
+		// Nor hashes under a verifier key replaced since they were made.
+		if gateKeySum != nil {
+			if changed, err := s.gateKeyChanged(ctx, tx, ingID, gateKeySum); err != nil {
+				return err
+			} else if changed {
+				return errDeployRetry{msg: fmt.Sprintf("the verifier key of the ingress node changed while app %s was deploying; deploy again", app)}
+			}
 		}
 		// The fragments name the data identity read before the
 		// transaction; it never changes, but an app made again since under
@@ -1590,11 +1599,7 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 	}
 	// A gate token's hashes are made again from the new value, in the
 	// set's transaction, and its ingress node recomposed right after.
-	keys, err := s.gateKeys(ctx, sc, app, name)
-	if err != nil {
-		return "", err
-	}
-	var regatedNodes []string
+	var gate gateOutcome
 	s.heldHook(heldTx, app)
 	// A secret set before the app's first deploy makes its apps row, in
 	// the same transaction, so the app is in every scoped list. An app that
@@ -1633,20 +1638,13 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 		if err := s.vault.Set(ctx, txs, app, name, value, a.Name); err != nil {
 			return err
 		}
-		if keys == nil {
-			return nil
-		}
-		regatedNodes, err = regate(ctx, txs, app, name, &value, keys)
+		gate, err = s.regate(ctx, tx, txs, app, name, &value)
 		return err
 	})
 	if err != nil {
 		return "", err
 	}
-	notice := s.gateNotice(ctx, sc, app, name)
-	if msg := s.regated(ctx, app, name, "set", regatedNodes); msg != "" {
-		notice = joinNotices(notice, msg)
-	}
-	return notice, nil
+	return joinNotices(gate.notice(app, name, false), s.regated(ctx, app, name, gate)), nil
 }
 
 // joinNotices is a and b in one notice, either of them "".
@@ -1658,21 +1656,6 @@ func joinNotices(a, b string) string {
 		return a
 	}
 	return a + "; " + b
-}
-
-// gateNotice is what setting app's secret name says when the app's lists
-// name it as a gate token (gateTokenNotice), read through sc; "" when they
-// don't, or the spec can't be read (the notice is no part of the set).
-func (s *Service) gateNotice(ctx context.Context, sc *store.Scoped, app, name string) string {
-	raw, _, err := sc.LatestSpec(ctx, app)
-	if err != nil {
-		return ""
-	}
-	a, err := effectiveSpec(ctx, sc, app, raw)
-	if err != nil {
-		return ""
-	}
-	return gateTokenNotice(app, name, a)
 }
 
 // handleReveal answers POST /v1/apps/{app}/secrets/{name}/reveal
