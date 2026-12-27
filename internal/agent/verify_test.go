@@ -566,36 +566,56 @@ func TestUnknownPeerRefused(t *testing.T) {
 	wantCode(t, v, "a peer no longer listed", req(publicIP, good), 403)
 }
 
-// A flood of checks on one route, with no token or a wrong one, from the
-// one peer every request comes through: that route is over its rate, and
-// every other route is answered.
+// A flood of checks with a wrong token on one route, from one client
+// prefix, through the one peer every request comes through: that prefix is
+// over its rate on that route, and every other route, and every other
+// prefix on that route, is answered.
 func TestFloodOnARouteSparesAnother(t *testing.T) {
 	v, _, _ := newTestVerifier(t, table())
-	tokenless := req(caddyIP, map[string]string{"Sg-Client": "203.0.113.66"})
-	wrong := req(caddyIP, map[string]string{"Sg-Token-0": "Bearer wrong"})
 	limited := 0
 	for i := range 3 * verifyBurst {
-		r := tokenless
-		if i%2 == 1 {
-			r = wrong
-		}
-		if code(v, r) == 429 {
+		client := fmt.Sprintf("198.51.100.%d", i%256)
+		if code(v, req(caddyIP, map[string]string{"Sg-Client": client, "Sg-Token-0": "Bearer wrong"})) == 429 {
 			limited++
 		}
 	}
 	if limited == 0 {
 		t.Fatal("the flood on a was never over the rate")
 	}
-	wantCode(t, v, "a's own token during the flood", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 429)
+	wantCode(t, v, "a's token from the flood's prefix", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 429)
 	for i := range 100 {
 		if c := code(v, req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB})); c != 200 {
-			t.Fatalf("check %d of b during a's flood: %d", i, c)
+			t.Fatalf("check %d of b, from the flood's prefix, during a's flood: %d", i, c)
 		}
 	}
 	wantCode(t, v, "a refused token of b", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": "x"}), 403)
 }
 
-func TestRateLimitIsPerPeerAndBounded(t *testing.T) {
+// A flood on a route from one client prefix (a /24, or a /48 for IPv6)
+// leaves that route answered for every other prefix.
+func TestFloodFromOnePrefixSparesOthers(t *testing.T) {
+	for _, c := range []struct{ flood, same, other string }{
+		{"203.0.113.9", "203.0.113.200", "203.0.114.9"},
+		{"2001:db8:1:2::9", "2001:db8:1:ffff::1", "2001:db8:2::9"},
+	} {
+		v, _, _ := newTestVerifier(t, table())
+		from := func(client, tok string) *http.Request {
+			return req(caddyIP, map[string]string{"Sg-Client": client, "Sg-Token-0": "Bearer " + tok})
+		}
+		for range verifyBurst + 10 {
+			code(v, from(c.flood, "wrong"))
+		}
+		wantCode(t, v, c.flood+": its own token after its flood", from(c.flood, tokA), 429)
+		wantCode(t, v, c.same+": in the flood's prefix", from(c.same, tokA), 429)
+		for i := range 100 {
+			if got := code(v, from(c.other, tokA)); got != 200 {
+				t.Fatalf("%s: check %d from another prefix during the flood: %d", c.other, i, got)
+			}
+		}
+	}
+}
+
+func TestRateLimitIsPerRouteAndPrefix(t *testing.T) {
 	v, _, clk := newTestVerifier(t, table())
 	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
 	bad := map[string]string{"Sg-Token-0": "Bearer wrong"}
@@ -609,8 +629,9 @@ func TestRateLimitIsPerPeerAndBounded(t *testing.T) {
 		}
 	}
 	wantCode(t, v, "past the burst", req(caddyIP, good), 429)
-	wantCode(t, v, "another peer", req(publicIP, good), 200)
+	wantCode(t, v, "through another peer", req(publicIP, good), 429)
 	wantCode(t, v, "another route", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 200)
+	wantCode(t, v, "another prefix", req(caddyIP, map[string]string{"Sg-Client": "198.51.101.7", "Sg-Token-0": "Bearer " + tokA}), 200)
 	clk.Advance(100 * time.Millisecond) // verifyRate/10
 	for i := range verifyRate / 10 {
 		if c := code(v, req(caddyIP, good)); c != 200 {
@@ -631,41 +652,71 @@ func TestRateLimitIsPerPeerAndBounded(t *testing.T) {
 		t.Errorf("%d checks after an hour, want the burst, %d", n, verifyBurst)
 	}
 	// Strangers hold no bucket, however many, nor do routes the table does
-	// not hold: two peers, each its ceiling and two routes.
+	// not hold, nor clients that don't parse: three buckets, a's and b's
+	// from 198.51.100.0/24 and a's from 198.51.101.0/24.
 	for i := range 300 {
-		code(v, req(netip.AddrFrom4([4]byte{10, 9, 1, byte(i)}), good))
+		code(v, req(netip.AddrFrom4([4]byte{10, 9, 1, byte(i)}), map[string]string{"Sg-Client": fmt.Sprintf("192.0.%d.1", i%256)}))
 		code(v, req(caddyIP, map[string]string{"Sg-Route": fmt.Sprintf("r%d.example.net", i)}))
+		code(v, req(caddyIP, map[string]string{"Sg-Client": fmt.Sprintf("x%d", i)}))
 	}
-	if n := v.bucketCount(); n > 6 {
-		t.Errorf("%d buckets, want a ceiling and one per route for each peer at most", n)
+	if n := v.bucketCount(); n != 3 {
+		t.Errorf("%d buckets, want 3", n)
 	}
 }
 
-// Under the routes' rates, a peer has a ceiling over all of them.
-func TestPeerCeiling(t *testing.T) {
+// A peer has no ceiling over its routes: every route of a table can use
+// its whole burst through one peer, from one client.
+func TestNoPeerCeiling(t *testing.T) {
 	tab := table()
-	routes := verifyPeerBurst/verifyBurst + 2
+	const routes = 30
 	for i := range routes {
 		id := fmt.Sprintf("r%d.example.net", i)
 		tab.Routes[id] = []model.VerifyEntry{{Slot: 0, Header: "X-Key", MAC: mac(vKey, id, "X-Key", tokB)}}
 	}
-	v, _, clk := newTestVerifier(t, tab)
-	n := 0
+	v, _, _ := newTestVerifier(t, tab)
 	for i := range routes {
-		r := req(caddyIP, map[string]string{"Sg-Route": fmt.Sprintf("r%d.example.net", i)})
-		for range verifyBurst {
-			if code(v, r) != 429 {
-				n++
+		r := req(caddyIP, map[string]string{"Sg-Route": fmt.Sprintf("r%d.example.net", i), "Sg-Token-0": tokB})
+		for j := range verifyBurst {
+			if c := code(v, r); c != 200 {
+				t.Fatalf("route %d, check %d: %d", i, j, c)
 			}
 		}
 	}
-	if n != verifyPeerBurst {
-		t.Errorf("%d checks answered over %d routes, want the peer's ceiling, %d", n, routes, verifyPeerBurst)
+}
+
+// Past verifyMaxBuckets, the buckets that refilled are dropped first; when
+// none did, every bucket starts full again.
+func TestBucketOverflow(t *testing.T) {
+	v, _, clk := newTestVerifier(t, table())
+	from := func(i int) *http.Request {
+		return req(caddyIP, map[string]string{"Sg-Client": fmt.Sprintf("10.%d.%d.1", 100+i/256, i%256), "Sg-Token-0": "Bearer " + tokA})
 	}
-	wantCode(t, v, "a fresh route past the ceiling", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 429)
-	wantCode(t, v, "another peer", req(publicIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 200)
-	clk.Advance(time.Second / 100) // verifyPeerRate/100
-	wantCode(t, v, "after the ceiling refilled", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 200)
+	for i := range verifyMaxBuckets - 1 {
+		code(v, from(i))
+	}
+	clk.Advance(verifyBurst * time.Second / verifyRate) // those refilled
+	drained := req(caddyIP, map[string]string{"Sg-Client": "198.51.100.7", "Sg-Token-0": "Bearer " + tokA})
+	for range verifyBurst {
+		code(v, drained)
+	}
+	wantCode(t, v, "the drained prefix", drained, 429)
+	if n := v.bucketCount(); n != verifyMaxBuckets {
+		t.Fatalf("%d buckets, want %d", n, verifyMaxBuckets)
+	}
+	wantCode(t, v, "a new prefix past the bound", from(verifyMaxBuckets), 200)
+	if n := v.bucketCount(); n != 2 {
+		t.Errorf("%d buckets after the refilled ones were dropped, want the drained one and the new one", n)
+	}
+	wantCode(t, v, "the drained prefix, kept", drained, 429)
+	// None refilled: all start again.
+	for i := range verifyMaxBuckets - 2 {
+		code(v, from(verifyMaxBuckets+1+i))
+	}
+	wantCode(t, v, "a new prefix past the bound again", from(3*verifyMaxBuckets), 200)
+	if n := v.bucketCount(); n != 1 {
+		t.Errorf("%d buckets after a clear, want the new one", n)
+	}
+	wantCode(t, v, "the drained prefix after the clear", drained, 200)
 }
 
 func TestInFlightCap(t *testing.T) {

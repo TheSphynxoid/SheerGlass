@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -54,18 +55,22 @@ import (
 // During an apply it decides by what both the old and the new table admit
 // (verifyDuringApply).
 
-// The verifier's limits (Decision 1, and the ruling on the review's I1).
-// Every request of the tunnel comes from one peer, sg-caddy, so a peer's
-// checks are limited by route: a flood on one route (with no token, or a
-// wrong one) leaves every other route answered. Under that, a peer has a
-// ceiling of its own, far above what its routes need: one check is one
-// HMAC-SHA-256 of a short value, about a microsecond.
+// The verifier's limits (Decision 1, and the rulings on the reviews' I1
+// and N1). Every request of the tunnel comes from one peer, sg-caddy, so
+// checks are limited by route and by client prefix (clientPrefix): a
+// flood on one route, from one /24 (or /48), leaves every other route,
+// and that route for every other prefix, answered. There is no ceiling
+// over all routes: one bucket every route shares would let anybody who
+// can spend it refuse everybody, and what it would bound is bounded
+// already. Memory by the connections (verifyMaxConns) and the checks in
+// flight; time by Caddy, which spends far more on a request than the
+// verifier's one HMAC-SHA-256 of a short value, about a microsecond, so
+// Caddy is saturated first.
 const (
-	verifyRate, verifyBurst         = 500, 1000    // checks a second, per peer and route
-	verifyPeerRate, verifyPeerBurst = 20000, 20000 // checks a second, per peer, every route
-	verifyMaxInFlight               = 64
-	verifyMaxHeaderBytes            = 8 << 10
-	verifyDeadline                  = time.Second // bounds a check's wait (a refresh)
+	verifyRate, verifyBurst = 500, 1000 // checks a second, per route and client prefix
+	verifyMaxInFlight       = 64
+	verifyMaxHeaderBytes    = 8 << 10
+	verifyDeadline          = time.Second // bounds a check's wait (a refresh)
 	// verifyRefreshEvery is how often an unknown peer may make the
 	// verifier read its peers' addresses again.
 	verifyRefreshEvery = time.Second
@@ -75,9 +80,9 @@ const (
 	// stranger's is closed at Accept). Caddy keeps a small idle pool for
 	// each upstream.
 	verifyMaxConns = 512
-	// verifyMaxBuckets bounds the rate limiter's memory, with the table:
-	// buckets are made for peers only, and for the routes the table holds.
-	verifyMaxBuckets = 64
+	// verifyMaxBuckets bounds the rate limiter's memory: past it, the
+	// buckets that refilled are dropped, and when none did, all.
+	verifyMaxBuckets = 4096
 )
 
 // The server's own timeouts (net/http's real time; a check's own wait is
@@ -178,11 +183,22 @@ type peerAddrs struct {
 	byName map[string]netip.Addr
 }
 
-// bucketKey is a peer's bucket for a route; route "" is the peer's
-// ceiling.
+// bucketKey is the bucket of a route for a client prefix.
 type bucketKey struct {
-	peer  netip.Addr
-	route string
+	route  string
+	client netip.Prefix
+}
+
+// clientPrefix is the prefix a's checks are limited by: its /24, or its
+// /48 for IPv6 (an address mapped is its IPv4 one).
+func clientPrefix(a netip.Addr) netip.Prefix {
+	a = a.Unmap()
+	bits := 48
+	if a.Is4() {
+		bits = 24
+	}
+	p, _ := a.Prefix(bits)
+	return p
 }
 
 type bucket struct {
@@ -463,15 +479,11 @@ func (v *Verifier) decide(r *http.Request) int {
 	if !v.isPeer(st, peer) && !v.refreshFor(r.Context(), peer) {
 		return http.StatusForbidden
 	}
-	// The peer's ceiling, then its route's rate: a route the table does
-	// not hold has no bucket (it is refused below).
-	if !v.take(st, bucketKey{peer: peer}, verifyPeerRate, verifyPeerBurst) {
+	// The route's rate for the client's prefix: a route the table does not
+	// hold, or a client that does not parse, has no bucket (it is refused
+	// below).
+	if k, ok := limitKey(st, r); ok && !v.take(k) {
 		return http.StatusTooManyRequests
-	}
-	if route, ok := one(r.Header, "Sg-Route"); ok && st.routes[route] != nil {
-		if !v.take(st, bucketKey{peer: peer, route: route}, verifyRate, verifyBurst) {
-			return http.StatusTooManyRequests
-		}
 	}
 	select {
 	case v.slots <- struct{}{}:
@@ -595,24 +607,48 @@ func (v *Verifier) resolve(ctx context.Context) {
 	}
 }
 
-// take spends one check of k's bucket (rate a second, burst at most), and
-// reports whether it had one. Keys come from st's peers and routes alone,
-// so the buckets are bounded by the table: past that bound, peers or routes
-// changed, and every bucket starts full again.
-func (v *Verifier) take(st *verifyState, k bucketKey, rate, burst float64) bool {
+// limitKey is the bucket r is counted in: its route, which st holds, and
+// its client's prefix; false when it has none.
+func limitKey(st *verifyState, r *http.Request) (bucketKey, bool) {
+	route, ok := one(r.Header, "Sg-Route")
+	if !ok || st.routes[route] == nil {
+		return bucketKey{}, false
+	}
+	cs, ok := one(r.Header, "Sg-Client")
+	if !ok {
+		return bucketKey{}, false
+	}
+	a, err := netip.ParseAddr(cs)
+	if err != nil || a.Zone() != "" {
+		return bucketKey{}, false
+	}
+	return bucketKey{route: route, client: clientPrefix(a)}, true
+}
+
+// take spends one check of k's bucket (verifyRate a second, verifyBurst at
+// most), and reports whether it had one. Past verifyMaxBuckets, the
+// buckets that refilled are dropped (they start full anyway), and when
+// none did, every bucket starts full again: memory stays bounded, and an
+// overflow only ever lets more through.
+func (v *Verifier) take(k bucketKey) bool {
 	now := v.clk.Now()
 	v.limitMu.Lock()
 	defer v.limitMu.Unlock()
 	b := v.buckets[k]
 	if b == nil {
-		if len(v.buckets) >= max(verifyMaxBuckets, 2*len(st.peers)*(len(st.routes)+1)) {
-			clear(v.buckets)
+		if len(v.buckets) >= verifyMaxBuckets {
+			maps.DeleteFunc(v.buckets, func(_ bucketKey, b *bucket) bool {
+				return b.tokens+now.Sub(b.at).Seconds()*verifyRate >= verifyBurst
+			})
+			if len(v.buckets) >= verifyMaxBuckets {
+				clear(v.buckets)
+			}
 		}
-		b = &bucket{tokens: burst, at: now}
+		b = &bucket{tokens: verifyBurst, at: now}
 		v.buckets[k] = b
 	}
 	if d := now.Sub(b.at); d > 0 {
-		b.tokens = min(burst, b.tokens+d.Seconds()*rate)
+		b.tokens = min(verifyBurst, b.tokens+d.Seconds()*verifyRate)
 		b.at = now
 	}
 	if b.tokens < 1 {
