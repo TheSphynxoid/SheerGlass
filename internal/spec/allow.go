@@ -1,8 +1,11 @@
 package spec
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/textproto"
 	"regexp"
@@ -457,4 +460,295 @@ func mappingOf(n *yaml.Node) map[string]*yaml.Node {
 		return nil
 	}
 	return out
+}
+
+// CheckAllow checks the list l, found at where (as an override's list is
+// named, "allow"), by the rules Validate checks a file's list by. A nil l
+// is everybody, and passes.
+func CheckAllow(where string, l []AllowEntry) error {
+	var errs []string
+	more := 0
+	validateAllow(where, l, func(format string, args ...any) {
+		if len(errs) == maxProblems {
+			more++
+			return
+		}
+		for i, v := range args {
+			if v, ok := v.(string); ok {
+				args[i] = cutText(v, maxQuoted)
+			}
+		}
+		errs = append(errs, fmt.Sprintf(format, args...))
+	})
+	if more > 0 {
+		errs = append(errs, fmt.Sprintf("and %d more", more))
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ParseAllowJSON reads a list given as JSON (an override's, the API's) and
+// checks it as CheckAllow does, places named under "allow". JSON says
+// nothing in the forms YAML does (null, "", [] and a null item), which a
+// decode reads as no condition, so an entry would admit more than it says:
+// each is refused at its place, as readAllowNodes refuses them in a file.
+// Keys are taken in their own case alone, and none but ips, token and
+// header. null and [] are an empty list, refused. No error repeats a value
+// given: one may be a token's.
+func ParseAllowJSON(b []byte) ([]AllowEntry, error) {
+	const where = "allow"
+	var items []json.RawMessage
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil, fmt.Errorf("%s is not a JSON list of entries", where)
+	}
+	if items == nil {
+		items = []json.RawMessage{}
+	}
+	var errs []string
+	add := func(format string, args ...any) {
+		if len(errs) < maxProblems {
+			errs = append(errs, fmt.Sprintf(format, args...))
+		}
+	}
+	l := make([]AllowEntry, 0, len(items))
+	for i, raw := range items {
+		place := fmt.Sprintf("%s[%d]", where, i)
+		if jsonNull(raw) {
+			add("%s is empty: write its conditions or remove it", place)
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			add("%s is not an entry: give an object of ips, token and header", place)
+			continue
+		}
+		var e AllowEntry
+		ok := true
+		for _, k := range slices.Sorted(maps.Keys(fields)) {
+			v := fields[k]
+			switch k {
+			case "ips", "token", "header":
+			default:
+				// Named by its place: the key may be a value pasted there.
+				add("%s names an unknown condition: give ips, token or header, written in lowercase", place)
+				ok = false
+				continue
+			}
+			fp := place + "." + k
+			if jsonNull(v) || string(bytes.TrimSpace(v)) == `""` || string(bytes.TrimSpace(v)) == "[]" {
+				add("%s is empty: an entry holds only the conditions it names, so an empty one would let in more; write it or remove %s", fp, k)
+				ok = false
+				continue
+			}
+			if k == "ips" {
+				var rs []json.RawMessage
+				if json.Unmarshal(v, &rs) != nil {
+					add("%s is not a list of address ranges", fp)
+					ok = false
+					continue
+				}
+				for _, r := range rs {
+					var s string
+					if jsonNull(r) || json.Unmarshal(r, &s) != nil || s == "" {
+						add("%s holds an empty range: write the range or remove the item", fp)
+						ok = false
+						break
+					}
+					e.IPs = append(e.IPs, s)
+				}
+				continue
+			}
+			var s string
+			if json.Unmarshal(v, &s) != nil {
+				add("%s is not a string", fp)
+				ok = false
+				continue
+			}
+			if k == "token" {
+				e.Token = s
+			} else {
+				e.Header = s
+			}
+		}
+		if ok {
+			l = append(l, e)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.New(strings.Join(errs, "; "))
+	}
+	if err := CheckAllow(where, l); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+func jsonNull(b []byte) bool { return string(bytes.TrimSpace(b)) == "null" }
+
+// AllowDiff says what going from the list from to the list to (nil is
+// everybody) opens and closes, a line for each, every range, token and
+// header between backticks:
+//   - a first list closes the service to everybody not in it, live users
+//     included, and the last one taken away opens it to everybody;
+//   - otherwise entries are compared by what they ask beside an address
+//     (no token, or a token in its header): the ranges such entries add
+//     open, the ranges they take away close, and a token that comes or goes
+//     opens or closes with its ranges, or from any address.
+//
+// An entry is named by its kinds, its ranges and its token's name, never a
+// value. Equal lists say nothing.
+func AllowDiff(from, to []AllowEntry) (opens, closes []string) {
+	switch {
+	case from == nil && to == nil:
+		return nil, nil
+	case from == nil:
+		return nil, []string{"everybody not in this list is cut off, live users included: it admits only " + describeAllow(to)}
+	case to == nil:
+		return []string{"opens it to everybody: anyone may reach it, not only " + describeAllow(from)}, nil
+	}
+	was, now := allowGroups(from), allowGroups(to)
+	keys := slices.Collect(maps.Keys(was))
+	for k := range now {
+		if _, ok := was[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(x, y allowKey) int { return strings.Compare(x.token+"\x00"+x.header, y.token+"\x00"+y.header) })
+	for _, k := range keys {
+		w, inW := was[k]
+		n, inN := now[k]
+		switch {
+		case !inW:
+			opens = append(opens, "admits "+k.describe(n))
+		case !inN:
+			closes = append(closes, "no longer admits "+k.describe(w))
+		case w.any && n.any:
+		case w.any:
+			closes = append(closes, "no longer admits "+k.describe(allowGroup{any: true})+", only "+k.describe(n))
+		case n.any:
+			opens = append(opens, "admits "+k.describe(n)+", not only "+k.describe(w))
+		default:
+			if gone := rangesNotIn(w.ranges, n.ranges); len(gone) > 0 {
+				closes = append(closes, "no longer admits "+k.describe(allowGroup{ranges: gone}))
+			}
+			if added := rangesNotIn(n.ranges, w.ranges); len(added) > 0 {
+				opens = append(opens, "admits "+k.describe(allowGroup{ranges: added}))
+			}
+		}
+	}
+	return opens, closes
+}
+
+// allowKey is what an entry asks beside an address: a token in its header
+// (canonical; "" is Authorization: Bearer), or nothing.
+type allowKey struct{ token, header string }
+
+// allowGroup is what the entries of one key admit: from any address, or
+// from these ranges.
+type allowGroup struct {
+	any    bool
+	ranges []string
+}
+
+// allowGroups merges l's entries by key: entries that ask the same beside
+// an address admit together what any of their ranges does.
+func allowGroups(l []AllowEntry) map[allowKey]allowGroup {
+	out := map[allowKey]allowGroup{}
+	for _, e := range l {
+		k := allowKey{token: e.Token}
+		if e.Token != "" {
+			k.header = CanonicalHeader(e.Header)
+		}
+		g := out[k]
+		if len(e.IPs) == 0 {
+			g.any = true
+		}
+		for _, r := range e.IPs {
+			if !slices.Contains(g.ranges, r) {
+				g.ranges = append(g.ranges, r)
+			}
+		}
+		out[k] = g
+	}
+	for k, g := range out {
+		if g.any {
+			g.ranges = nil
+		}
+		slices.Sort(g.ranges)
+		out[k] = g
+	}
+	return out
+}
+
+func rangesNotIn(rs, other []string) []string {
+	var out []string
+	for _, r := range rs {
+		if !slices.Contains(other, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// describe names what g admits under k: "requests from `a`, `b`", "the
+// token `T` in `X-Gate` from any address".
+func (k allowKey) describe(g allowGroup) string {
+	from := "from any address"
+	if !g.any {
+		var rs []string
+		for _, r := range g.ranges {
+			rs = append(rs, tick(r))
+		}
+		from = "from " + strings.Join(rs, ", ")
+	}
+	if k.token == "" {
+		return "requests " + from
+	}
+	in := "as a Bearer token"
+	if k.header != "" {
+		in = "in " + tick(k.header)
+	}
+	return "the token " + tick(k.token) + " " + in + " " + from
+}
+
+// describeAllow names each entry of l, joined by "or".
+func describeAllow(l []AllowEntry) string {
+	var parts []string
+	for _, e := range l {
+		var conds []string
+		if len(e.IPs) > 0 {
+			var rs []string
+			for _, r := range e.IPs {
+				rs = append(rs, tick(r))
+			}
+			conds = append(conds, "from "+strings.Join(rs, ", "))
+		}
+		if e.Token != "" {
+			in := "as a Bearer token"
+			if e.Header != "" {
+				in = "in " + tick(CanonicalHeader(e.Header))
+			}
+			conds = append(conds, "with the token "+tick(e.Token)+" "+in)
+		}
+		parts = append(parts, "requests "+strings.Join(conds, " "))
+	}
+	return strings.Join(parts, "; or ")
+}
+
+// tick sets s off as code, with no backtick or line of its own: a range, a
+// token's name or a header, each checked to hold neither before it is
+// listed.
+func tick(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '`':
+			return '\''
+		case r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029:
+			return ' '
+		}
+		return r
+	}, s)
+	return "`" + cutText(s, 64) + "`"
 }
