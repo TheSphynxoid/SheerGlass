@@ -41,15 +41,18 @@ import (
 // It runs as root, in the agent, on sg-edge's gateway at a port below
 // 1024, which only root can bind. Who may ask: only the containers the
 // table names as peers, by their addresses on sg-edge, read from Docker
-// (EdgeAddress: a managed container only). It holds, per route, the
-// HMAC-SHA-256 of each token under the node's verifier key, which arrives
-// sealed in the assignment and is opened in memory only. It compares in
-// constant time, logs no header value and keeps nothing of a request: its
-// counters are in memory.
+// (EdgeAddress: a managed container only); anybody else's connection is
+// closed at Accept, before anything is read (door). It holds, per route,
+// each token's MAC (model.VerifyMAC: bound to the route and the header)
+// under the node's verifier key, which arrives sealed in the assignment and
+// is opened in memory only. It compares in constant time, logs no header
+// value and keeps nothing of a request: its counters are in memory.
 //
 // It runs beside the work: its own goroutines, a table under an atomic
-// pointer, no lock an apply holds (neither a.mu nor the work lock), so an
-// apply never stops it answering.
+// pointer, no lock an apply holds (neither a.mu nor the work lock), and no
+// engine call on Run's goroutine, so an apply never stops it answering.
+// During an apply it decides by what both the old and the new table admit
+// (verifyDuringApply).
 
 // The verifier's limits (Decision 1, and the ruling on the review's I1).
 // Every request of the tunnel comes from one peer, sg-caddy, so a peer's
