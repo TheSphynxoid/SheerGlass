@@ -100,27 +100,43 @@ func (s *Service) verifierKey(ctx context.Context, nodeID string) ([]byte, error
 // none or it can't be opened (the routes that need it are then the fixed
 // 403, and the log says so once). It makes none: only a deploy does.
 func (s *Service) storedVerifierKey(ctx context.Context, nodeID string) ([]byte, error) {
+	k, _, err := s.verifierKeyState(ctx, nodeID)
+	return k, err
+}
+
+// The states of a verifier key that verifierKeyState reports besides a
+// key that is there: they are also gate words (gateProblem).
+const (
+	GateKeyMissing    = "verifier-key-missing"
+	GateKeyUnreadable = "verifier-key-unreadable"
+)
+
+// verifierKeyState is storedVerifierKey, with why there is no key:
+// GateKeyMissing (none was made, or it went) or GateKeyUnreadable (it is
+// there and can't be opened, or is not one SheerGlass made); "" with the
+// key.
+func (s *Service) verifierKeyState(ctx context.Context, nodeID string) ([]byte, string, error) {
 	def := s.settings.DefaultOrg()
 	v, err := s.vault.Resolve(ctx, s.systemScope(def), ingress.PlatformApp, verifierKeyName(nodeID))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, nil
+		return nil, GateKeyMissing, nil
 	case unreadable(err):
 		if _, seen := s.damagedSeen.LoadOrStore("verifier/"+nodeID, true); !seen {
-			log.Printf("sheerglassd: the verifier key of node %s can't be read; the routes whose lists have a token answer 403 until it can", nodeID)
+			log.Printf("sheerglassd: the verifier key of node %s can't be read; the routes whose lists have a token answer 403 until an operator replaces it (sheerglass platform verifier-key replace)", nodeID)
 		}
-		return nil, nil
+		return nil, GateKeyUnreadable, nil
 	case err != nil:
-		return nil, err
+		return nil, "", err
 	}
 	k, err := decodeVerifierKey(v)
 	if err != nil {
 		if _, seen := s.damagedSeen.LoadOrStore("verifier/"+nodeID, true); !seen {
-			log.Printf("sheerglassd: the verifier key of node %s is not one SheerGlass made; the routes whose lists have a token answer 403", nodeID)
+			log.Printf("sheerglassd: the verifier key of node %s is not one SheerGlass made; the routes whose lists have a token answer 403 until an operator replaces it (sheerglass platform verifier-key replace)", nodeID)
 		}
-		return nil, nil
+		return nil, GateKeyUnreadable, nil
 	}
-	return k, nil
+	return k, "", nil
 }
 
 // decodeVerifierKey is the key the vault keeps as v (Generate's form:
@@ -372,22 +388,17 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		return nil, "", nil
 	}
 	nodeID := node.Node()
-	on, err := tx.NodeVerify(ctx, nodeID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, "", err
-	}
-	if !on {
-		return nil, "", nil
-	}
-	enc, _, err := node.NodeKey(ctx)
-	if errors.Is(err, store.ErrKeyHeld) {
+	if _, _, err := node.NodeKey(ctx); errors.Is(err, store.ErrKeyHeld) {
 		return nil, "", nil // sealAssignment refuses the node, with the reason
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, "", err
 	}
-	if enc == "" || len(plat.verifyKey) != verifierKeyLen || s.verifyPortClash(plat.conf) != "" {
-		return nil, "", nil
+	keyState := plat.verifyKeyState
+	if keyState == "" && len(plat.verifyKey) != verifierKeyLen {
+		keyState = GateKeyUnreadable
+	}
+	if word, err := s.gateProblem(ctx, tx, nodeID, plat.conf, keyState); err != nil || word != "" {
+		return nil, "", err
 	}
 	gw, ok := s.edgeGW.get(nodeID)
 	if !ok {
@@ -412,6 +423,117 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		t.Proxies = append(t.Proxies, b.String())
 	}
 	return t, net.JoinHostPort(gw.String(), strconv.Itoa(t.Port)), nil
+}
+
+// The gate words: why an ingress node's routes whose lists have a token
+// answer the fixed 403 (gateProblem), besides GateKeyMissing and
+// GateKeyUnreadable. NodeStatus.Gate carries one, and WarnGateClosed's
+// message names it.
+const (
+	GateAgentTooOld    = "agent-too-old"
+	GateNoNodeKey      = "no-node-key"
+	GatePortClash      = "verify-port-clash"
+	GateGatewayUnknown = "gateway-unknown"
+)
+
+// gateProblem is the gate word of why node nodeID can't check tokens, read
+// through q, under the box's ingress settings conf and the state of its
+// verifier key (verifierKeyState); "" when it can. Composition (nodeVerifier)
+// and Status read it alike.
+func (s *Service) gateProblem(ctx context.Context, q *store.Store, nodeID string, conf config.IngressConf, keyState string) (string, error) {
+	on, err := q.NodeVerify(ctx, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if !on {
+		return GateAgentTooOld, nil
+	}
+	enc, _, err := q.NodeKey(ctx, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	switch {
+	case enc == "":
+		return GateNoNodeKey, nil
+	case keyState != "":
+		return keyState, nil
+	case s.verifyPortClash(conf) != "":
+		return GatePortClash, nil
+	}
+	if _, ok := s.edgeGW.get(nodeID); !ok {
+		return GateGatewayUnknown, nil
+	}
+	return "", nil
+}
+
+// gateWords are what WarnGateClosed says of each gate word.
+var gateWords = map[string]string{
+	GateAgentTooOld:    "the ingress node's agent is older than v0.21.0 and can't check tokens; upgrade it (see \"Upgrading\" in docs/install.md)",
+	GateNoNodeKey:      "the ingress node has no node key, so its verifier key can't be sealed to it; its agent makes one when it starts (see \"Upgrading\" in docs/install.md)",
+	GateKeyMissing:     "the ingress node's verifier key is gone; an operator makes a new one (`sheerglass platform verifier-key replace <node>`)",
+	GateKeyUnreadable:  "the ingress node's verifier key can't be read; an operator replaces it (`sheerglass platform verifier-key replace <node>`)",
+	GatePortClash:      "ingress.verify_port is also the port of another listener; set it to a free port",
+	GateGatewayUnknown: "the ingress node has not reported sg-edge's gateway, where its verifier listens, since the server started; it does at its next report",
+}
+
+// gateClosed is, for the apps of sc whose fragment on the box's ingress
+// node holds a verifier table (their lists have a token), the gate word of
+// why those lists answer the fixed 403, and the ingress node: "" when they
+// can be checked, or no app of sc has such a list. Only app is read unless
+// app is "".
+func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) (word, ingID string, apps []string, err error) {
+	box, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID == "" {
+		return "", "", nil, err
+	}
+	var rows []fragmentRow
+	if app != "" {
+		rows, err = readableRows(appFragmentRows(ctx, sc, app))
+	} else {
+		rows, err = readableRows(fragmentRows(ctx, sc))
+	}
+	if err != nil {
+		return "", "", nil, err
+	}
+	for _, r := range rows {
+		var f model.Assignment
+		if r.node != ingID || json.Unmarshal([]byte(r.fragment), &f) != nil || f.Verify == nil {
+			continue
+		}
+		apps = append(apps, r.app)
+	}
+	if len(apps) == 0 {
+		return "", "", nil, nil
+	}
+	_, keyState, err := s.verifierKeyState(ctx, ingID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if word, err = s.gateProblem(ctx, s.st, ingID, box.Ingress, keyState); err != nil || word == "" {
+		return "", "", nil, err
+	}
+	return word, ingID, apps, nil
+}
+
+// gateClosedWarnings are the WarnGateClosed warnings of sc's apps (only
+// app's unless app is ""), and the gate word is set on the ingress node
+// in nodes.
+func (s *Service) gateClosedWarnings(ctx context.Context, sc *store.Scoped, app string, nodes []NodeStatus) ([]Warning, error) {
+	word, ingID, apps, err := s.gateClosed(ctx, sc, app)
+	if err != nil || word == "" {
+		return nil, err
+	}
+	for i := range nodes {
+		if nodes[i].ID == ingID {
+			nodes[i].Gate = word
+		}
+	}
+	var out []Warning
+	for _, a := range apps {
+		out = append(out, Warning{Kind: WarnGateClosed, Key: a,
+			Message: fmt.Sprintf("The services of %s whose expose.allow has a token answer 403 to every request (%s): %s", a, word, gateWords[word])})
+	}
+	return out, nil
 }
 
 // matchEntries are those of es (an app's stored entries for a route) that

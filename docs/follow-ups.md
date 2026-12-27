@@ -2467,14 +2467,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   journal says "the verifier cannot read sg-edge's subnets", at most once
   a minute; nothing else does. Fix: report it with the node, as a word
   the server knows.
-- **A gated route closed after its deploy is said nowhere.** A deploy is
-  refused when its list can't be checked, and warns while the ingress node
-  has not reported sg-edge's gateway; but when that changes later (the
-  node's agent rolled back below v0.21.0, its key or the verifier's key
-  lost, `ingress.verify_port` set to a listener's port), the routes with a
-  token answer 403 and neither the app's status nor `sheerglass status`
-  says why. Fix: a status warning naming the services, in a word of
-  SheerGlass's own.
 - **The verifier's key is never rotated.** Each ingress node's key is made
   once, in the default organisation's `_platform` vault, and kept. Fix: an
   operator's rotation that makes a new key and redeploys every gated app,

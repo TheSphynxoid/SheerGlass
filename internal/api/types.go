@@ -353,6 +353,12 @@ type NodeStatus struct {
 	// PlainHTTP says the node polls over plain HTTP from another machine,
 	// without a pinned key (WarnNodePlainHTTP says what to do).
 	PlainHTTP bool `json:"plain_http,omitempty"`
+	// Gate is, on the box's ingress node when the reader's apps have a
+	// list with a token there, why those lists answer the fixed 403: one of
+	// agent-too-old, no-node-key, verifier-key-missing,
+	// verifier-key-unreadable, verify-port-clash, gateway-unknown. Empty
+	// when the node checks tokens (WarnGateClosed says what to do).
+	Gate string `json:"gate,omitempty"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -545,6 +551,11 @@ const (
 	// before. Message names the apps, the object and the node; never
 	// another organisation's.
 	WarnSharedName = "shared-name"
+	// WarnGateClosed: an app's services whose expose.allow has a token
+	// answer 403 to every request, as the ingress node can't check tokens.
+	// Key is the app; Message names the gate word (NodeStatus.Gate) in
+	// parentheses and what to do.
+	WarnGateClosed = "gate-closed"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

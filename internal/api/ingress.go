@@ -56,8 +56,9 @@ type platform struct {
 	reaches []model.Reach
 	// verifyKey is the ingress node's verifier key (verify.go) as stored,
 	// nil when it has none or it can't be read: a list with a token is
-	// then the fixed 403.
-	verifyKey []byte
+	// then the fixed 403. verifyKeyState says which (verifierKeyState).
+	verifyKey      []byte
+	verifyKeyState string
 }
 
 // selfReaches is what the control plane reaches beyond the box under

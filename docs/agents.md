@@ -543,6 +543,13 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   domain sent to a port of the ingress node's host) must say `version: 2`
   at its top; without it the deploy is refused. See "Who may reach a
   service" in [install.md](install.md).
+- A list with a token is checked on the ingress node. Setting the token's
+  secret (`secret set`) takes effect at once, and deleting it refuses the
+  token at once; neither needs a deploy. When the node can't check tokens
+  later (its agent rolled back below v0.21.0, its keys lost, a port clash),
+  those services answer 403, and `status` and the app's page warn
+  `gate-closed`, naming the cause in parentheses; the node's `gate` field
+  holds the same word.
 - `--no-wait` returns once the deploy is queued; `--timeout` bounds the wait
   (10m by default).
 - `sheerglass redeploy <app>` rolls the app out again with the latest

@@ -352,14 +352,15 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 		box[n.ID] = true
 	}
 	var verifyKey []byte
+	var keyState string
 	if ingNode != "" {
-		if verifyKey, err = s.storedVerifierKey(ctx, ingNode); err != nil {
+		if verifyKey, keyState, err = s.verifierKeyState(ctx, ingNode); err != nil {
 			return nil, err
 		}
 	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct,
-		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey}, nil
+		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey, verifyKeyState: keyState}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones

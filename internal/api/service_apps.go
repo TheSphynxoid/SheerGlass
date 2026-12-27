@@ -309,6 +309,11 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc, app); err != nil {
 		return AppDetail{}, err
 	}
+	gate, err := s.gateClosedWarnings(ctx, sc, app, nil)
+	if err != nil {
+		return AppDetail{}, err
+	}
+	d.Warnings = append(d.Warnings, gate...)
 	if err := setAppState(ctx, sc, &d); err != nil {
 		return AppDetail{}, err
 	}

@@ -972,6 +972,104 @@ func TestVerifyPortSaveClashRefused(t *testing.T) {
 	}
 }
 
+// wantGateClosed checks that Status and the app's own page say, in the
+// fixed word, why app's gated services answer 403 on the ingress node,
+// and that the route is the fixed 403.
+func wantGateClosed(t *testing.T, f *fixture, app, domain, word string) {
+	t.Helper()
+	ctx := context.Background()
+	if r := ingressRoutes(t, f)[domain]; !r.Closed {
+		t.Errorf("the route is %+v, want it closed", r)
+	}
+	st, err := f.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(st.Nodes, func(n NodeStatus) bool { return n.ID == f.nodeID })
+	if i < 0 || st.Nodes[i].Gate != word {
+		t.Errorf("the node's status says %+v, want gate %q", st.Nodes, word)
+	}
+	gate := func(ws []Warning) bool {
+		return slices.ContainsFunc(ws, func(w Warning) bool {
+			return w.Kind == WarnGateClosed && w.Key == app && strings.Contains(w.Message, "("+word+")")
+		})
+	}
+	if !gate(st.Warnings) {
+		t.Errorf("Status warns %+v, want %s for %s", st.Warnings, WarnGateClosed, app)
+	}
+	d, err := f.srv.Service().App(ctx, OwnerActor(org, SourceCLI), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gate(d.Warnings) {
+		t.Errorf("the app's page warns %+v, want %s", d.Warnings, WarnGateClosed)
+	}
+}
+
+// When a gated route is composed closed after its deploy, Status and the
+// app's page say why, in a word of SheerGlass's own, and the node's status
+// carries it; once the cause is gone, neither does.
+func TestGateClosedIsSaid(t *testing.T) {
+	const domain = "gate.example.test"
+	t.Run("agent-too-old", func(t *testing.T) {
+		f, _ := gateBox(t, nil)
+		deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+		if err := f.srv.noteVerify(context.Background(), f.nodeID, "node", false); err != nil {
+			t.Fatal(err)
+		}
+		wantGateClosed(t, f, "gate", domain, GateAgentTooOld)
+		if err := f.srv.noteVerify(context.Background(), f.nodeID, "node", true); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := f.srv.Service().Status(context.Background(), OwnerActor(org, SourceCLI))
+		if slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == WarnGateClosed }) ||
+			slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.Gate != "" }) {
+			t.Errorf("after the agent says verify=1 again, Status says %+v %+v", st.Warnings, st.Nodes)
+		}
+	})
+	t.Run("no-node-key", func(t *testing.T) {
+		f, _ := gateBox(t, nil)
+		deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+		if _, err := store.Unscoped(f.st, "take the node's key").ExecContext(context.Background(),
+			`UPDATE nodes SET public_key='', key_id='' WHERE id=?`, f.nodeID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.srv.Service().recompose(context.Background(), []string{f.nodeID}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		wantGateClosed(t, f, "gate", domain, GateNoNodeKey)
+	})
+	t.Run("verifier-key-unreadable", func(t *testing.T) {
+		f, _ := gateBox(t, nil)
+		deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+		damageCell(t, f, "secrets", "value_enc", "app=? AND name=?", backup.PlatformApp, verifierKeyName(f.nodeID))
+		if _, err := f.srv.Service().recompose(context.Background(), []string{f.nodeID}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		wantGateClosed(t, f, "gate", domain, GateKeyUnreadable)
+	})
+	t.Run("verify-port-clash", func(t *testing.T) {
+		f, _ := gateBox(t, nil)
+		deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+		// sheerglassd started again with listen on the verifier's port.
+		f.srv.Service().listen = "127.0.0.1:702"
+		if _, err := f.srv.Service().recompose(context.Background(), []string{f.nodeID}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		wantGateClosed(t, f, "gate", domain, GatePortClash)
+	})
+	t.Run("gateway-unknown", func(t *testing.T) {
+		f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
+		f.keyNode(t)
+		if err := f.srv.noteVerify(context.Background(), f.nodeID, "node", true); err != nil {
+			t.Fatal(err)
+		}
+		setGateTokens(t, f, org, "gate")
+		deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+		wantGateClosed(t, f, "gate", domain, GateGatewayUnknown)
+	})
+}
+
 // verifierKeyName is a valid secret name, one per node.
 func TestVerifierKeyName(t *testing.T) {
 	a, b := verifierKeyName("n-1"), verifierKeyName("n-2")
