@@ -261,6 +261,32 @@
                     {
                       "handle": [
                         {
+                          "body": "Forbidden\n",
+                          "handler": "static_response",
+                          "headers": {
+                            "Content-Type": [
+                              "text/plain; charset=utf-8"
+                            ]
+                          },
+                          "status_code": 403
+                        }
+                      ],
+                      "match": [
+                        {
+                          "not": [
+                            {
+                              "header": {
+                                "Authorization": []
+                              }
+                            }
+                          ]
+                        }
+                      ],
+                      "terminal": true
+                    },
+                    {
+                      "handle": [
+                        {
                           "handle_response": [
                             {
                               "match": {
@@ -454,6 +480,32 @@
                           }
                         }
                       ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "body": "Forbidden\n",
+                          "handler": "static_response",
+                          "headers": {
+                            "Content-Type": [
+                              "text/plain; charset=utf-8"
+                            ]
+                          },
+                          "status_code": 403
+                        }
+                      ],
+                      "match": [
+                        {
+                          "not": [
+                            {
+                              "header": {
+                                "X-Gate": []
+                              }
+                            }
+                          ]
+                        }
+                      ],
+                      "terminal": true
                     },
                     {
                       "handle": [
@@ -655,6 +707,32 @@
                           }
                         }
                       ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "body": "Forbidden\n",
+                          "handler": "static_response",
+                          "headers": {
+                            "Content-Type": [
+                              "text/plain; charset=utf-8"
+                            ]
+                          },
+                          "status_code": 403
+                        }
+                      ],
+                      "match": [
+                        {
+                          "not": [
+                            {
+                              "header": {
+                                "Authorization": []
+                              }
+                            }
+                          ]
+                        }
+                      ],
+                      "terminal": true
                     },
                     {
                       "handle": [
@@ -952,6 +1030,37 @@
                           }
                         }
                       ]
+                    },
+                    {
+                      "handle": [
+                        {
+                          "body": "Forbidden\n",
+                          "handler": "static_response",
+                          "headers": {
+                            "Content-Type": [
+                              "text/plain; charset=utf-8"
+                            ]
+                          },
+                          "status_code": 403
+                        }
+                      ],
+                      "match": [
+                        {
+                          "not": [
+                            {
+                              "header": {
+                                "Authorization": []
+                              }
+                            },
+                            {
+                              "header": {
+                                "X-Gate": []
+                              }
+                            }
+                          ]
+                        }
+                      ],
+                      "terminal": true
                     },
                     {
                       "handle": [

@@ -199,7 +199,7 @@ func readGroup(d string, rs []any, trusted []string, loud map[string]any) (Route
 func readVerify(h map[string]any) (*allowDecl, string, string, map[string]any, error) {
 	fail := func() (*allowDecl, string, string, map[string]any, error) { return nil, "", "", nil, errNotOurs }
 	routes, _ := h["routes"].([]any)
-	if len(routes) != 3 {
+	if len(routes) != 4 {
 		return fail()
 	}
 	first, _ := routes[0].(map[string]any)
@@ -218,7 +218,7 @@ func readVerify(h map[string]any) (*allowDecl, string, string, map[string]any, e
 	if dec.Decode(&decl) != nil {
 		return fail()
 	}
-	last, _ := routes[2].(map[string]any)
+	last, _ := routes[3].(map[string]any)
 	lh, _ := last["handle"].([]any)
 	if len(lh) != 1 {
 		return fail()

@@ -639,6 +639,55 @@ func TestVerifierSeesOnlyItsHeaders(t *testing.T) {
 	}
 }
 
+// A request with none of a list's token headers is Caddy's own fixed 403:
+// the verifier is never asked, so a flood without a token never reaches
+// it. One with a token header, right or wrong, is the verifier's.
+func TestNoTokenHeaderNeverAsksTheVerifier(t *testing.T) {
+	r := newRig(t)
+	const host = "gated.example.test"
+	r.startAllow(r.gated(host, spec.AllowEntry{Token: "GATE", Header: "X-Gate"}, spec.AllowEntry{Token: "GATE"}))
+	r.control("/reset")
+	before := r.count()
+	seen := func() []verifierSaw {
+		t.Helper()
+		var s []verifierSaw
+		if err := json.Unmarshal([]byte(r.control("/seen").Body), &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for what, q := range map[string]allowReq{
+		"no header":                r.to(host, inside),
+		"a cookie":                 r.to(host, inside, [2]string{"Cookie", "s=" + gate}),
+		"the token in another one": r.to(host, inside, [2]string{"X-Gate-Too", gate}),
+		"the token in X_Gate":      r.to(host, inside, [2]string{"X_Gate", gate}),
+	} {
+		if resp := r.send(r.clientName, q); !isForbidden(resp) {
+			t.Errorf("%s: %+v, want the fixed 403", what, resp)
+		}
+	}
+	if s := seen(); len(s) != 0 {
+		t.Errorf("the verifier was asked %d times for requests without a token header: %+v", len(s), s)
+	}
+	for what, q := range map[string]allowReq{
+		"a wrong Bearer token": r.to(host, inside, bearer("wrong")),
+		"a wrong X-Gate":       r.to(host, inside, [2]string{"X-Gate", "wrong"}),
+	} {
+		if resp := r.send(r.clientName, q); !isForbidden(resp) {
+			t.Errorf("%s: %+v, want the fixed 403", what, resp)
+		}
+	}
+	if s := seen(); len(s) != 2 {
+		t.Errorf("the verifier was asked %d times for two requests with a token header, want 2", len(s))
+	}
+	if resp := r.send(r.clientName, r.to(host, inside, [2]string{"X-Gate", gate})); resp.Status != http.StatusOK {
+		t.Errorf("the right token: %+v", resp)
+	}
+	if n := r.count() - before; n != 1 {
+		t.Errorf("the app got %d requests, want the one admitted", n)
+	}
+}
+
 // The verifier closed, never answering or answering 500: the fixed 403,
 // never the app, never a 502.
 func TestVerifierDownOrSlowIs403(t *testing.T) {

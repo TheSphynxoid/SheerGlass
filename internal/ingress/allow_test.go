@@ -250,6 +250,39 @@ func TestAllowRouteShape(t *testing.T) {
 	}
 }
 
+// A request that carries none of the list's token headers is the fixed 403
+// before the subrequest: the verifier is never asked for it.
+func TestNoTokenHeaderIsRefusedBeforeTheVerifier(t *testing.T) {
+	b, err := CaddyConfig(allowRoutes(t)[5:], allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sub []any
+	eachObject(decode(t, b), func(m map[string]any) {
+		if m["handler"] == "subroute" {
+			sub, _ = m["routes"].([]any)
+		}
+	})
+	if len(sub) != 4 {
+		t.Fatalf("the verifier's subroute has %d routes, want 4", len(sub))
+	}
+	want := map[string]any{
+		"match": []any{map[string]any{"not": []any{
+			map[string]any{"header": map[string]any{"Authorization": []any{}}},
+			map[string]any{"header": map[string]any{"X-Gate": []any{}}},
+		}}},
+		"handle":   []any{forbidden()},
+		"terminal": true,
+	}
+	if !jsonEq(sub[2], want) {
+		t.Errorf("the route before the subrequest is %v, want %v", sub[2], want)
+	}
+	h, _ := sub[3].(map[string]any)["handle"].([]any)
+	if len(h) != 1 || h[0].(map[string]any)["handler"] != "reverse_proxy" {
+		t.Errorf("the subrequest is not after it: %v", sub[3])
+	}
+}
+
 // The subrequest to the verifier: GET VerifierPath, the headers cleared but
 // the route, the way in, the client and the token slots.
 func TestVerifierSubrequest(t *testing.T) {
@@ -573,6 +606,20 @@ func TestStoredRoutesRefusesAnAllowItCannotRead(t *testing.T) {
 			eachObject(at(cfg, "mixed.example.net", 1), func(m map[string]any) {
 				if decl, ok := m[allowVar].(map[string]any); ok {
 					decl["entries"] = slices.Delete(decl["entries"].([]any), 1, 2)
+				}
+			})
+		}},
+		{"the tokenless 403 dropped", func(cfg map[string]any) {
+			eachObject(at(cfg, "mixed.example.net", 1), func(m map[string]any) {
+				if m["handler"] == "subroute" {
+					m["routes"] = slices.Delete(m["routes"].([]any), 2, 3)
+				}
+			})
+		}},
+		{"a token header dropped from the tokenless 403", func(cfg map[string]any) {
+			eachObject(at(cfg, "mixed.example.net", 1), func(m map[string]any) {
+				if n, ok := m["not"].([]any); ok {
+					m["not"] = n[:1]
 				}
 			})
 		}},

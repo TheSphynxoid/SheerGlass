@@ -50,20 +50,26 @@ import (
 // pointer, no lock an apply holds (neither a.mu nor the work lock), so an
 // apply never stops it answering.
 
-// The verifier's limits (Decision 1).
+// The verifier's limits (Decision 1, and the ruling on the review's I1).
+// Every request of the tunnel comes from one peer, sg-caddy, so a peer's
+// checks are limited by route: a flood on one route (with no token, or a
+// wrong one) leaves every other route answered. Under that, a peer has a
+// ceiling of its own, far above what its routes need: one check is one
+// HMAC-SHA-256 of a short value, about a microsecond.
 const (
-	verifyRate, verifyBurst = 500, 1000 // checks a second, per peer
-	verifyMaxInFlight       = 64
-	verifyMaxHeaderBytes    = 8 << 10
-	verifyDeadline          = time.Second // bounds a check's wait (a refresh)
+	verifyRate, verifyBurst         = 500, 1000    // checks a second, per peer and route
+	verifyPeerRate, verifyPeerBurst = 20000, 20000 // checks a second, per peer, every route
+	verifyMaxInFlight               = 64
+	verifyMaxHeaderBytes            = 8 << 10
+	verifyDeadline                  = time.Second // bounds a check's wait (a refresh)
 	// verifyRefreshEvery is how often an unknown peer may make the
 	// verifier read its peers' addresses again.
 	verifyRefreshEvery = time.Second
 	// verifyKeyLen is the HMAC key's length.
 	verifyKeyLen = 32
-	// verifyMaxBuckets bounds the rate limiter's memory: buckets are made
-	// for peers only, which are a few.
-	verifyMaxBuckets = 16
+	// verifyMaxBuckets bounds the rate limiter's memory, with the table:
+	// buckets are made for peers only, and for the routes the table holds.
+	verifyMaxBuckets = 64
 )
 
 // The server's own timeouts (net/http's real time; a check's own wait is
@@ -114,7 +120,7 @@ type Verifier struct {
 	said        string
 
 	limitMu sync.Mutex
-	buckets map[netip.Addr]*bucket
+	buckets map[bucketKey]*bucket
 
 	slots chan struct{} // the checks in flight
 
@@ -153,6 +159,13 @@ type peerAddrs struct {
 	byName map[string]netip.Addr
 }
 
+// bucketKey is a peer's bucket for a route; route "" is the peer's
+// ceiling.
+type bucketKey struct {
+	peer  netip.Addr
+	route string
+}
+
 type bucket struct {
 	tokens float64
 	at     time.Time
@@ -167,7 +180,7 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 	if peers == nil {
 		peers = noPeers{}
 	}
-	v := &Verifier{clk: clk, peers: peers, buckets: map[netip.Addr]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight)}
+	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight)}
 	v.known.Store(&peerAddrs{})
 	return v
 }
@@ -330,8 +343,15 @@ func (v *Verifier) decide(r *http.Request) int {
 	if !v.isPeer(st, peer) && !v.refreshFor(r.Context(), peer) {
 		return http.StatusForbidden
 	}
-	if !v.take(peer) {
+	// The peer's ceiling, then its route's rate: a route the table does
+	// not hold has no bucket (it is refused below).
+	if !v.take(st, bucketKey{peer: peer}, verifyPeerRate, verifyPeerBurst) {
 		return http.StatusTooManyRequests
+	}
+	if route, ok := one(r.Header, "Sg-Route"); ok && st.routes[route] != nil {
+		if !v.take(st, bucketKey{peer: peer, route: route}, verifyRate, verifyBurst) {
+			return http.StatusTooManyRequests
+		}
 	}
 	select {
 	case v.slots <- struct{}{}:
@@ -449,21 +469,24 @@ func (v *Verifier) resolve(ctx context.Context) {
 	}
 }
 
-// take spends one check of peer's rate, and reports whether it had one.
-func (v *Verifier) take(peer netip.Addr) bool {
+// take spends one check of k's bucket (rate a second, burst at most), and
+// reports whether it had one. Keys come from st's peers and routes alone,
+// so the buckets are bounded by the table: past that bound, peers or routes
+// changed, and every bucket starts full again.
+func (v *Verifier) take(st *verifyState, k bucketKey, rate, burst float64) bool {
 	now := v.clk.Now()
 	v.limitMu.Lock()
 	defer v.limitMu.Unlock()
-	b := v.buckets[peer]
+	b := v.buckets[k]
 	if b == nil {
-		if len(v.buckets) >= verifyMaxBuckets {
-			clear(v.buckets) // peers changed: their buckets start full
+		if len(v.buckets) >= max(verifyMaxBuckets, 2*len(st.peers)*(len(st.routes)+1)) {
+			clear(v.buckets)
 		}
-		b = &bucket{tokens: verifyBurst, at: now}
-		v.buckets[peer] = b
+		b = &bucket{tokens: burst, at: now}
+		v.buckets[k] = b
 	}
 	if d := now.Sub(b.at); d > 0 {
-		b.tokens = min(verifyBurst, b.tokens+d.Seconds()*verifyRate)
+		b.tokens = min(burst, b.tokens+d.Seconds()*rate)
 		b.at = now
 	}
 	if b.tokens < 1 {

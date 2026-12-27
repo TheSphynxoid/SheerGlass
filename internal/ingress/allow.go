@@ -349,12 +349,30 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 					"match":  []any{map[string]any{"remote_ip": map[string]any{"ranges": trusted}}},
 					"handle": []any{map[string]any{"handler": "vars", viaVar: "entry"}},
 				},
+				noTokenRoute(a),
 				map[string]any{"handle": []any{check}},
 			}}},
 			"terminal": true,
 		})
 	}
 	return append(out, closedRoute(r.Domain))
+}
+
+// noTokenRoute is the fixed 403, from Caddy, for a request that carries
+// none of a's token headers: no entry the verifier decides can hold for it,
+// and the verifier is not asked (a flood without a token never reaches
+// it). A header that is present, even empty, is the verifier's to decide.
+func noTokenRoute(a *Allow) map[string]any {
+	present := make([]any, len(a.TokenHeaders))
+	for i, h := range a.TokenHeaders {
+		// An empty list: the header is there, whatever its value.
+		present[i] = map[string]any{"header": map[string]any{h: []string{}}}
+	}
+	return map[string]any{
+		"match":    []any{map[string]any{"not": present}},
+		"handle":   []any{forbidden()},
+		"terminal": true,
+	}
 }
 
 // closedRoute is the fixed 403 for every request to domain: the end of a
