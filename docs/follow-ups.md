@@ -2467,6 +2467,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   journal says "the verifier cannot read sg-edge's subnets", at most once
   a minute; nothing else does. Fix: report it with the node, as a word
   the server knows.
+- **A deploy racing a verifier key's replacement keeps the old key's
+  hashes.** When the key is gone (not unreadable: then a deploy is
+  refused), a deploy that made a key before an operator's
+  `platform verifier-key replace` committed stores hashes under that key,
+  which the new one does not match: its tokens answer 403 until the app is
+  deployed again. Fix: compare the key's set time in the deploy's
+  transaction, as its tokens' are.
 - **The verifier's key is never rotated.** Each ingress node's key is made
   once, in the default organisation's `_platform` vault, and kept. Fix: an
   operator's rotation that makes a new key and redeploys every gated app,
