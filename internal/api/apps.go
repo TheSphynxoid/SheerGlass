@@ -794,6 +794,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		} else if gone != "" {
 			return errDeployRetry{msg: fmt.Sprintf("the secret %s of app %s was deleted while it was deploying; set it again, then deploy", gone, app)}
 		}
+		// Nor a gate token's hash of a value set again since: the set
+		// rewrote the hashes stored before, and this deploy's are older.
+		if set, err := s.gateTokenSetSince(ctx, txs, app, sp, before); err != nil {
+			return err
+		} else if set != "" {
+			return errDeployRetry{msg: fmt.Sprintf("the secret %s of app %s was set while it was deploying; deploy again", set, app)}
+		}
 		// The fragments name the data identity read before the
 		// transaction; it never changes, but an app made again since under
 		// the same name would have its own.
@@ -1118,6 +1125,29 @@ func (s *Service) deletedSince(ctx context.Context, tx *store.Scoped, app string
 	// transaction.
 	for _, t := range gateTokens(sp) {
 		if !has(ms, t.name) {
+			return t.name, nil
+		}
+	}
+	return "", nil
+}
+
+// gateTokenSetSince is a gate token of sp whose value was set since the
+// deploy read its secrets (before), as tx sees them now; "" for none. The
+// deploy made its hashes after before was read, so a set it missed is one
+// later than before's.
+func (s *Service) gateTokenSetSince(ctx context.Context, tx *store.Scoped, app string, sp *spec.App, before []secrets.Masked) (string, error) {
+	ts := gateTokens(sp)
+	if len(ts) == 0 {
+		return "", nil
+	}
+	ms, err := s.vault.List(ctx, tx, app)
+	if err != nil {
+		return "", err
+	}
+	for _, t := range ts {
+		i := slices.IndexFunc(ms, func(m secrets.Masked) bool { return m.Name == t.name })
+		j := slices.IndexFunc(before, func(m secrets.Masked) bool { return m.Name == t.name })
+		if i >= 0 && (j < 0 || !ms[i].SetAt.Equal(before[j].SetAt)) {
 			return t.name, nil
 		}
 	}
@@ -1558,6 +1588,13 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 	if err != nil {
 		return "", err
 	}
+	// A gate token's hashes are made again from the new value, in the
+	// set's transaction, and its ingress node recomposed right after.
+	keys, err := s.gateKeys(ctx, sc, app, name)
+	if err != nil {
+		return "", err
+	}
+	var regatedNodes []string
 	s.heldHook(heldTx, app)
 	// A secret set before the app's first deploy makes its apps row, in
 	// the same transaction, so the app is in every scoped list. An app that
@@ -1593,12 +1630,34 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 		if _, err := txs.EnsureApp(ctx, app); err != nil {
 			return err
 		}
-		return s.vault.Set(ctx, txs, app, name, value, a.Name)
+		if err := s.vault.Set(ctx, txs, app, name, value, a.Name); err != nil {
+			return err
+		}
+		if keys == nil {
+			return nil
+		}
+		regatedNodes, err = regate(ctx, txs, app, name, &value, keys)
+		return err
 	})
 	if err != nil {
 		return "", err
 	}
-	return s.gateNotice(ctx, sc, app, name), nil
+	notice := s.gateNotice(ctx, sc, app, name)
+	if msg := s.regated(ctx, app, name, "set", regatedNodes); msg != "" {
+		notice = joinNotices(notice, msg)
+	}
+	return notice, nil
+}
+
+// joinNotices is a and b in one notice, either of them "".
+func joinNotices(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "; " + b
 }
 
 // gateNotice is what setting app's secret name says when the app's lists

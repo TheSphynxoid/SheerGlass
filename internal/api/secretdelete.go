@@ -257,9 +257,8 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 			u.uses = append(u.uses, SecretUse{Kind: UseService, Name: sn, Env: vars, Text: "service " + code(sn) + ", as " + joinAnd(codes(vars))})
 		}
 	}
-	// A gate token: the verifier checks the hash its deploy made, so the
-	// gate goes on admitting the value until the next deploy, which is
-	// refused without it.
+	// A gate token: its hashes go with the secret, so the gate refuses it
+	// at once; the next deploy is refused without it.
 	gates := gateUses(&cur, name)
 	for _, sn := range gates {
 		u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: sn,
@@ -307,7 +306,7 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 		for i, sn := range gates {
 			paths[i] = code(sn + ".expose.allow")
 		}
-		u.after = append(u.after, "The gate of "+joinAnd(paths)+" goes on admitting the value it was deployed with. "+
+		u.after = append(u.after, "The gate of "+joinAnd(paths)+" refuses the token from the moment it is deleted; the other entries of its list stay. "+
 			"The next deploy is refused until the token is set again or the entry is removed from the list.")
 	}
 	switch {
@@ -552,24 +551,41 @@ func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan str
 	if err != nil {
 		return err
 	}
-	return s.deletePlanned(ctx, a, sc, app, name, plan, func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error) {
+	// A gate token's entries go in the deletion's transaction, and the
+	// verifier refuses the token once its node is recomposed, right after.
+	keys, err := s.gateKeys(ctx, sc, app, name)
+	if err != nil {
+		return err
+	}
+	nodes, err := s.deletePlanned(ctx, a, sc, app, name, plan, keys, func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error) {
 		return s.planDeleteSecret(ctx, tx, app, name, deploying)
 	})
+	if err != nil {
+		return err
+	}
+	if msg := s.regated(ctx, app, name, "deleted", nodes); msg != "" {
+		return serviceErr(KindUnavailable, "%s", msg)
+	}
+	return nil
 }
 
 // deletePlanned deletes app's secret name through sc, in the transaction
 // that makes its plan again (replan, which is told whether a deploy of app
 // was under way right before) and finds the digest plan. A deploy that
 // begins later finds the secret there and is refused once it is gone
-// (deletedSince); one that ended before has stored its spec.
-func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, app, name, plan string,
-	replan func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error)) error {
+// (deletedSince); one that ended before has stored its spec. The entries
+// of a gate token go in the same transaction (regate, under keys, nil for
+// a secret no fragment's gate holds); the nodes whose fragments changed
+// are returned, to recompose once it committed.
+func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, app, name, plan string, keys gateHashes,
+	replan func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error)) ([]string, error) {
 	if plan == "" {
-		return serviceErr(KindInvalid, deleteNeedsPlan)
+		return nil, serviceErr(KindInvalid, deleteNeedsPlan)
 	}
 	deploying := s.deploying.underWay(sc.Org(), app)
 	s.heldHook(heldTx, app)
-	return sc.Tx(ctx, func(tx *store.Scoped) error {
+	var nodes []string
+	err := sc.Tx(ctx, func(tx *store.Scoped) error {
 		p, err := replan(tx, deploying)
 		if err != nil {
 			return err
@@ -584,8 +600,13 @@ func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, 
 		if !found {
 			return fmt.Errorf("api: delete secret %s/%s: it was listed and is not there", app, name)
 		}
-		return nil
+		if keys == nil {
+			return nil
+		}
+		nodes, err = regate(ctx, tx, app, name, nil, keys)
+		return err
 	})
+	return nodes, err
 }
 
 // settingsIn is sc's organisation's settings as its transaction sees them:
@@ -714,9 +735,10 @@ func (s *Service) DeleteBackupSecret(ctx context.Context, a Actor, name, plan st
 	if err != nil {
 		return err
 	}
-	return s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
+	_, err = s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, nil, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
 		return s.planDeleteOwn(ctx, tx, name, false)
 	})
+	return err
 }
 
 // platformSecretScope checks that a may delete the box's own secret name,
@@ -764,9 +786,10 @@ func (s *Service) DeletePlatformSecret(ctx context.Context, a Actor, name, plan 
 	if err != nil {
 		return err
 	}
-	return s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
+	_, err = s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, nil, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
 		return s.planDeleteOwn(ctx, tx, name, true)
 	})
+	return err
 }
 
 // deleteSecretRule holds every deletion of a secret. The summary says all

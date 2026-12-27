@@ -79,6 +79,10 @@ type VerifyEntry struct {
 	// MAC is the hex of VerifyMAC(key, route, Header, token), route being
 	// the entry's key in VerifyTable.Routes.
 	MAC string `json:"mac,omitempty"`
+	// Secret is the name of the token's secret, kept with the app's
+	// fragment so that setting or deleting it rewrites the entry at once.
+	// The server leaves it out of the table it sends a node.
+	Secret string `json:"secret,omitempty"`
 }
 
 // VerifyMAC is the MAC of a token that comes in header for the route

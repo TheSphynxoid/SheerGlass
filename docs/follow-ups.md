@@ -2467,13 +2467,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   journal says "the verifier cannot read sg-edge's subnets", at most once
   a minute; nothing else does. Fix: report it with the node, as a word
   the server knows.
-- **A deleted gate token keeps admitting until the app's next deploy.**
-  The verifier checks the hash the app's deploy made, so deleting the
-  token's secret, or setting a new value, changes nothing until the app is
-  deployed again (the deletion's plan and `secret set` say so). Revoking a
-  leaked token is a `secret set` and a `sheerglass redeploy <app>`. Fix:
-  a deletion or a set of a gate token recomposes the ingress node with
-  that list's entry left out.
 - **A gated route closed after its deploy is said nowhere.** A deploy is
   refused when its list can't be checked, and warns while the ingress node
   has not reported sg-edge's gateway; but when that changes later (the

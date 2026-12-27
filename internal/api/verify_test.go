@@ -546,44 +546,169 @@ func gateMAC(t *testing.T, f *fixture, route string) string {
 	return ""
 }
 
-// A token's new value is checked from its app's next deploy on: neither
-// setting it nor another organisation's deploy changes the MAC, the app's
-// redeploy does.
-func TestTokenChangeTakesEffectAtTheAppsDeployOnly(t *testing.T) {
+// A token's new value replaces the old in the verifier at once: setting it
+// rewrites its app's entry and recomposes the ingress node, with no deploy
+// and nothing recreated; another organisation's app of the same name keeps
+// its own entry, and deploys keep the new one.
+func TestTokenSetReplacesTheOldAtOnce(t *testing.T) {
 	f, acme := twoOrgs(t, true)
 	k := f.keyNode(t)
 	announceVerifier(t, f)
 	setGateTokens(t, f, org, "gate")
+	setGateTokens(t, f, acme.ID, "gate")
 	ctx := context.Background()
-	const domain = "gate.example.test"
+	const domain, acmeDomain = "gate.example.test", "gate.acme.test"
 	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	deployAs(t, f, acme.ID, "gate", gatedSpec("gate", acmeDomain), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
-	old := gateMAC(t, f, domain)
-	if old != macOf(key, domain, "Authorization", gateValue) {
+	hashes := map[string]string{}
+	for _, c := range a.Containers {
+		hashes[c.Name] = c.ConfigHash
+	}
+	if gateMAC(t, f, domain) != macOf(key, domain, "Authorization", gateValue) {
 		t.Fatal("the first MAC is not the token's")
 	}
 	const next = "n3w-gate-t0ken-0123456789abcdef0123456789"
 	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
 		t.Fatal(err)
 	}
+	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+		t.Error("setting the token did not replace its MAC at once")
+	}
+	if got := gateMAC(t, f, acmeDomain); got != macOf(key, acmeDomain, "Authorization", gateValue) {
+		t.Error("another organisation's app of the same name lost its MAC")
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	for _, c := range a.Containers {
+		if h, ok := hashes[c.Name]; !ok || h != c.ConfigHash {
+			t.Errorf("%s was changed by a token's set", c.Name)
+		}
+	}
 	deployAs(t, f, acme.ID, "shop", acmeShopSpec, nil)
-	if got := gateMAC(t, f, domain); got != old {
-		t.Error("another organisation's deploy took the token's new value")
-	}
-	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
-	if got := gateMAC(t, f, domain); got != old {
-		t.Error("another app's deploy took the token's new value")
-	}
 	if _, err := f.srv.Service().recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := gateMAC(t, f, domain); got != old {
-		t.Error("a recompose took the token's new value")
-	}
-	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
 	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
-		t.Error("the app's own deploy did not take the token's new value")
+		t.Error("a compose for another reason took the old MAC back")
+	}
+	// A value that can't be a token leaves the entry out: refused.
+	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", "sh0rt"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
+		t.Error("a token too short to be one is still admitted by some MAC")
+	}
+}
+
+// A deleted token is refused from the moment it is deleted: its entry
+// goes, the node is recomposed, and the other entries stay.
+func TestTokenDeleteRefusesAtOnce(t *testing.T) {
+	f, k := gateBox(t, nil)
+	ctx := context.Background()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	key := openVerifyKey(t, k, a.Verify)
+	svc := f.srv.Service()
+	p, err := svc.PlanDeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", p.Digest); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	es := a.Verify.Routes[domain]
+	if len(es) != 1 || es[0].Header != "X-Ops-Token" || es[0].MAC != macOf(key, domain, "X-Ops-Token", opsValue) {
+		t.Errorf("after the deletion the entries are %+v, want OPS's alone", es)
+	}
+	for _, e := range es {
+		if e.MAC == macOf(key, domain, "Authorization", gateValue) {
+			t.Error("the deleted token is still admitted")
+		}
+	}
+}
+
+// A token set while a deploy of its app is under way is not lost: the
+// deploy read the old value, and is refused for it, as for a deletion.
+func TestTokenSetDuringADeployIsNotLost(t *testing.T) {
+	f, k := gateBox(t, nil)
+	ctx := context.Background()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	svc := f.srv.Service()
+	const next = "s3t-meanwhile-0123456789abcdef0123456789"
+	hook := func() {
+		svc.beforeDeployTx.Store(nil)
+		if _, err := svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeDeployTx.Store(&hook)
+	_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "gate", DeployRequest{Spec: gatedSpec("gate", domain)})
+	svc.beforeDeployTx.Store(nil)
+	if err == nil || !strings.Contains(err.Error(), "the secret GATE of app gate was set while it was deploying") {
+		t.Errorf("the deploy over a token set meanwhile: %v", err)
+	}
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	key := openVerifyKey(t, k, a.Verify)
+	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+		t.Error("the value set during the deploy is not the one admitted")
+	}
+}
+
+// A value typed in for an agent's fill-in request replaces a gate token's
+// old one at once, as a set does.
+func TestTokenFilledInReplacesTheOldAtOnce(t *testing.T) {
+	h := newHoldFixture(t)
+	f := h.fixture
+	k := f.keyNode(t)
+	announceVerifier(t, f)
+	setGateTokens(t, f, org, "gate")
+	ctx := context.Background()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	id := h.heldID(t, "POST", "/v1/apps/gate/secrets/GATE/fill", "")
+	if _, err := store.Unscoped(h.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetReauth(ctx, "sh", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "secrets")}
+	const next = "f1lled-gate-t0ken-0123456789abcdef012345"
+	if err := f.srv.Service().FillSecret(ctx, person, "sh", id, next); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	key := openVerifyKey(t, k, a.Verify)
+	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+		t.Error("the filled-in value is not admitted at once")
+	}
+}
+
+// The verifier is given only the entries the route's list names, by its
+// token's name too: a list changed from one token to another of the same
+// header and ranges keeps no hash of the old one.
+func TestMatchEntriesByTokenName(t *testing.T) {
+	list := []spec.AllowEntry{{IPs: []string{"203.0.113.0/24"}}, {Token: "B"}}
+	l, err := ingress.NewAllow("gate.example.test", list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := []model.VerifyEntry{{Header: "Authorization", Bearer: true, MAC: "aa", Secret: "A"}, {Header: "Authorization", Bearer: true, MAC: "bb", Secret: "B"}}
+	got := matchEntries(l, es)
+	if len(got) != 1 || got[0].MAC != "bb" || got[0].Secret != "" {
+		t.Errorf("matched %+v, want B's entry alone, without its name", got)
+	}
+	// A route whose list is read back from sg-caddy (its spec can't be
+	// read) has no names: matched by its header and ranges.
+	l.Entries[1].Token = ""
+	if got := matchEntries(l, es); len(got) != 2 {
+		t.Errorf("without names matched %+v", got)
 	}
 }
 
@@ -679,8 +804,8 @@ func TestAllowChangeRecreatesNothing(t *testing.T) {
 	}
 }
 
-// Setting a gate token says that it takes effect at the app's next deploy,
-// naming the list it is in; through the API too.
+// Setting a gate token says that the gate takes it at once, naming the
+// list it is in; through the API too.
 func TestSecretSetSaysWhenATokenTakesEffect(t *testing.T) {
 	f, _ := gateBox(t, nil)
 	ctx := context.Background()
@@ -689,7 +814,7 @@ func TestSecretSetSaysWhenATokenTakesEffect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"web.expose.allow", "at the app's next deploy (`sheerglass redeploy gate`)"} {
+	for _, want := range []string{"web.expose.allow", "the gate admits the new value from now on, and no longer the old one"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("notice %q does not say %q", notice, want)
 		}
@@ -698,7 +823,7 @@ func TestSecretSetSaysWhenATokenTakesEffect(t *testing.T) {
 		t.Error("the notice holds the value")
 	}
 	_, header, _ := putSecret(t, f, "/v1/apps/gate/secrets/GATE", f.owner.Token, gateValue+"y")
-	if !strings.Contains(header, "at the app's next deploy") {
+	if !strings.Contains(header, "the gate admits the new value from now on") {
 		t.Errorf("the API's notice is %q", header)
 	}
 	// A secret no list names says nothing.
@@ -721,7 +846,8 @@ func TestDeleteSecretNamesItsGateUse(t *testing.T) {
 		t.Fatalf("the plan's uses %+v name no gate", p.Uses)
 	}
 	if !slices.ContainsFunc(p.After, func(s string) bool {
-		return strings.Contains(s, "The next deploy is refused until the token is set again or the entry is removed from the list.")
+		return strings.Contains(s, "refuses the token from the moment it is deleted") &&
+			strings.Contains(s, "The next deploy is refused until the token is set again or the entry is removed from the list.")
 	}) {
 		t.Errorf("the plan says after %q", p.After)
 	}

@@ -268,6 +268,21 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		return err
 	}
 	now := s.now()
+	// A gate token's hashes are made again from the value, in the fill's
+	// transaction (gateKeys reads the keys before it), and its ingress
+	// node recomposed after.
+	var keys gateHashes
+	var keysFor [2]string
+	if h, err := s.ownHold(ctx, s.st, a, id, now); err == nil && !h.Damaged && h.Method == fillMethod {
+		if app, name, err := fillTarget(h); err == nil {
+			if keys, err = s.gateKeys(ctx, sc, app, name); err != nil {
+				return err
+			}
+			keysFor = [2]string{app, name}
+		}
+	}
+	var regatedNodes []string
+	var filled [2]string
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		h, err := s.ownHold(ctx, tx, a, id, now)
 		if err != nil {
@@ -304,6 +319,12 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if err := s.vault.Set(ctx, in, app, name, value, a.Name); err != nil {
 			return outOfScope(err, app)
 		}
+		filled = [2]string{app, name}
+		if keys != nil && keysFor == filled {
+			if regatedNodes, err = regate(ctx, in, app, name, &value, keys); err != nil {
+				return err
+			}
+		}
 		if err := in.FinishHold(ctx, id); err != nil {
 			return err
 		}
@@ -314,5 +335,11 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 	if errors.Is(err, store.ErrNotFound) {
 		return errHoldDecided
 	}
-	return memberErr("fill secret", err)
+	if err != nil {
+		return memberErr("fill secret", err)
+	}
+	if msg := s.regated(ctx, filled[0], filled[1], "set", regatedNodes); msg != "" {
+		return serviceErr(KindUnavailable, "%s", msg)
+	}
+	return nil
 }

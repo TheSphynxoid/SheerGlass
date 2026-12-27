@@ -59,6 +59,11 @@ type Allow struct {
 type AllowRule struct {
 	Prefixes []netip.Prefix
 	Slot     int // -1: no token; else the index of its header in TokenHeaders
+	// Token is the name of its token's secret, as the spec names it: the
+	// server's, to give the verifier the hashes of that token alone. It is
+	// never written into Caddy's config, so a rule read back from it
+	// (StoredRoutes) has none.
+	Token string
 }
 
 // NewAllow is the list l of the route routeID as the edge checks it; nil
@@ -105,6 +110,7 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 				a.TokenHeaders = append(a.TokenHeaders, h)
 			}
 			rule.Slot = slices.Index(a.TokenHeaders, h)
+			rule.Token = e.Token
 		}
 		a.Entries = append(a.Entries, rule)
 	}

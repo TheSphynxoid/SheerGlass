@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -229,7 +230,7 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 			h := gateHeader(en)
 			out[e.Route.Domain] = append(out[e.Route.Domain], model.VerifyEntry{
 				Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
-				MAC: hex.EncodeToString(model.VerifyMAC(key, e.Route.Domain, h, v)),
+				MAC: hex.EncodeToString(model.VerifyMAC(key, e.Route.Domain, h, v)), Secret: en.Token,
 			})
 		}
 	}
@@ -398,9 +399,11 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 
 // matchEntries are those of es (an app's stored entries for a route) that
 // an entry of l, the route's list as Caddy is given it, has: the same
-// header and the same address ranges. One the list no longer has (a list
-// changed since the hashes were made) is left out: the verifier never
-// admits more than the list says.
+// token's name (unless l was read back from Caddy's config, which holds
+// none), the same header and the same address ranges. One the list no
+// longer has (a list changed since the hashes were made) is left out: the
+// verifier never admits more than the list says. The token's name stays
+// with the fragment: the node is given none.
 func matchEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry {
 	var out []model.VerifyEntry
 	for _, e := range es {
@@ -409,6 +412,9 @@ func matchEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry 
 		}
 		if slices.ContainsFunc(l.Entries, func(r ingress.AllowRule) bool {
 			if r.Slot < 0 || r.Slot >= len(l.TokenHeaders) || l.TokenHeaders[r.Slot] != e.Header || len(r.Prefixes) != len(e.Prefixes) {
+				return false
+			}
+			if r.Token != "" && r.Token != e.Secret {
 				return false
 			}
 			for i, p := range r.Prefixes {
@@ -468,8 +474,7 @@ func gateUses(a *spec.App, name string) []string {
 }
 
 // gateTokenNotice is what setting app's secret name says when a's lists
-// name it ("" when none does): its new value is checked from the app's
-// next deploy on.
+// name it ("" when none does): the gate takes its new value at once.
 func gateTokenNotice(app, name string, a *spec.App) string {
 	svcs := gateUses(a, name)
 	if len(svcs) == 0 {
@@ -479,8 +484,121 @@ func gateTokenNotice(app, name string, a *spec.App) string {
 	for i, sn := range svcs {
 		paths[i] = sn + ".expose.allow"
 	}
-	return fmt.Sprintf("%s is a gate token of %s: the new value is checked at the app's next deploy (`sheerglass redeploy %s`); until then the gate admits the value it was deployed with",
+	return fmt.Sprintf("%s is a gate token of %s: the gate admits the new value from now on, and no longer the old one; no container of %s is recreated",
 		name, strings.Join(paths, ", "), app)
+}
+
+// gateHashes is what regate rewrites: for each node, the key under which
+// app's fragment there holds the hashes of a token (nil: the key can't be
+// read, and the token's entries are taken out).
+type gateHashes map[string][]byte
+
+// gateKeys are the verifier keys of the nodes where app has a fragment,
+// read through sc before the transaction that changes the secret name
+// (vault reads can't run inside one), when a fragment's gate holds the
+// token or the app's latest spec names it as one; nil otherwise, so a
+// secret no gate uses costs a read of the fragments and the spec.
+func (s *Service) gateKeys(ctx context.Context, sc *store.Scoped, app, name string) (gateHashes, error) {
+	rows, err := appFragments(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
+	used := false
+	for _, r := range rows {
+		var f model.Assignment
+		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
+			return nil, fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
+		}
+		used = used || holdsToken(f.Verify, name)
+	}
+	if !used {
+		raw, _, err := sc.LatestSpec(ctx, app)
+		if err == nil {
+			if a, err := effectiveSpec(ctx, sc, app, raw); err == nil {
+				used = len(gateUses(a, name)) > 0
+			}
+		}
+	}
+	if !used || len(rows) == 0 {
+		return nil, nil
+	}
+	out := gateHashes{}
+	for _, r := range rows {
+		key, err := s.storedVerifierKey(ctx, r.node)
+		if err != nil {
+			return nil, err
+		}
+		out[r.node] = key
+	}
+	return out, nil
+}
+
+// holdsToken reports whether t holds an entry of the token name.
+func holdsToken(t *model.VerifyTable, name string) bool {
+	if t == nil {
+		return false
+	}
+	for _, es := range t.Routes {
+		if slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.Secret == name }) {
+			return true
+		}
+	}
+	return false
+}
+
+// regate rewrites, through tx (in the transaction that sets or deletes the
+// secret), the entries of the token name in app's fragments: each gets the
+// hash of value under its node's key (keys), or is taken out when the
+// secret is deleted (value nil), the value can't be a token, or the node's
+// key was not read. Nothing else of a fragment changes, so the recompose
+// that follows changes the verifier's table alone. It returns the nodes
+// whose fragment changed.
+func regate(ctx context.Context, tx *store.Scoped, app, name string, value *string, keys gateHashes) ([]string, error) {
+	var nodes []string
+	err := rewriteFragmentsOn(ctx, tx, app, func(node string, f *model.Assignment) (bool, error) {
+		if !holdsToken(f.Verify, name) {
+			return false, nil
+		}
+		key := keys[node]
+		for domain, es := range f.Verify.Routes {
+			var kept []model.VerifyEntry
+			for _, e := range es {
+				if e.Secret != name {
+					kept = append(kept, e)
+					continue
+				}
+				if value == nil || len(key) != verifierKeyLen || tokenValueRefusal("", name, *value) != "" {
+					continue
+				}
+				e.MAC = hex.EncodeToString(model.VerifyMAC(key, domain, e.Header, *value))
+				kept = append(kept, e)
+			}
+			if len(kept) == 0 {
+				delete(f.Verify.Routes, domain)
+			} else {
+				f.Verify.Routes[domain] = kept
+			}
+		}
+		nodes = append(nodes, node)
+		return true, nil
+	})
+	return nodes, err
+}
+
+// regated recomposes nodes, whose fragments regate changed for app's
+// secret name, after the change committed: the verifier then checks the
+// value as it is now. what is "set" or "deleted". A failure is logged and
+// said ("" when none): the fragments hold the change, and the node's next
+// compose (a deploy, a save, the server's start) sends it.
+func (s *Service) regated(ctx context.Context, app, name, what string, nodes []string) string {
+	if len(nodes) == 0 {
+		return ""
+	}
+	if _, err := s.recompose(ctx, nodes, nil, false); err != nil {
+		log.Printf("sheerglassd: api: recompose %s after the gate token %s of %s was %s: %v", strings.Join(nodes, ", "), name, app, what, err)
+		return fmt.Sprintf("the gate token %s of %s is %s, and the ingress node is not told yet: it is at its next compose (a deploy, a settings save or the server's start); the gate admits what it did until then", name, app, what)
+	}
+	return ""
 }
 
 // gateWarning is what a deploy of a, app's spec, says when its lists need

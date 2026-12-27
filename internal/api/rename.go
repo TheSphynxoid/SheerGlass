@@ -848,6 +848,11 @@ func (s *Service) sendRenames(ctx context.Context, all *store.Scoped, app, ingID
 // changed; nothing else of the fragment row (its deployment, generation,
 // settled state) moves.
 func rewriteFragments(ctx context.Context, all *store.Scoped, app string, change func(*model.Assignment) (bool, error)) error {
+	return rewriteFragmentsOn(ctx, all, app, func(_ string, f *model.Assignment) (bool, error) { return change(f) })
+}
+
+// rewriteFragmentsOn is rewriteFragments, telling change the node of each.
+func rewriteFragmentsOn(ctx context.Context, all *store.Scoped, app string, change func(node string, f *model.Assignment) (bool, error)) error {
 	rows, err := appFragments(ctx, all, app)
 	if err != nil {
 		return err
@@ -857,7 +862,7 @@ func rewriteFragments(ctx context.Context, all *store.Scoped, app string, change
 		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			return fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
 		}
-		changed, err := change(&f)
+		changed, err := change(r.node, &f)
 		if err != nil {
 			return fmt.Errorf("fragment %s on %s: %w", app, r.node, err)
 		}

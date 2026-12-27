@@ -338,7 +338,7 @@ func TestNewAllow(t *testing.T) {
 		spec.AllowEntry{Token: "C", Header: "X-Gate"},
 		spec.AllowEntry{Token: "D", Header: "X-Other"})
 	want := &Allow{RouteID: "a.example.net", TokenHeaders: []string{"Authorization", "X-Gate", "X-Other"}, Entries: []AllowRule{
-		{Slot: 1}, {Prefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Slot: -1}, {Slot: 0}, {Slot: 1}, {Slot: 2},
+		{Slot: 1, Token: "B"}, {Prefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Slot: -1}, {Slot: 0, Token: "A"}, {Slot: 1, Token: "C"}, {Slot: 2, Token: "D"},
 	}}
 	if !reflect.DeepEqual(a, want) || !a.NeedsVerifier() {
 		t.Errorf("NewAllow = %+v, want %+v", a, want)
@@ -514,7 +514,11 @@ func TestStoredRoutesReadsAllowBack(t *testing.T) {
 		if err != nil {
 			t.Fatalf("StoredRoutes: %v\n%s", err, b)
 		}
-		if len(got) != len(want)+1 || !reflect.DeepEqual(got[1:], want) {
+		read := slices.Clone(want)
+		for i := range read {
+			read[i].Allow = unnamed(read[i].Allow)
+		}
+		if len(got) != len(want)+1 || !reflect.DeepEqual(got[1:], read) {
 			t.Fatalf("StoredRoutes = %s\nwant %s", show(got), show(want))
 		}
 	}
@@ -729,7 +733,9 @@ func TestHeldAppKeepsItsAllow(t *testing.T) {
 			t.Fatalf("%s: the kept config does not read back: %v", name, err)
 		}
 		i := slices.IndexFunc(rs, func(r Route) bool { return r.Domain == "shop.example.net" })
-		if i < 0 || !reflect.DeepEqual(rs[i], *tc.want) {
+		want := *tc.want
+		want.Allow = unnamed(want.Allow)
+		if i < 0 || !reflect.DeepEqual(rs[i], want) {
 			t.Errorf("%s: shop is %s, want %s", name, show(rs), show([]Route{*tc.want}))
 		}
 		if j := slices.IndexFunc(rs, func(r Route) bool { return r.Domain == "crm.example.net" }); j < 0 || rs[j] != crm("9000") {
@@ -764,7 +770,7 @@ func TestHeldAppNeverWrapsAnotherApp(t *testing.T) {
 		"another app, the old container its fallback only by port": {Route{Domain: "shop.example.net", Upstream: "sg-zed-site-web:80", Fallback: "sg-zed-site-old:80"},
 			Route{Domain: "shop.example.net", Closed: true}},
 		"the same app renamed": {Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web2:80", Fallback: "sg-erin-shop-web:80", Allow: yList},
-			Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", Allow: yList}},
+			Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", Allow: unnamed(yList)}},
 	} {
 		conf, err := CaddyConfig([]Route{tc.conf}, allowOptions())
 		if err != nil {
@@ -779,6 +785,20 @@ func TestHeldAppNeverWrapsAnotherApp(t *testing.T) {
 			t.Errorf("%s: %s, %v; want %s", name, show(rs), err, show([]Route{tc.want}))
 		}
 	}
+}
+
+// unnamed is a as StoredRoutes reads it back: Caddy's config holds no
+// token's name.
+func unnamed(a *Allow) *Allow {
+	if a == nil {
+		return nil
+	}
+	out := *a
+	out.Entries = slices.Clone(a.Entries)
+	for i := range out.Entries {
+		out.Entries[i].Token = ""
+	}
+	return &out
 }
 
 // A held app whose rename was just confirmed: live still dials the new name
