@@ -85,6 +85,9 @@ var notSwept = []struct{ why, entries string }{
 		route POST /v1/org/leave
 		route PUT /v1/platform/accounts/{account}/operator
 		route POST /v1/platform/accounts/{account}/unlock`},
+	{"names a node by its name, looked up in the box's nodes: it makes a random verifier key, kept sealed in the default organisation's vault, and keyed hashes of the gate tokens of the node's apps, never the tokens (ReplaceVerifierKey in internal/api/verifierkey.go; TestTokenNeverInTheClear in internal/api searches for the tokens it hashes)", `
+		method ReplaceVerifierKey
+		route POST /v1/platform/nodes/{node}/verifier-key`},
 	{"asks the box to update to a version, which must be a plain vMAJOR.MINOR.PATCH (release.ValidVersion, upgrade.WriteRequest)", `
 		method RequestUpdate
 		method RequestUpdateCheck
