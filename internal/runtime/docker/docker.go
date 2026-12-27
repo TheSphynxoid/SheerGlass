@@ -2668,3 +2668,45 @@ func (d *Driver) NetworkGateway(ctx context.Context, name string) (string, error
 	}
 	return "", nil
 }
+
+// EdgeAddress is container's IPv4 address on sg-edge, read from Docker:
+// the verifier admits checks from it alone (agent.PeerAddrs). Only a
+// container that is SheerGlass's (ownLabels, the Selector), running, named
+// exactly container and joined to the managed sg-edge (by the network's
+// id, not the name) has one; any other is an error wrapping
+// runtime.ErrNoContainer. An engine that fails is an error of the
+// driver's own words, never the engine's.
+func (d *Driver) EdgeAddress(ctx context.Context, container string) (netip.Addr, error) {
+	const edge = "sg-edge"
+	none := fmt.Errorf("%s has no address on %s to answer from: %w", container, edge, runtime.ErrNoContainer)
+	n, err := d.cli.NetworkInspect(ctx, edge, client.NetworkInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return netip.Addr{}, none
+	}
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("cannot inspect %s", edge)
+	}
+	if n.Network.Name != edge || n.Network.ID == "" || !isManaged(n.Network.Labels, d.Selector) {
+		return netip.Addr{}, none
+	}
+	r, err := d.cli.ContainerInspect(ctx, container, client.ContainerInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return netip.Addr{}, none
+	}
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("cannot inspect %s", container)
+	}
+	c := r.Container
+	if strings.TrimPrefix(c.Name, "/") != container || c.Config == nil ||
+		!isManaged(d.ownLabels(ctx, c.ID, container, c.Image, c.Config.Labels), d.Selector) {
+		return netip.Addr{}, none
+	}
+	if c.State == nil || !c.State.Running || c.NetworkSettings == nil {
+		return netip.Addr{}, none
+	}
+	ep := c.NetworkSettings.Networks[edge]
+	if ep == nil || ep.NetworkID != n.Network.ID || !ep.IPAddress.Is4() {
+		return netip.Addr{}, none
+	}
+	return ep.IPAddress, nil
+}
