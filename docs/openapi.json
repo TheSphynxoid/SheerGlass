@@ -4601,6 +4601,13 @@
           "generation": {
             "type": "integer"
           },
+          "host_routes": {
+            "description": "HostRoutes, in an app's fragment on the ingress node, are the domains of its routes to the ingress host (spec.App.Routes), so that they are kept as stored while its spec can't be read. Never in a node's assignment.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "networks": {
             "items": {
               "$ref": "#/components/schemas/model.NetworkSpec"
