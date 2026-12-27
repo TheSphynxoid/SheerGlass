@@ -462,6 +462,7 @@ func (s *Service) watchDirect(ctx context.Context, now time.Time) error {
 	for _, o := range slices.Sorted(maps.Keys(byOrg)) {
 		s.direct.noteServed(o, byOrg[o], s.now())
 	}
+	s.direct.pruneServed(byOrg, s.now())
 	for _, d := range served {
 		if slices.Contains(stored, d) { // not in the pass that first serves it
 			s.direct.setCert(d, s.checkCert(ctx, d) == nil)

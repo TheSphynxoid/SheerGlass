@@ -1597,6 +1597,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   served in 7 days) are fixed, not settings. The grace after a name leaves the
   box is an hour, whatever its record's time to live: Go's resolver does not
   return TTLs.
+- The weekly count (`<state_dir>/direct-names.json`) is per-organisation
+  state kept outside the store: the store's guards (scoped handles, owned
+  tables, an app's removal) don't see it, a restore from backup resets it,
+  and after an app move its names count as newly served in the organisation
+  it moved to (they stay served, but take that organisation's weekly room
+  for 7 days). It is a courtesy limit that only sheerglassd reads; a table
+  would bring it under those guards.
 - A gateway mismatch that holds `sg-caddypublic` back (`gatePublic`, older
   than direct app routes) stops the app domains the box served itself, not
   only the panel: status says `public-entry-held`, but nothing keeps them

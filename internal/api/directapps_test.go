@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1192,5 +1194,30 @@ func TestDirectMissesSecondsApartAreOne(t *testing.T) {
 	directWatch(t, f, now.Add(directMissGap))
 	if got := directServed(t, f); slices.Contains(got, "shop.example.test") {
 		t.Errorf("a miss directMissGap after the first kept shop: %v", got)
+	}
+}
+
+// The names file keeps no entry older than the window but a name still
+// served: an organisation that serves nothing now, or a name it no longer
+// serves, is pruned once its 7 days are over, and an organisation with no
+// entry left goes from the file.
+func TestDirectNamesFileIsPruned(t *testing.T) {
+	file := t.TempDir() + "/direct-names.json"
+	now := time.Now()
+	var d directState
+	d.load(file)
+	d.noteServed("org1", []string{"a.example.test", "b.example.test"}, now)
+	d.noteServed("org2", []string{"c.example.test"}, now)
+	d.noteServed("org3", []string{"d.example.test"}, now.Add(directWindow))
+	d.pruneServed(map[string][]string{"org1": {"a.example.test"}}, now.Add(directWindow+time.Minute))
+	var e directState
+	e.load(file)
+	want := map[string][]string{"org1": {"a.example.test"}, "org3": {"d.example.test"}}
+	got := map[string][]string{}
+	for o, m := range e.served {
+		got[o] = slices.Sorted(maps.Keys(m))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the file keeps %v, want %v", got, want)
 	}
 }

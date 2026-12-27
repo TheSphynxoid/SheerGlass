@@ -1238,7 +1238,11 @@ challenge reaches the box, and no organisation uses up the box's ACME account
 tenants on one operator's domain share) for another. The names served
 already rank first: a new name never pushes a live one out, it waits. The
 count of names newly served is kept in `direct-names.json` in the server's
-state directory, so a restart does not reset it.
+state directory, so a restart does not reset it; an entry goes once its 7
+days are over and its name is no longer served. The file is not in the
+control plane's backup (that holds the database alone): a box restored from
+a backup, or one whose file is lost or damaged, counts afresh from the names
+served at the time, so up to 10 more names can be newly served that week.
 
 A deploy looks its domains up; sheerglassd looks every name up again every 5
 minutes, each address family apart. A lookup that fails tells nothing, and

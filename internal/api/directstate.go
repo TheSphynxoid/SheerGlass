@@ -303,3 +303,30 @@ func (d *directState) recordNotOurs(host string) bool {
 	defer d.mu.Unlock()
 	return d.notOurs[host]
 }
+
+// pruneServed forgets, of every organisation, each name first served
+// before the window that serving (organisation to the names it serves now)
+// does not name, and an organisation left with none.
+//
+// A name still served keeps its entry, however old: forgotten, it would
+// count as newly served at the next pass.
+func (d *directState) pruneServed(serving map[string][]string, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	changed := false
+	for o, m := range d.served {
+		for n, at := range m {
+			if !slices.Contains(serving[o], n) && now.Sub(at) >= directWindow {
+				delete(m, n)
+				changed = true
+			}
+		}
+		if len(m) == 0 {
+			delete(d.served, o)
+			changed = true
+		}
+	}
+	if changed {
+		d.save()
+	}
+}
