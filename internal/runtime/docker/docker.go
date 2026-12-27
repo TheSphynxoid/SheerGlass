@@ -2669,27 +2669,28 @@ func (d *Driver) NetworkGateway(ctx context.Context, name string) (string, error
 	return "", nil
 }
 
-// NetworkSubnet returns the IPv4 subnet Docker gave the managed network
-// name ("" when there is none: no such network, or one SheerGlass does not
-// manage). It only inspects; an engine that fails is an error of the
-// driver's own words.
-func (d *Driver) NetworkSubnet(ctx context.Context, name string) (string, error) {
+// NetworkSubnets returns the subnets, IPv4 and IPv6, Docker gave the
+// managed network name (none when there is no such network, or one
+// SheerGlass does not manage). It only inspects; an engine that fails is
+// an error of the driver's own words.
+func (d *Driver) NetworkSubnets(ctx context.Context, name string) ([]string, error) {
 	n, err := d.cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if cerrdefs.IsNotFound(err) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("cannot inspect %s", name)
+		return nil, fmt.Errorf("cannot inspect %s", name)
 	}
 	if n.Network.Name != name || !isManaged(n.Network.Labels, d.Selector) {
-		return "", nil
+		return nil, nil
 	}
+	var out []string
 	for _, c := range n.Network.IPAM.Config {
-		if c.Subnet.IsValid() && c.Subnet.Addr().Is4() {
-			return c.Subnet.Masked().String(), nil
+		if c.Subnet.IsValid() {
+			out = append(out, c.Subnet.Masked().String())
 		}
 	}
-	return "", nil
+	return out, nil
 }
 
 // EdgeAddress is container's IPv4 address on sg-edge, read from Docker:

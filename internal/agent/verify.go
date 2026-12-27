@@ -123,10 +123,11 @@ type Verifier struct {
 
 	table atomic.Pointer[verifyState]
 	known atomic.Pointer[peerAddrs]
-	// edge is sg-edge's IPv4 subnet as last read (nil: never read). While
+	// edge is sg-edge's subnets (IPv4 and IPv6) as last read (nil: never
+	// read). While
 	// a table names no entry proxy's address, no client address in it is
 	// admitted.
-	edge atomic.Pointer[netip.Prefix]
+	edge atomic.Pointer[[]netip.Prefix]
 
 	// refreshMu is held by the refresh under way; a check that finds it
 	// held does not wait for it. lastRefresh and said are under it.
@@ -518,7 +519,7 @@ func (v *Verifier) decide(r *http.Request) int {
 // decides reports whether st admits r and, during an apply, whether the
 // table before it does too when it holds r's route: a route only the new
 // table holds is one only the new config asks for.
-func (st *verifyState) decides(r *http.Request, known *peerAddrs, edge *netip.Prefix) bool {
+func (st *verifyState) decides(r *http.Request, known *peerAddrs, edge *[]netip.Prefix) bool {
 	if !st.admits(r, known, edge) {
 		return false
 	}
@@ -530,10 +531,13 @@ func (st *verifyState) decides(r *http.Request, known *peerAddrs, edge *netip.Pr
 	return true
 }
 
-// setEdge makes p sg-edge's subnet, as read from the runtime.
-func (v *Verifier) setEdge(p netip.Prefix) {
-	p = p.Masked()
-	v.edge.Store(&p)
+// setEdge makes ps sg-edge's subnets, as read from the runtime.
+func (v *Verifier) setEdge(ps ...netip.Prefix) {
+	out := make([]netip.Prefix, len(ps))
+	for i, p := range ps {
+		out[i] = p.Masked()
+	}
+	v.edge.Store(&out)
 }
 
 // isPeer reports whether a is the address last read of a container st
@@ -700,7 +704,7 @@ func (v *Verifier) bucketCount() int {
 // own (a proxy that sent no client address leaves its own as the client's).
 // While st names no entry proxy's address, that is every address in
 // sg-edge's subnet edge (none known: every address): no client has one.
-func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *netip.Prefix) bool {
+func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *[]netip.Prefix) bool {
 	if r.Method != http.MethodGet || r.RequestURI != ingress.VerifierPath {
 		return false
 	}
@@ -735,7 +739,7 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *netip.Pre
 		return ok && a == u
 	}) {
 		return false
-	} else if len(st.proxies) == 0 && (edge == nil || edge.Contains(u)) {
+	} else if len(st.proxies) == 0 && (edge == nil || slices.ContainsFunc(*edge, func(p netip.Prefix) bool { return p.Contains(u) })) {
 		return false
 	}
 	// The MAC of each header's token, made once for the request (Bearer
@@ -1015,17 +1019,18 @@ func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
 
 // serveVerifier opens r.port on sg-edge's gateway and answers checks there
 // until ctx ends (nil then), the listener fails, or a kick finds the
-// gateway moved (errEdgeMoved). The peers' addresses are read once it
-// listens, never before: a restarted agent's port is open at once, and a
-// peer's first connection meanwhile is closed (Caddy dials again). Each
-// engine call is bounded by engineWait.
+// gateway moved (errEdgeMoved). The peers' addresses and sg-edge's
+// subnets are read once it listens, never before: a restarted agent's
+// port is open at once, and a peer's first connection meanwhile is closed
+// (Caddy dials again). Subnets that could not be read yet are read again
+// each second on the verifier's clock. Each engine call is bounded by
+// engineWait.
 func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 	v := a.theVerifier()
 	gw, ok := a.readEdgeGateway(ctx)
 	if !ok {
 		return fmt.Errorf("%s's gateway is not known", ingress.EdgeNetwork)
 	}
-	a.readEdgeSubnet(ctx)
 	l, err := a.listenVerifierAt(ctx, gw, r.port)
 	if err != nil {
 		return err
@@ -1041,13 +1046,30 @@ func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 		}
 	}()
 	a.refreshPeers(ctx)
+	a.readEdgeSubnet(ctx)
+	var again clock.Timer // while the subnets are not known
+	defer func() {
+		if again != nil {
+			again.Stop()
+		}
+	}()
 	for {
+		var retry <-chan time.Time
+		if again == nil && v.edge.Load() == nil {
+			again = v.clk.NewTimer(time.Second)
+		}
+		if again != nil {
+			retry = again.C()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-served:
 			served = nil
 			return err
+		case <-retry:
+			again = nil
+			a.readEdgeSubnet(ctx)
 		case <-r.kick:
 			a.refreshPeers(ctx)
 			a.readEdgeSubnet(ctx)
@@ -1065,14 +1087,15 @@ func (a *Agent) refreshPeers(ctx context.Context) {
 	a.theVerifier().refresh(rctx)
 }
 
-// edgeSubnetter is a runtime that can read a managed network's subnet.
+// edgeSubnetter is a runtime that can read a managed network's subnets.
 type edgeSubnetter interface {
-	NetworkSubnet(ctx context.Context, name string) (string, error)
+	NetworkSubnets(ctx context.Context, name string) ([]string, error)
 }
 
-// readEdgeSubnet gives the verifier sg-edge's IPv4 subnet, read within the
-// engine's timeout. One it can't read leaves the one read before (none:
-// while the table names no entry proxy, every check is refused).
+// readEdgeSubnet gives the verifier sg-edge's subnets, IPv4 and IPv6, read
+// within the engine's timeout. What it can't read (an error, no subnet, one
+// that does not parse) leaves what was read before (none: while the table
+// names no entry proxy, every check is refused).
 func (a *Agent) readEdgeSubnet(ctx context.Context) {
 	g, ok := a.Runtime.(edgeSubnetter)
 	if !ok {
@@ -1080,13 +1103,19 @@ func (a *Agent) readEdgeSubnet(ctx context.Context) {
 	}
 	sctx, cancel := context.WithTimeout(ctx, a.engineWait())
 	defer cancel()
-	s, err := g.NetworkSubnet(sctx, ingress.EdgeNetwork)
-	if err != nil {
+	ss, err := g.NetworkSubnets(sctx, ingress.EdgeNetwork)
+	if err != nil || len(ss) == 0 {
 		return
 	}
-	if p, err := netip.ParsePrefix(s); err == nil && p.Addr().Is4() {
-		a.theVerifier().setEdge(p)
+	ps := make([]netip.Prefix, 0, len(ss))
+	for _, s := range ss {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p.Addr().Zone() != "" || p.Addr().Is4In6() {
+			return
+		}
+		ps = append(ps, p)
 	}
+	a.theVerifier().setEdge(ps...)
 }
 
 // readEdgeGateway is sg-edge's IPv4 gateway, read within the engine's

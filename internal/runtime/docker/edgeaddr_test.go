@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,33 +85,39 @@ func onEdge(ip string) map[string]any {
 // A container's address on sg-edge is read only from a container that is
 // SheerGlass's, running, named as asked, on the managed sg-edge; anything
 // else is no address, and says the container is not there to ask.
-// The verifier reads sg-edge's subnet: the managed network's IPv4 one, and
-// no other's.
-func TestNetworkSubnetOnlyManaged(t *testing.T) {
+// The verifier reads sg-edge's subnets: the managed network's, IPv4 and
+// IPv6, and no other's.
+func TestNetworkSubnetsOnlyManaged(t *testing.T) {
 	ctx := context.Background()
 	e := &edgeEngine{net: edgeNet(managed)}
 	d := newDriver(e.client(t), t.TempDir())
-	if s, err := d.NetworkSubnet(ctx, "sg-edge"); err != nil || s != "10.9.0.0/24" {
+	if s, err := d.NetworkSubnets(ctx, "sg-edge"); err != nil || !slices.Equal(s, []string{"10.9.0.0/24"}) {
 		t.Fatalf("the managed sg-edge: %q, %v", s, err)
+	}
+	dual := edgeNet(managed)
+	dual["IPAM"] = map[string]any{"Config": []any{
+		map[string]any{"Subnet": "10.9.0.0/24", "Gateway": "10.9.0.1"},
+		map[string]any{"Subnet": "fd00:9::/64", "Gateway": "fd00:9::1"},
+	}}
+	e = &edgeEngine{net: dual}
+	if s, err := newDriver(e.client(t), t.TempDir()).NetworkSubnets(ctx, "sg-edge"); err != nil || !slices.Equal(s, []string{"10.9.0.0/24", "fd00:9::/64"}) {
+		t.Errorf("a dual-stack sg-edge: %q, %v", s, err)
 	}
 	for _, p := range e.paths {
 		if !strings.HasPrefix(p, "GET ") && p != "HEAD /_ping" {
 			t.Errorf("NetworkSubnet sent %s", p)
 		}
 	}
-	v6 := edgeNet(managed)
-	v6["IPAM"] = map[string]any{"Config": []any{map[string]any{"Subnet": "fd00:9::/64", "Gateway": "fd00:9::1"}}}
 	other := edgeNet(managed)
 	other["Name"] = "sg-edge-x"
 	for what, n := range map[string]map[string]any{
 		"an unmanaged sg-edge":      edgeNet(map[string]string{}),
 		"no sg-edge":                nil,
-		"an IPv6 subnet alone":      v6,
 		"a network of another name": other,
 	} {
 		e := &edgeEngine{net: n}
 		d := newDriver(e.client(t), t.TempDir())
-		if s, err := d.NetworkSubnet(ctx, "sg-edge"); err != nil || s != "" {
+		if s, err := d.NetworkSubnets(ctx, "sg-edge"); err != nil || len(s) != 0 {
 			t.Errorf("%s: %q, %v", what, s, err)
 		}
 	}

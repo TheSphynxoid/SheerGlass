@@ -221,7 +221,7 @@ func runRun(args []string) error {
 	// the driver.
 	var _ agent.PeerAddrs = rt
 	var _ interface {
-		NetworkSubnet(context.Context, string) (string, error)
+		NetworkSubnets(context.Context, string) ([]string, error)
 	} = rt
 	// The login comes sealed; the agent opens it with the node's key.
 	rt.PullLogin = func(ctx context.Context, ref, org string) (*model.RegistryAuth, bool, error) {

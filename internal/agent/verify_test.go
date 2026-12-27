@@ -878,12 +878,13 @@ func TestRefusalClosesTheConnection(t *testing.T) {
 	}
 }
 
-// rawCheck sends the request text and returns the status of the answer.
+// rawCheck sends the request text and returns the status of the answer; 0
+// when nothing listens there, or the connection closed without one.
 func rawCheck(t *testing.T, addr, text string) int {
 	t.Helper()
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
-		t.Fatal(err)
+		return 0
 	}
 	defer c.Close()
 	go io.WriteString(c, text) // the server may answer before it has read it all
@@ -933,6 +934,11 @@ func TestClientOnTheEdgeRefusedWithoutProxies(t *testing.T) {
 		wantCode(t, v, "a client in sg-edge's subnet, "+c, req(caddyIP, client(c)), 403)
 	}
 	wantCode(t, v, "next to the subnet", req(caddyIP, client("10.9.1.2")), 200)
+	// Both its subnets, when sg-edge has IPv6 too.
+	v.setEdge(testEdge, netip.MustParsePrefix("fd00:9::/64"))
+	wantCode(t, v, "a client in sg-edge's IPv6 subnet", req(caddyIP, client("fd00:9::7")), 403)
+	wantCode(t, v, "a client in its IPv4 subnet still", req(caddyIP, client("10.9.0.77")), 403)
+	wantCode(t, v, "a client outside both", req(caddyIP, client("2001:db8::7")), 200)
 	// With the proxies named, they are what is refused.
 	v.Update(table(), vKey)
 	wantCode(t, v, "a named proxy", req(caddyIP, client(cfdIP.String())), 403)
@@ -1090,8 +1096,8 @@ func TestDecidesByBothTables(t *testing.T) {
 }
 
 // peerRuntime is a fakeRuntime whose containers have addresses on sg-edge,
-// and whose sg-edge has gateway (none when invalid) and subnet (testEdge
-// when "", none when "none").
+// and whose sg-edge has gateway (none when invalid) and subnets (testEdge
+// when "", none when "none", else those listed with commas).
 type peerRuntime struct {
 	fakeRuntime
 	peers   *fakePeers
@@ -1099,14 +1105,16 @@ type peerRuntime struct {
 	subnet  string
 }
 
-func (p *peerRuntime) NetworkSubnet(context.Context, string) (string, error) {
+func (p *peerRuntime) NetworkSubnets(context.Context, string) ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	switch p.subnet {
 	case "":
-		return testEdge.String(), nil
+		return []string{testEdge.String()}, nil
 	case "none":
-		return "", nil
+		return nil, nil
 	}
-	return p.subnet, nil
+	return strings.Split(p.subnet, ","), nil
 }
 
 func (p *peerRuntime) EdgeAddress(ctx context.Context, name string) (netip.Addr, error) {
@@ -1635,6 +1643,8 @@ func TestAgentReadsTheEdgeSubnet(t *testing.T) {
 		{"", "10.9.0.9", 403},
 		{"10.20.0.0/16", "10.9.0.9", 200},
 		{"10.20.0.0/16", "10.20.30.40", 403},
+		{"10.20.0.0/16,fd00:9::/64", "fd00:9::5", 403},
+		{"10.20.0.0/16,fd00:9::/64", "2001:db8::5", 200},
 		{"none", "198.51.100.7", 403},
 	} {
 		dir := t.TempDir()
@@ -1662,6 +1672,39 @@ func TestAgentReadsTheEdgeSubnet(t *testing.T) {
 		cancel()
 		<-done
 	}
+}
+
+// A subnet that can't be read is read again each second, on the
+// verifier's clock, until it is: not only at the next apply.
+func TestEdgeSubnetReadAgainUntilKnown(t *testing.T) {
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	p := newPeers()
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	rt := &peerRuntime{peers: p, gateway: "127.0.0.1", subnet: "none"}
+	one := verifyAsg(t, 1, k)
+	one.Verify.Proxies = nil
+	fs := newFakeServer(t, one)
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	clk := clock.NewFake(vStart)
+	a.verifyClock = clk
+	port, addr := verifierPort(t, a)
+	one.Verify.Port = port
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	text := checkWith(map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
+	if c := listenerCode(t, addr, text); c != 403 {
+		t.Fatalf("with no subnet known: %d, want 403", c)
+	}
+	rt.mu.Lock()
+	rt.subnet = ""
+	rt.mu.Unlock()
+	testwait.For(t, "the subnet read again", func() bool {
+		clk.Advance(time.Second)
+		return rawCheck(t, addr(), text) == 200
+	})
 }
 
 // The verifier's engine calls (its peers' addresses, sg-edge's gateway)
