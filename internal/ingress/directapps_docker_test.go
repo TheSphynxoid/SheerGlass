@@ -278,9 +278,16 @@ func TestDirectHopKeepsTheClientAddress(t *testing.T) {
 	if resp := r.send(r.visitorName(), r.direct("and.example.test", bearer(gate))); resp.Status != http.StatusOK {
 		t.Errorf("ips and a token through the hop: %+v, want it admitted", resp)
 	}
+	// The stranger, on sg-edge, reaches sg-caddypublic at its address there.
+	onEdge := func(q allowReq) allowReq {
+		q.URL = "https://" + r.publicAddr().String() + "/echo"
+		return q
+	}
 	refused := map[string]func() allowResp{
-		"another address through the hop": func() allowResp { return r.send(r.stranger, r.direct("ips.example.test")) },
-		"another address, with the token": func() allowResp { return r.send(r.stranger, r.direct("and.example.test", bearer(gate))) },
+		"another address through the hop": func() allowResp { return r.send(r.stranger, onEdge(r.direct("ips.example.test"))) },
+		"another address, with the token": func() allowResp {
+			return r.send(r.stranger, onEdge(r.direct("and.example.test", bearer(gate))))
+		},
 	}
 	for name, send := range refused {
 		if resp := send(); !isForbidden(resp) {
@@ -378,14 +385,15 @@ func TestDirectRefusedNeverReachesTheApp(t *testing.T) {
 // A client on the box itself reaches sg-caddypublic through a published
 // port from sg-edge's gateway, and sg-caddypublic hands sg-caddy that
 // address: it passes no ips entry, not one naming sg-edge's range nor one
-// naming every address, and is no entry's client for a token with ips;
+// naming half of every address (0.0.0.0/1), and is no entry's client for a
+// token with ips;
 // a token alone still holds, and an open route is still open.
 func TestDirectPeerOnTheBoxPassesNoIPs(t *testing.T) {
 	r := newRig(t)
 	r.startDirect(
 		r.gated("edge.example.test", spec.AllowEntry{IPs: []string{r.edgeSubnet}}),
-		r.gated("all.example.test", spec.AllowEntry{IPs: []string{"0.0.0.0/0"}}),
-		r.gated("and.example.test", spec.AllowEntry{IPs: []string{"0.0.0.0/0"}, Token: "GATE"}),
+		r.gated("all.example.test", spec.AllowEntry{IPs: []string{"0.0.0.0/1"}}),
+		r.gated("and.example.test", spec.AllowEntry{IPs: []string{"0.0.0.0/1"}, Token: "GATE"}),
 		r.gated("token.example.test", spec.AllowEntry{Token: "GATE"}),
 	)
 	local := func(host string, headers ...[2]string) allowResp {
