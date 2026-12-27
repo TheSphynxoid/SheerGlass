@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -280,11 +281,13 @@ type Agent struct {
 	// The verifier (verify.go): made on first use (theVerifier), safe from
 	// any goroutine. verifyRun is the goroutine that keeps it listening,
 	// touched by Run's goroutine only (syncVerifier). verifyClock is its
-	// clock (clock.Real when nil).
+	// clock (clock.Real when nil); verifyListen, when set (tests), opens
+	// its port in place of the system.
 	verifierOnce sync.Once
 	verifierV    *Verifier
 	verifyRun    *verifierRun
 	verifyClock  clock.Clock
+	verifyListen func(ctx context.Context, ap netip.AddrPort) (net.Listener, error)
 }
 
 // New returns an Agent with the production intervals.

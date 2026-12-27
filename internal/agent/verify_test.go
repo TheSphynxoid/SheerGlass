@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1151,8 +1152,46 @@ func TestVerifierRefusesAPortAnyoneCouldBind(t *testing.T) {
 		t.Errorf("the edge gateway: %s, %v", ap, err)
 	}
 	a := newTestAgent(t, "http://127.0.0.1:1", t.TempDir(), &fakeRuntime{})
-	if err := a.runVerifier(context.Background(), gw, 8080); err == nil {
-		t.Error("runVerifier opened port 8080")
+	a.verifyListen = func(context.Context, netip.AddrPort) (net.Listener, error) {
+		t.Error("a refused port was opened")
+		return nil, errors.New("refused")
+	}
+	if l, err := a.listenVerifierAt(context.Background(), gw, 8080); err == nil {
+		l.Close()
+		t.Error("listenVerifierAt opened port 8080")
+	}
+}
+
+// verifierPort is where the agents' verifier listens in a test, and addr
+// where it listens now: the table's port below 1024 where the test may
+// bind one, else (Linux without root, which CI is) the port the address
+// was checked for, opened as an ephemeral one through verifyListen.
+func verifierPort(t *testing.T, agents ...*Agent) (port int, addr func() string) {
+	t.Helper()
+	if canBindLow() {
+		port = freeLowPort(t)
+		return port, func() string { return fmt.Sprintf("127.0.0.1:%d", port) }
+	}
+	var at atomic.Pointer[string]
+	for _, a := range agents {
+		a.verifyListen = func(ctx context.Context, ap netip.AddrPort) (net.Listener, error) {
+			if ap.Port() != 853 || ap.Addr() != netip.MustParseAddr("127.0.0.1") {
+				t.Errorf("the verifier was opened at %s", ap)
+			}
+			var lc net.ListenConfig
+			l, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
+			if err == nil {
+				s := l.Addr().String()
+				at.Store(&s)
+			}
+			return l, err
+		}
+	}
+	return 853, func() string {
+		if s := at.Load(); s != nil {
+			return *s
+		}
+		return "127.0.0.1:1"
 	}
 }
 
@@ -1177,20 +1216,20 @@ func canBindLow() bool { return goruntime.GOOS == "windows" || os.Geteuid() == 0
 // The agent opens the verifier on sg-edge's gateway at the table's port
 // after an apply, and closes it when an assignment has no table.
 func TestVerifierOpensAndClosesWithTheTable(t *testing.T) {
-	if !canBindLow() {
-		t.Skip("needs root to bind a port below 1024")
-	}
 	dir := t.TempDir()
 	k := nodeKey(t, dir)
-	port := freeLowPort(t)
 	p := newPeers()
 	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
 	rt := &peerRuntime{peers: p, gateway: "127.0.0.1"}
 	one := verifyAsg(t, 1, k)
-	one.Verify.Port, one.Verify.Proxies = port, nil
+	one.Verify.Proxies = nil
 	fs := newFakeServer(t, one)
 	a := newTestAgent(t, fs.srv.URL, dir, rt)
 	a.verifyClock = clock.NewFake(vStart)
+	a2 := newTestAgent(t, fs.srv.URL, dir, rt)
+	a2.verifyClock = clock.NewFake(vStart)
+	port, addrNow := verifierPort(t, a, a2)
+	one.Verify.Port = port
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -1201,13 +1240,12 @@ func TestVerifierOpensAndClosesWithTheTable(t *testing.T) {
 			<-done
 		}
 	}()
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	testwait.For(t, "the verifier to answer", func() bool { return dialCheck(addr) == 200 })
+	testwait.For(t, "the verifier to answer", func() bool { return dialCheck(addrNow()) == 200 })
 	// The next assignment has no table: the port closes.
 	fs.mu.Lock()
 	fs.queue = append(fs.queue, asg(2, "sg-caddy"))
 	fs.mu.Unlock()
-	testwait.For(t, "the verifier to close", func() bool { return dialCheck(addr) == 0 })
+	testwait.For(t, "the verifier to close", func() bool { return dialCheck(addrNow()) == 0 })
 	// And a restarted agent opens it again from its persisted assignment
 	// before it applies.
 	fs.mu.Lock()
@@ -1217,24 +1255,69 @@ func TestVerifierOpensAndClosesWithTheTable(t *testing.T) {
 		return as
 	}())
 	fs.mu.Unlock()
-	testwait.For(t, "the verifier to open again", func() bool { return dialCheck(addr) == 200 })
+	testwait.For(t, "the verifier to open again", func() bool { return dialCheck(addrNow()) == 200 })
 	cancel()
 	<-done
 	stopped = true
-	if c := dialCheck(addr); c != 0 {
+	if c := dialCheck(addrNow()); c != 0 {
 		t.Fatalf("the verifier answers after Run ended: %d", c)
 	}
 	block := make(chan struct{})
 	rt.mu.Lock()
 	rt.onApply = func(*model.Assignment) { <-block }
 	rt.mu.Unlock()
-	a2 := newTestAgent(t, fs.srv.URL, dir, rt)
-	a2.verifyClock = clock.NewFake(vStart)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	done2 := make(chan error, 1)
 	go func() { done2 <- a2.Run(ctx2) }()
 	defer func() { close(block); cancel2(); <-done2 }()
-	testwait.For(t, "the restarted verifier to answer during its first apply", func() bool { return dialCheck(addr) == 200 })
+	testwait.For(t, "the restarted verifier to answer during its first apply", func() bool { return dialCheck(addrNow()) == 200 })
+}
+
+// The verifier's engine calls (its peers' addresses, sg-edge's gateway)
+// are its own goroutine's: lookups that never end hold neither Run's loop
+// after an apply nor the port's opening on a restart.
+func TestVerifierEngineCallsOffRunsLoop(t *testing.T) {
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	p := newPeers()
+	p.hang = true // every lookup waits for its context
+	rt := &peerRuntime{peers: p, gateway: "127.0.0.1"}
+	fs := newFakeServer(t, verifyAsg(t, 1, k), verifyAsg(t, 2, k))
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.verifyClock = clock.NewFake(vStart)
+	a.engineTimeout = time.Hour
+	a2 := newTestAgent(t, fs.srv.URL, dir, rt)
+	a2.verifyClock = clock.NewFake(vStart)
+	a2.engineTimeout = time.Hour
+	port, addrNow := verifierPort(t, a, a2)
+	for _, as := range fs.queue {
+		as.Verify.Port, as.Verify.Proxies = port, nil
+	}
+	listening := func() bool {
+		c, err := net.DialTimeout("tcp", addrNow(), testwait.Ceiling)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	testwait.For(t, "generation 2 applied while the lookups hang", func() bool { return slices.Contains(rt.appliedGens(), 2) })
+	testwait.For(t, "the port open while the lookups hang", listening)
+	cancel()
+	<-done
+	// Restarted, from generation 2 persisted: the port opens during the
+	// first apply, the lookups hanging.
+	block := make(chan struct{})
+	rt.mu.Lock()
+	rt.onApply = func(*model.Assignment) { <-block }
+	rt.mu.Unlock()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() { done2 <- a2.Run(ctx2) }()
+	defer func() { close(block); cancel2(); <-done2 }()
+	testwait.For(t, "the restarted verifier's port open while the lookups hang", listening)
 }
 
 // dialCheck sends a good check to addr; 0 when nothing listens.

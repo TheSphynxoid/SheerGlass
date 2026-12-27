@@ -749,28 +749,20 @@ func verifierListenAddr(gw netip.Addr, port int) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(gw, uint16(port)), nil
 }
 
-// runVerifier opens <gw>:<port> and answers checks there until ctx ends
-// (nil then), or the listener fails. The socket is SO_REUSEADDR
-// (verifyControl), so a restarted agent binds it again at once.
-func (a *Agent) runVerifier(ctx context.Context, gw netip.Addr, port int) error {
+// listenVerifierAt opens <gw>:<port>, port below 1024 (verifierListenAddr).
+// The socket is SO_REUSEADDR (verifyControl), so a restarted agent binds it
+// again at once. verifyListen, when set (tests), opens it in place of the
+// system, once the address was checked.
+func (a *Agent) listenVerifierAt(ctx context.Context, gw netip.Addr, port int) (net.Listener, error) {
 	ap, err := verifierListenAddr(gw, port)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if a.verifyListen != nil {
+		return a.verifyListen(ctx, ap)
 	}
 	lc := net.ListenConfig{Control: verifyControl}
-	l, err := lc.Listen(ctx, "tcp4", ap.String())
-	if err != nil {
-		return err
-	}
-	srv := a.theVerifier().server()
-	srv.BaseContext = func(net.Listener) context.Context { return ctx }
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
-	defer stop()
-	err = srv.Serve(a.theVerifier().door(ctx, l))
-	if ctx.Err() != nil {
-		return nil
-	}
-	return err
+	return lc.Listen(ctx, "tcp4", ap.String())
 }
 
 // theVerifier is the agent's verifier, made on first use with the
@@ -793,10 +785,11 @@ func (a *Agent) theVerifier() *Verifier {
 }
 
 // verifierRun is the goroutine that keeps the verifier listening at port
-// (verifierLoop). gw is the gateway it listens on, once it does.
+// (verifierLoop). A send on kick (it holds one) tells it the table changed:
+// it reads the peers' addresses and sg-edge's gateway again.
 type verifierRun struct {
 	port   int
-	gw     atomic.Pointer[netip.Addr]
+	kick   chan struct{}
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -804,8 +797,10 @@ type verifierRun struct {
 // syncVerifier makes the verifier as's: its table, and a listener at its
 // port while it has one; none closes it. It runs in Run's goroutine, before
 // the first apply (so that a restarted agent answers while it applies) and
-// after each apply. It never waits on the verifier's checks: Update is a
-// swap, and the refresh is bounded by the engine's timeout.
+// after each apply. It makes no engine call and never waits on the
+// verifier's checks: Update is a swap, and the verifier's own goroutine
+// reads the peers and the gateway, so a wedged engine never holds Run's
+// loop after an apply.
 func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
 	var t *model.VerifyTable
 	if as != nil {
@@ -826,31 +821,29 @@ func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
 	} else {
 		v.Update(t, key)
 		clear(key)
-		rctx, cancel := context.WithTimeout(ctx, a.engineWait())
-		v.refresh(rctx)
-		cancel()
 	}
 	a.listenVerifier(ctx, t.Port)
 }
 
-// listenVerifier keeps a verifierLoop at port, starting one when there is
-// none, or the port or sg-edge's gateway changed.
+// listenVerifier keeps a verifierLoop at port: it kicks the one there is,
+// or starts one (closing one at another port).
 func (a *Agent) listenVerifier(ctx context.Context, port int) {
 	if r := a.verifyRun; r != nil && r.port == port {
-		gw := r.gw.Load()
-		now, ok := a.readEdgeGateway(ctx)
-		if gw == nil || !ok || now == *gw {
-			return
+		select {
+		case r.kick <- struct{}{}:
+		default: // one is waiting already
 		}
+		return
 	}
 	a.stopVerifier()
 	rctx, cancel := context.WithCancel(ctx)
-	r := &verifierRun{port: port, cancel: cancel, done: make(chan struct{})}
+	r := &verifierRun{port: port, kick: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
 	a.verifyRun = r
 	go a.verifierLoop(rctx, r)
 }
 
-// stopVerifier closes the verifier's listener and waits until it is.
+// stopVerifier closes the verifier's listener and waits until it is: every
+// wait of the loop ends with its context.
 func (a *Agent) stopVerifier() {
 	if r := a.verifyRun; r != nil {
 		r.cancel()
@@ -859,26 +852,25 @@ func (a *Agent) stopVerifier() {
 	}
 }
 
+// errEdgeMoved is a listener closed because sg-edge's gateway is no longer
+// the address it listens on.
+var errEdgeMoved = errors.New("sg-edge's gateway changed")
+
 // verifierLoop listens at r.port on sg-edge's gateway until ctx ends,
 // trying again each second while it can't (no gateway yet, the port
-// taken). What it can't do is logged once per change.
+// taken), and at once when the gateway moved. What it can't do is logged
+// once per change.
 func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
 	defer close(r.done)
-	clk := a.verifyClock
-	if clk == nil {
-		clk = clock.Real
-	}
+	clk := a.theVerifier().clk
 	said := ""
 	for {
-		var err error
-		if gw, ok := a.readEdgeGateway(ctx); !ok {
-			err = fmt.Errorf("%s's gateway is not known", ingress.EdgeNetwork)
-		} else {
-			r.gw.Store(&gw)
-			err = a.runVerifier(ctx, gw, r.port)
-		}
+		err := a.serveVerifier(ctx, r)
 		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, errEdgeMoved) {
+			continue
 		}
 		if err == nil {
 			err = errors.New("the listener ended")
@@ -891,6 +883,56 @@ func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
 			return
 		}
 	}
+}
+
+// serveVerifier opens r.port on sg-edge's gateway and answers checks there
+// until ctx ends (nil then), the listener fails, or a kick finds the
+// gateway moved (errEdgeMoved). The peers' addresses are read once it
+// listens, never before: a restarted agent's port is open at once, and a
+// peer's first connection meanwhile is closed (Caddy dials again). Each
+// engine call is bounded by engineWait.
+func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
+	v := a.theVerifier()
+	gw, ok := a.readEdgeGateway(ctx)
+	if !ok {
+		return fmt.Errorf("%s's gateway is not known", ingress.EdgeNetwork)
+	}
+	l, err := a.listenVerifierAt(ctx, gw, r.port)
+	if err != nil {
+		return err
+	}
+	srv := v.server()
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(v.door(ctx, l)) }()
+	defer func() {
+		srv.Close()
+		if served != nil {
+			<-served
+		}
+	}()
+	a.refreshPeers(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-served:
+			served = nil
+			return err
+		case <-r.kick:
+			a.refreshPeers(ctx)
+			if now, ok := a.readEdgeGateway(ctx); ok && now != gw {
+				return errEdgeMoved
+			}
+		}
+	}
+}
+
+// refreshPeers reads the peers' addresses again, within engineWait.
+func (a *Agent) refreshPeers(ctx context.Context) {
+	rctx, cancel := context.WithTimeout(ctx, a.engineWait())
+	defer cancel()
+	a.theVerifier().refresh(rctx)
 }
 
 // readEdgeGateway is sg-edge's IPv4 gateway, read within the engine's
