@@ -81,7 +81,9 @@ func (r *rig) directAssignment(routes []ingress.Route, apps bool) *model.Assignm
 	}
 	ic := config.IngressConf{EdgeSubnet: r.edgeSubnet, LocalPort: r.port, CaddyImage: "caddy:2"}
 	pub, _, err := ingress.DirectPlatform(ic, "default", "dep1", ingress.DirectEntry{
-		Hostname: directPanel, Listen: r.upstream + ":" + upPort, Apps: domains,
+		// The public listener's stand-in: sg-caddy, which answers the
+		// hostname 404 (no route of its own).
+		Hostname: directPanel, Listen: r.caddy + ":80", Apps: domains,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -89,8 +91,8 @@ func (r *rig) directAssignment(routes []ingress.Route, apps bool) *model.Assignm
 	pub.Name = r.publicName()
 	pub.Networks = []string{r.edgeNet}
 	pub.IPv4 = map[string]string{r.edgeNet: r.publicAddr().String()}
-	pub.Ports = nil // never the host's 80 and 443
-	pub.Mounts = []model.Mount{{Volume: "acme", ContainerPath: "/data"}}
+	pub.Ports = nil  // never the host's 80 and 443
+	pub.Mounts = nil // its certificates in the container: Caddy writes them as root
 	pub.Labels = r.labels("public")
 	pub.Files[0].Content = r.testIssuer(pub.Files[0].Content)
 	if err := resolve.SetConfigHash(&pub); err != nil {
@@ -102,7 +104,6 @@ func (r *rig) directAssignment(routes []ingress.Route, apps bool) *model.Assignm
 		Networks: []string{r.edgeNet}, IPv4: map[string]string{r.edgeNet: r.visitorAddr().String()},
 		Labels: r.labels("visitor"), ConfigHash: "visitor1",
 	})
-	a.Volumes = append(a.Volumes, model.VolumeSpec{Name: "acme", Path: "acme"})
 	return a
 }
 
@@ -177,7 +178,7 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 	r.apply(r.directAssignment(routes, false))
 	r.waitServed(app) // through sg-caddy from cloudflared's slot
 	testwait.For(t, "sg-caddypublic serving its hostname", func() bool {
-		return r.send(r.visitorName(), r.direct(directPanel)).Status == http.StatusOK
+		return r.send(r.visitorName(), r.direct(directPanel)).Status == http.StatusNotFound
 	})
 	events := r.apply(r.directAssignment(routes, true))
 	for _, ev := range events {
@@ -204,8 +205,8 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 	}
 	// The public hostname still goes to its own upstream, with its own
 	// certificate.
-	if resp := r.send(r.visitorName(), r.direct(directPanel)); resp.Status != http.StatusOK || !slices.Equal(resp.Names, []string{directPanel}) {
-		t.Errorf("the public hostname: %+v", resp)
+	if resp := r.send(r.visitorName(), r.direct(directPanel)); resp.Status != http.StatusNotFound || !slices.Equal(resp.Names, []string{directPanel}) {
+		t.Errorf("the public hostname: %+v, want its stand-in's 404 with its own certificate", resp)
 	}
 	plain := allowReq{URL: "http://" + r.publicAddr().String() + "/echo?x=1", Host: app, NoFollow: true}
 	if resp := r.send(r.visitorName(), plain); resp.Status != http.StatusPermanentRedirect || resp.Location != "https://"+app+"/echo?x=1" {
@@ -249,17 +250,19 @@ func TestDirectHopKeepsTheClientAddress(t *testing.T) {
 		"the visitor straight to sg-caddy": func() allowResp {
 			return r.send(r.visitorName(), r.to("ips.example.test", r.visitorAddr().String()))
 		},
-		"the hop's own address": func() allowResp {
-			return r.send(r.visitorName(), r.direct("ips.example.test", [2]string{"CF-Connecting-IP", r.publicAddr().String()}))
-		},
 	}
 	for name, send := range refused {
 		if resp := send(); !isForbidden(resp) {
 			t.Errorf("%s: %+v, want the fixed 403", name, resp)
 		}
 	}
-	if n := r.count(); n != before+2 {
-		t.Errorf("the app got %d requests, want 2", n-before)
+	// A visitor that names the hop's own address is still its own address.
+	s := saw(t, r.send(r.visitorName(), r.direct("ips.example.test", [2]string{"CF-Connecting-IP", r.publicAddr().String()})))
+	if got := s.Headers.Values("Cf-Connecting-Ip"); len(got) != 1 || got[0] != r.visitorAddr().String() {
+		t.Errorf("naming the hop's address: the app got CF-Connecting-IP %q, want the visitor's", got)
+	}
+	if n := r.count(); n != before+3 {
+		t.Errorf("the app got %d requests, want 3", n-before)
 	}
 }
 
