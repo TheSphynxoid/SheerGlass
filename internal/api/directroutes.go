@@ -48,9 +48,10 @@ import (
 // fails tells nothing; the hostname's addresses only grow from one look.
 // A served name is dropped only at the second look in a row that misses
 // it and, when the box had its certificate, not before directGrace after
-// the first, as resolvers keep the old record for its time to live. A
-// name not looked up since sheerglassd started is served as the stored
-// sg-caddypublic serves it. A name is never silent: status gives each app
+// the first, as resolvers keep the old record for its time to live; a
+// second miss counts only directMissGap after the first. A name not looked
+// up since sheerglassd started is served as the stored sg-caddypublic
+// serves it, and a look that misses it is its first miss. A name is never silent: status gives each app
 // domain that is not served as it should be one of the words below.
 
 // directEvery is how often the watch looks the names up again.
@@ -60,6 +61,10 @@ const directEvery = 5 * time.Minute
 // served after its records left the box: a record's time to live, an hour
 // at most.
 const directGrace = time.Hour
+
+// directMissGap is how long after a served name's first miss a second one
+// counts: a deploy's look and the watch's seconds later are one failure.
+const directMissGap = directEvery / 2
 
 // directWindow is the window of the weekly limit.
 const directWindow = 7 * 24 * time.Hour
@@ -232,9 +237,10 @@ func directNames(snap *settings.Snapshot, hosted []hostedRoute) []string {
 }
 
 // lookDirect looks public.hostname of snap and names up at now, and
-// records what each look tells (directState.noteLook). Without any address
-// of the hostname known, nothing is told.
-func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given []string, now time.Time) {
+// records what each look tells (directState.noteLook); stored is what the
+// stored sg-caddypublic serves. Without any address of the hostname known,
+// nothing is told.
+func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given, stored []string, now time.Time) {
 	var names []string
 	for _, h := range given {
 		if h = hostname.Canonical(h); hostname.Valid(h) && !slices.Contains(names, h) {
@@ -280,7 +286,7 @@ func (s *Service) lookDirect(ctx context.Context, snap *settings.Snapshot, given
 	close(results)
 	for r := range results {
 		v, empty := verdict(r.v4, r.v6, box)
-		s.direct.noteLook(r.host, v, empty, now)
+		s.direct.noteLook(r.host, v, empty, slices.Contains(stored, r.host), now)
 	}
 }
 
@@ -429,11 +435,11 @@ func (s *Service) watchDirect(ctx context.Context, now time.Time) error {
 	}
 	names := directNames(snap, hosted)
 	s.direct.keepOnly(names, now.Add(-directEvery))
-	s.lookDirect(ctx, snap, names, now)
 	stored, err := s.storedDirectOf(ctx, ingID)
 	if err != nil {
 		return err
 	}
+	s.lookDirect(ctx, snap, names, stored, now)
 	held, err := s.directHeld(ctx, ingID)
 	if err != nil {
 		return err

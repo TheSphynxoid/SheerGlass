@@ -235,15 +235,20 @@ const (
 )
 
 // noteLook applies a look of host at now: a hit serves it; a miss of a
-// served name drops it only at the second miss in a row and, when its
-// certificate was there, not before directGrace has passed since the first.
-func (d *directState) noteLook(host string, v directVerdict, empty bool, now time.Time) {
+// served name drops it only at the second miss in a row, directMissGap or
+// more after the first, and, when its certificate was there, not before
+// directGrace has passed since the first. stored: the stored sg-caddypublic serves host, so that a name not looked
+// up since sheerglassd started is a served one (a restart, an upgrade).
+func (d *directState) noteLook(host string, v directVerdict, empty, stored bool, now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.looks == nil {
 		d.looks = map[string]directLook{}
 	}
 	l, known := d.looks[host]
+	if !known && stored && v != lookNothing {
+		l.serve, l.box, known = true, true, true
+	}
 	l.at = now
 	switch v {
 	case lookHit:
@@ -261,7 +266,8 @@ func (d *directState) noteLook(host string, v directVerdict, empty bool, now tim
 			l.offSince = now
 		}
 		certified := l.certKnown && l.cert
-		if l.misses >= 2 && !(certified && now.Sub(l.offSince) < directGrace) {
+		off := now.Sub(l.offSince)
+		if l.misses >= 2 && off >= directMissGap && !(certified && off < directGrace) {
 			l.serve, l.certKnown, l.misses, l.offSince = false, false, 0, time.Time{}
 		}
 	default:

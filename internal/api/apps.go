@@ -625,7 +625,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// is not the tunnel's, whatever its zone (directroutes.go).
 	var direct []string
 	if bs := s.boxSnapshot(ctx, a.Org, snap); s.directMode(bs) {
-		s.lookDirect(ctx, bs, newDomains, s.now())
+		_, ingID, err := s.boxIngress(ctx, s.st)
+		if err != nil {
+			return DeployResponse{}, err
+		}
+		stored, err := s.storedDirectOf(ctx, ingID)
+		if err != nil {
+			return DeployResponse{}, err
+		}
+		s.lookDirect(ctx, bs, newDomains, stored, s.now())
 		for _, d := range newDomains {
 			if l, ok := s.direct.get(hostname.Canonical(d)); ok && l.serve {
 				direct = append(direct, d)

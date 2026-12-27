@@ -1055,3 +1055,53 @@ func TestAcceptedStopNamesWhatBeganMeanwhile(t *testing.T) {
 		t.Errorf("served %v, want blog still served", got)
 	}
 }
+
+// After a restart a name the stored sg-caddypublic serves counts as served:
+// one look that misses it is the first of two, and its certificate, checked
+// in that pass, gives it the grace.
+func TestDirectMissAfterARestartIsTheFirst(t *testing.T) {
+	ctx := context.Background()
+	for _, certified := range []bool{false, true} {
+		f, _, dns, certs := directBox(t, false)
+		certs.setMissing("shop.example.test", !certified)
+		dns.set("shop.example.test", boxAddr)
+		if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+			t.Fatal(err)
+		}
+		f.srv.Service().direct.reset() // a restart
+		now := time.Now()
+		dns.set("shop.example.test")
+		directWatch(t, f, now)
+		if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+			t.Errorf("certified %v: one NXDOMAIN after a restart dropped shop: %v", certified, got)
+		}
+		directWatch(t, f, now.Add(directEvery))
+		if got := directServed(t, f); slices.Contains(got, "shop.example.test") == !certified {
+			t.Errorf("certified %v: after the second miss served %v", certified, got)
+		}
+	}
+}
+
+// Two misses seconds apart (a deploy's look, then the watch's) are one
+// brief failure, not two looks in a row: the second counts only once
+// directMissGap has passed since the first.
+func TestDirectMissesSecondsApartAreOne(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, certs := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	certs.setMissing("shop.example.test", true) // no certificate: no grace
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	dns.set("shop.example.test")
+	directWatch(t, f, now)
+	directWatch(t, f, now.Add(time.Second))
+	if got := directServed(t, f); !slices.Contains(got, "shop.example.test") {
+		t.Errorf("two misses a second apart dropped shop: %v", got)
+	}
+	directWatch(t, f, now.Add(directMissGap))
+	if got := directServed(t, f); slices.Contains(got, "shop.example.test") {
+		t.Errorf("a miss directMissGap after the first kept shop: %v", got)
+	}
+}

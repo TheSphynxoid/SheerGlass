@@ -1243,9 +1243,11 @@ state directory, so a restart does not reset it.
 A deploy looks its domains up; sheerglassd looks every name up again every 5
 minutes, each address family apart. A lookup that fails tells nothing, and
 the public hostname's addresses never shrink from one lookup. A served name
-is dropped only at the second lookup in a row that misses it and, once the
-box has its certificate, not before an hour after the first, as resolvers
-keep the old record. The pass that first serves a name checks no
+is dropped only at the second lookup in a row that misses it, at least 2½
+minutes after the first, and, once the box has its certificate, not before an
+hour after the first, as resolvers keep the old record. After a restart or an
+upgrade a name the box served is still a served one: its first miss is the
+first of two. The pass that first serves a name checks no
 certificate. Two things to know about how a name counts as the box's:
 
 - **A proxied record never counts.** A Cloudflare record with the proxy on
