@@ -1093,7 +1093,10 @@ gets, not the email header alone. The same names written with `_` for `-`
 written (`X_Forwarded_For`, `X_Real_IP`), are deleted from every request,
 also from `sg-cloudflared`: some app servers read them as the headers with
 `-`, and neither Cloudflare nor SheerGlass sends them. In direct mode no
-Cloudflare stands in front, and all of them are deleted from every request.
+Cloudflare stands in front: `sg-caddypublic` deletes all of them from every
+request, and to an app domain sets only `CF-Connecting-IP`, the client's
+address, which `sg-caddy` takes from `sg-caddypublic` as it does from
+`sg-cloudflared`.
 
 Caddy's access logs (its container's output) keep of a request its host,
 method, status, size and timing, and the client's address as SheerGlass took
@@ -1212,10 +1215,25 @@ sheerglass settings set --dry-run public.mode=direct public.hostname=sheerglass.
 ```
 
 `sg-caddypublic` is a SheerGlass container on the edge network alone (no
-app network), publishes only ports 80 and 443, and serves only the public
-hostname: any other host name gets a 404, and a TLS handshake for another
-name is refused. It proxies to the public listener and tells it the client's
-address (the TCP peer's; nothing a client sends can name it). The default
+app network) and publishes only ports 80 and 443. It serves the public
+hostname and, while the default organisation's Cloudflare is off, every app
+domain on the ingress node: any other host name gets a 404, and a TLS
+handshake for another name is refused. It proxies the public hostname to the
+public listener and each app domain to `sg-caddy`, which routes it to its app
+and checks its `allow` list as it does for the tunnel. Either way it tells
+the next hop the client's address (the TCP peer's; nothing a client sends can
+name it), and `sg-caddy` trusts that from `sg-caddypublic`'s pinned address
+alone. Each name gets a certificate of its own. Point an A (or AAAA) record for
+each app domain at the box yourself, as for the hostname: SheerGlass writes no
+record in direct mode, and a deploy says so. With Cloudflare on, the tunnel
+carries the app domains as in tunnel mode and `sg-caddypublic` serves the
+hostname alone: a name whose record points at the tunnel would fail its
+certificate challenge again and again. Turning Cloudflare off or on moves the
+app domains at once, by a reload: no container is recreated. Turning it on
+stops `sg-caddypublic` serving them, so an A record that points an app domain
+at the box no longer reaches it: deploy each app again for its tunnel route,
+and replace that record with the tunnel's (SheerGlass does not overwrite a
+record it did not write). The save says so. The default
 certificate challenge is HTTP-01 over port 80. `public.dns01=true` proves the
 name through your Cloudflare zone instead. It needs its own secret,
 `public.dns01_token` (a Cloudflare API token with one permission, Zone > DNS >
@@ -1255,6 +1273,7 @@ front of the box.
 | Certificates | Cloudflare's | Let's Encrypt (ACME), obtained and renewed by the box; subject to its rate limits |
 | Behind NAT or a home connection | works | needs port forwards and a reachable public address |
 | DNS | SheerGlass writes the tagged CNAME | you point the name at the box |
+| App domains | through the tunnel, SheerGlass writes each record | served by the box with a certificate each (HTTP-01) while Cloudflare is off, you point each name at the box; with Cloudflare on, through the tunnel |
 | Needs Cloudflare | yes | no (only for DNS-01) |
 
 Steps, for either mode:

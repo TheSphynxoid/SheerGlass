@@ -176,6 +176,16 @@ func ConnectorAddresses(edgeSubnet string) (a, b netip.Addr, two bool, err error
 	return a, b, true, nil
 }
 
+// PlatformOptions are what sg-caddy's config needs of the ingress node
+// besides its routes (Platform).
+type PlatformOptions struct {
+	// Verifier is the verifier's address, "" for none.
+	Verifier string
+	// DirectApps: sg-caddypublic hands app domains to sg-caddy (direct
+	// mode, DirectEntry.Apps not empty).
+	DirectApps bool
+}
+
 // TunnelName is the Cloudflare tunnel of the ingress node.
 func TunnelName(node string) string { return "sheerglass-" + node }
 
@@ -197,10 +207,13 @@ func TunnelName(node string) string { return "sheerglass-" + node }
 // Unaddressed, so a roll keeps it on sg-edge throughout. Caddy trusts both
 // slots. Without rolling the output is what it was before.
 //
-// verifier is the verifier's address (CaddyOptions.Verifier), "" when the
-// node has none: a list with a token is then the fixed 403. It is in
-// Caddy's Reload file alone, so it changes no container.
-func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool, verifier string) ([]model.Container, []model.NetworkSpec, error) {
+// o.Verifier is the verifier's address (CaddyOptions.Verifier), "" when
+// the node has none: a list with a token is then the fixed 403. With
+// o.DirectApps (direct mode, sg-caddypublic handing app domains to
+// sg-caddy) Caddy trusts sg-caddypublic's pinned address
+// (CaddyOptions.DirectProxy). Both are in Caddy's Reload file alone, so
+// they change no container.
+func Platform(cfg config.IngressConf, org, deployment string, routes []Route, appNets []string, tunnelToken string, public *PublicEntry, rolling bool, o PlatformOptions) ([]model.Container, []model.NetworkSpec, error) {
 	var caddyIP netip.Addr
 	if public != nil {
 		if public.Hostname == "" || public.Listen == "" {
@@ -222,7 +235,14 @@ func Platform(cfg config.IngressConf, org, deployment string, routes []Route, ap
 			return nil, nil, err
 		}
 	}
-	caddyJSON, err := CaddyConfig(routes, CaddyOptions{EdgeSubnet: cfg.EdgeSubnet, TwoSlots: twoSlots, Verifier: verifier})
+	co := CaddyOptions{EdgeSubnet: cfg.EdgeSubnet, TwoSlots: twoSlots, Verifier: o.Verifier}
+	if o.DirectApps {
+		var err error
+		if _, co.DirectProxy, err = ProxyAddresses(cfg.EdgeSubnet); err != nil {
+			return nil, nil, err
+		}
+	}
+	caddyJSON, err := CaddyConfig(routes, co)
 	if err != nil {
 		return nil, nil, err
 	}

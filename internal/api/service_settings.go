@@ -64,6 +64,12 @@ const (
 	effectNextDeploy = "Applies to deploys from now on; running apps keep their limits until redeployed."
 	effectReconnect  = "Cloudflare calls use the new account and zone from now on."
 	effectCFOff      = "Cloudflare is off."
+	// effectDirectApps and effectDirectNoApps: Cloudflare turned off or on
+	// in direct mode moves the app domains onto sg-caddypublic or off it.
+	effectDirectApps     = "The box serves the app domains itself (direct mode): point an A (or AAAA) record for each at the box; SheerGlass writes none in direct mode."
+	effectDirectAppsGone = "The app domains it served stop answering: the box serves them only in direct mode, and the tunnel carries them only while Cloudflare is on."
+	effectDirectNoApps   = "sg-caddypublic stops serving the app domains now (with Cloudflare on the tunnel carries them): a record that points one at the box no longer reaches its app. " +
+		"Deploy each app again for its tunnel route, and replace its A or AAAA record with the tunnel's: SheerGlass does not overwrite a record it did not write."
 	effectNoSchedule = "The control plane backup schedule takes effect when sheerglassd restarts."
 	effectNoJobs     = "No node holds backup jobs to replan."
 	effectTunnel     = "Tunnel routes and DNS follow at the next deploy."
@@ -678,10 +684,26 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 	case settings.GroupCloudflare:
 		// The client is built from the snapshot at its next use
 		// (clientsFor), so the swap is the whole apply.
+		effect := effectReconnect
 		if !cur.Cloudflare.Enabled {
-			return applied{effects: []string{effectCFOff}}, nil
+			effect = effectCFOff
 		}
-		return applied{effects: []string{effectReconnect}}, nil
+		if org == s.settings.DefaultOrg() && s.directServesApps(old) != s.directServesApps(cur) {
+			// In direct mode the default organisation's Cloudflare decides
+			// whether sg-caddypublic serves the app domains: the ingress
+			// node is recomposed, which reloads its Caddys alone.
+			a, err := s.applyRecompose(ctx, org, "ingress.node", old, cur, []string{cur.Ingress.Node}, dryRun)
+			if err != nil {
+				return applied{}, err
+			}
+			msg := effectDirectApps
+			if cur.Cloudflare.Enabled {
+				msg = effectDirectNoApps
+			}
+			a.effects = append([]string{effect, msg}, a.effects...)
+			return a, nil
+		}
+		return applied{effects: []string{effect}}, nil
 	case settings.GroupBackups:
 		if !slices.ContainsFunc(keys, func(k string) bool {
 			e, ok := settings.Lookup(k)

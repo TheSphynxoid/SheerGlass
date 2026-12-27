@@ -62,6 +62,11 @@ type CaddyOptions struct {
 	// Verifier is the verifier's address, "<edge gateway>:<port>"; "" when
 	// no route's list needs it (a list that does is then refused).
 	Verifier string
+	// DirectProxy is sg-caddypublic's pinned address on sg-edge (its
+	// ProxyAddresses address) when it hands app domains to sg-caddy (direct
+	// mode); the zero Addr otherwise. Caddy then trusts it as it trusts
+	// cloudflared. Any other address is refused.
+	DirectProxy netip.Addr
 }
 
 // CaddyConfig is sg-caddy's JSON config. It pins:
@@ -75,8 +80,11 @@ type CaddyOptions struct {
 //     nothing cuts a request or response body in flight;
 //   - the client address: only cloudflared, at its pinned address on sg-edge
 //     (EdgeAddresses), and with TwoSlots at its second slot too
-//     (ConnectorAddresses), is a trusted proxy; not the rest of sg-edge, whose
-//     gateway carries traffic from the host. From cloudflared, the client IP
+//     (ConnectorAddresses), is a trusted proxy, and in direct mode
+//     sg-caddypublic at its pinned address (DirectProxy), which sets
+//     CF-Connecting-IP from its TCP peer; not the rest of sg-edge, whose
+//     gateway carries traffic from the host. These are the entry proxies.
+//     From one, the client IP
 //     is CF-Connecting-IP, which passes to the upstream unchanged. From any
 //     other peer CF-Connecting-IP and the other headers Cloudflare sets
 //     (cloudflareHeaders, Access's identity among them) are deleted and the
@@ -95,13 +103,15 @@ type CaddyOptions struct {
 //     one is exactly as before;
 //   - a route with a list (Route.Allow) admits a request only when an entry
 //     does (listRoutes): an entry of addresses alone in Caddy, for a
-//     request that came through cloudflared only; an entry with a token
+//     request that came through an entry proxy only; an entry with a token
 //     through the verifier at o.Verifier. Anything else is the fixed 403
 //     (ForbiddenBody), the verifier's absence or slowness too (errorRoutes).
 //     A list that can't be written (no verifier for its token, a malformed
 //     one) and a Closed route are the fixed 403 alone for their host: one
 //     app's list never fails the config of the others. A route without a
-//     list, and a config without one, are exactly as before.
+//     list, and a config without one, are exactly as before;
+//   - a route's redirect to https (HTTPSOnly) believes cloudflared's report
+//     of plain http alone, DirectProxy or not.
 func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 	cfdIP, alt, two, err := ConnectorAddresses(o.EdgeSubnet)
 	if err != nil {
@@ -113,6 +123,17 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 			return nil, fmt.Errorf("ingress: edge subnet %q is too small for a second connector slot; use a /28 or larger", o.EdgeSubnet)
 		}
 		trusted = append(trusted, netip.PrefixFrom(alt, 32).String())
+	}
+	tunnel := slices.Clone(trusted)
+	if o.DirectProxy.IsValid() {
+		_, pub, err := ProxyAddresses(o.EdgeSubnet)
+		if err != nil {
+			return nil, err
+		}
+		if o.DirectProxy != pub {
+			return nil, fmt.Errorf("ingress: the direct proxy %s is not sg-caddypublic's address %s", o.DirectProxy, pub)
+		}
+		trusted = append(trusted, netip.PrefixFrom(pub, 32).String())
 	}
 	if o.Verifier != "" && !hostPort(o.Verifier) {
 		return nil, fmt.Errorf("ingress: the verifier %q is not address:port", o.Verifier)
@@ -161,6 +182,11 @@ func CaddyConfig(routes []Route, o CaddyOptions) ([]byte, error) {
 		}
 		if r.LogPaths {
 			loud[r.Domain] = pathsLog
+		}
+		if r.HTTPSOnly {
+			// Only cloudflared reports a visitor's plain http.
+			caddyRoutes = append(caddyRoutes, httpsRedirect(r.Domain, tunnel))
+			r.HTTPSOnly = false
 		}
 		caddyRoutes = append(caddyRoutes, routeGroup(r, trusted, o.Verifier)...)
 	}
@@ -223,23 +249,7 @@ func routeGroup(r Route, trusted []string, verifier string) []any {
 	}
 	var out []any
 	if r.HTTPSOnly {
-		// Behind the tunnel the visitor may have used http (Cloudflare
-		// terminates TLS, and "Always Use HTTPS" may be off). Only
-		// cloudflared's report is believed.
-		from := map[string]any{"ranges": trusted}
-		out = append(out, map[string]any{
-			"match": []any{
-				map[string]any{"host": []string{r.Domain}, "remote_ip": from,
-					"header": map[string][]string{"X-Forwarded-Proto": {"http"}}},
-				map[string]any{"host": []string{r.Domain}, "remote_ip": from,
-					"header_regexp": map[string]any{"CF-Visitor": map[string]any{"pattern": `"scheme":\s*"http"`}}},
-			},
-			"handle": []any{map[string]any{
-				"handler": "static_response", "status_code": 308,
-				"headers": map[string]any{"Location": []string{"https://" + r.Domain + "{http.request.uri}"}},
-			}},
-			"terminal": true,
-		})
+		out = append(out, httpsRedirect(r.Domain, trusted))
 	}
 	proxy := appProxy(r)
 	if r.Allow != nil {
@@ -250,6 +260,26 @@ func routeGroup(r Route, trusted []string, verifier string) []any {
 		"handle":   []any{proxy},
 		"terminal": true,
 	})
+}
+
+// httpsRedirect is domain's 308 to https for a request the peer, one of
+// from, reports as plain http. Behind the tunnel the visitor may have used
+// http (Cloudflare terminates TLS, and "Always Use HTTPS" may be off).
+func httpsRedirect(domain string, from []string) map[string]any {
+	ranges := map[string]any{"ranges": from}
+	return map[string]any{
+		"match": []any{
+			map[string]any{"host": []string{domain}, "remote_ip": ranges,
+				"header": map[string][]string{"X-Forwarded-Proto": {"http"}}},
+			map[string]any{"host": []string{domain}, "remote_ip": ranges,
+				"header_regexp": map[string]any{"CF-Visitor": map[string]any{"pattern": `"scheme":\s*"http"`}}},
+		},
+		"handle": []any{map[string]any{
+			"handler": "static_response", "status_code": 308,
+			"headers": map[string]any{"Location": []string{"https://" + domain + "{http.request.uri}"}},
+		}},
+		"terminal": true,
+	}
 }
 
 // appProxy is r's reverse_proxy to its app.

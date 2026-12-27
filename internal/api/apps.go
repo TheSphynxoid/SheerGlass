@@ -958,7 +958,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	switch {
 	case len(newDomains) > 0 && cf == nil:
-		warnings = append(warnings, unconfiguredWarning(app, newDomains, a.Org == s.settings.DefaultOrg()))
+		if s.directServesApps(s.boxSnapshot(ctx, a.Org, snap)) {
+			// sg-caddypublic serves them: their records are the owner's.
+			warnings = append(warnings, directWarning(app, newDomains))
+		} else {
+			warnings = append(warnings, unconfiguredWarning(app, newDomains, a.Org == s.settings.DefaultOrg()))
+		}
 	case assigned:
 		// The box's tunnel warnings (tun.warnings) are the default
 		// organisation's: publishAssigned says what failed without them.

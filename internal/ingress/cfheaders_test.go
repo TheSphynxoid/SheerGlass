@@ -118,3 +118,50 @@ func TestDirectDeletesEveryCloudflareHeader(t *testing.T) {
 		}
 	}
 }
+
+// Through direct mode's hop a client's Cloudflare headers, by any name,
+// never reach an app: sg-caddypublic deletes them all and sets only
+// CF-Connecting-IP, from the TCP peer; sg-caddy, which trusts the hop as
+// it trusts cloudflared, keeps that one and the app's own headers.
+func TestDirectHopCarriesNoClientCloudflareHeader(t *testing.T) {
+	c, _ := direct(t, false, directApps...)
+	var del []any
+	var set map[string]any
+	for _, r := range servers(t, decodeCfg(t, c.Files[0].Content))["sheerglass-https"]["routes"].([]any)[1:2] {
+		handle := r.(map[string]any)["handle"].([]any)
+		del = handle[0].(map[string]any)["request"].(map[string]any)["delete"].([]any)
+		set = handle[1].(map[string]any)["headers"].(map[string]any)["request"].(map[string]any)["set"].(map[string]any)
+	}
+	h := sentHeaders()
+	caddyDelete(h, del)
+	for k, v := range set {
+		h.Set(k, v.([]any)[0].(string))
+	}
+	o := allowOptions()
+	_, o.DirectProxy, _ = ProxyAddresses(o.EdgeSubnet)
+	b, err := CaddyConfig([]Route{{Domain: directApps[0], Upstream: "sg-a-web:80"}}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range decode(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)[serverName].(map[string]any)["routes"].([]any) {
+		for _, x := range r.(map[string]any)["handle"].([]any) {
+			if x := x.(map[string]any); x["handler"] == "reverse_proxy" {
+				caddyDelete(h, x["headers"].(map[string]any)["request"].(map[string]any)["delete"].([]any))
+			}
+		}
+	}
+	for k := range h {
+		switch k {
+		case "X-App-Header", "X-Forwarded-For", "X-Real-Ip", "X-Forwarded-Proto":
+		case "Cf-Connecting-Ip":
+			if h.Get(k) != "{http.vars.client_ip}" {
+				t.Errorf("CF-Connecting-IP = %q, want sg-caddypublic's client address", h.Get(k))
+			}
+		default:
+			t.Errorf("%s reaches the app through the hop", k)
+		}
+	}
+	if h.Get("X-App-Header") != "forged" || h.Get("Cf-Connecting-Ip") == "" {
+		t.Errorf("headers = %v", h)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -77,12 +78,18 @@ type allowReq struct {
 	// Raw writes the request byte for byte over TCP, its header names as
 	// given: Go's client is not the only client.
 	Raw bool `json:"raw,omitempty"`
+	// NoFollow answers a redirect itself, its Location in the answer.
+	NoFollow bool `json:"no_follow,omitempty"`
 }
 
 type allowResp struct {
 	Status int    `json:"status"`
 	Body   string `json:"body"`
 	Err    string `json:"err,omitempty"`
+	// Location is a redirect's (NoFollow); Names the names of the
+	// certificate an https answer came with.
+	Location string   `json:"location,omitempty"`
+	Names    []string `json:"names,omitempty"`
 }
 
 func runAllowReq(arg string) int {
@@ -118,13 +125,26 @@ func doAllowReq(q allowReq) allowResp {
 	for _, h := range q.Headers {
 		req.Header[h[0]] = append(req.Header[h[0]], h[1])
 	}
-	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	c := &http.Client{Timeout: time.Minute}
+	if req.URL.Scheme == "https" {
+		// The SNI is the Host; the certificate is from Caddy's internal
+		// issuer, which the test trusts by reading its names (Names).
+		c.Transport = &http.Transport{TLSClientConfig: &tls.Config{ServerName: req.Host, InsecureSkipVerify: true}}
+	}
+	if q.NoFollow {
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return allowResp{Err: err.Error()}
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	return allowResp{Status: resp.StatusCode, Body: string(b)}
+	out := allowResp{Status: resp.StatusCode, Body: string(b), Location: resp.Header.Get("Location")}
+	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		out.Names = resp.TLS.PeerCertificates[0].DNSNames
+	}
+	return out
 }
 
 func rawAllowReq(q allowReq) allowResp {

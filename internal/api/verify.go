@@ -45,8 +45,10 @@ import (
 //     value takes effect at the app's next deploy, and SetSecret says so.
 //   - The table. compose merges every app's hashes for the routes it
 //     serves into the ingress node's Assignment.Verify (nodeVerifier), with
-//     the key, the port, the Caddys that may ask (Peers) and cloudflared's
-//     slots (Proxies), and gives sg-caddy the verifier's address. A route
+//     the key, the port, the Caddys that may ask (Peers) and the entry
+//     proxies (Proxies: cloudflared's slots, and sg-caddypublic's address
+//     when it hands app domains to sg-caddy), and gives sg-caddy the
+//     verifier's address. A route
 //     whose list needs the verifier where there is none (an older agent,
 //     no node key, no key, sg-edge's gateway unknown, a port that clashes)
 //     is the fixed 403: Caddy is given no verifier.
@@ -455,6 +457,14 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 	t.Proxies = []string{a.String()}
 	if two {
 		t.Proxies = append(t.Proxies, b.String())
+	}
+	if plat.directApps() {
+		// sg-caddypublic stands in front of sg-caddy for the app domains.
+		_, pub, err := ingress.ProxyAddresses(plat.conf.EdgeSubnet)
+		if err != nil {
+			return nil, "", err
+		}
+		t.Proxies = append(t.Proxies, pub.String())
 	}
 	return t, net.JoinHostPort(gw.String(), strconv.Itoa(t.Port)), nil
 }

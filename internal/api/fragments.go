@@ -359,7 +359,7 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 		}
 	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
-		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct,
+		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct, snap: snap,
 		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey, verifyKeyState: keyState}, nil
 }
 
@@ -646,6 +646,14 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 				return nil, nil, err
 			}
 			hosted = append(hosted, hs...)
+		}
+		if plat.direct != nil {
+			// sg-caddypublic serves the hosted domains the tunnel does not
+			// carry: a copy, as in.box serves every node's compose.
+			p, d := *plat, *plat.direct
+			d.Apps = s.directAppHosts(plat.snap, hosted)
+			p.direct = &d
+			plat = &p
 		}
 		// The verifier checks the lists' tokens by the hashes each app's
 		// deploy kept in its fragment (verify.go).

@@ -23,9 +23,12 @@ const (
 	cfSecret     = "cf-t0ken-value"
 )
 
-func direct(t *testing.T, dns01 bool) (model.Container, model.VolumeSpec) {
+// directApps are app domains direct mode serves through sg-caddy.
+var directApps = []string{"perline.example.net", "shop.example.test"}
+
+func direct(t *testing.T, dns01 bool, apps ...string) (model.Container, model.VolumeSpec) {
 	t.Helper()
-	d := DirectEntry{Hostname: directHost, Listen: directListen}
+	d := DirectEntry{Hostname: directHost, Listen: directListen, Apps: apps}
 	if dns01 {
 		d.DNS01, d.CFToken = true, cfSecret
 	}
@@ -55,64 +58,177 @@ func servers(t *testing.T, cfg map[string]any) map[string]map[string]any {
 	return out
 }
 
-func TestDirectCaddyHasNoAppNetworksAndOnlyTheHostname(t *testing.T) {
-	c, _ := direct(t, false)
-	if !slices.Equal(c.Networks, []string{EdgeNetwork}) {
-		t.Errorf("networks = %v, want sg-edge alone", c.Networks)
+func TestDirectCaddyHasNoAppNetworksAndOnlyItsHosts(t *testing.T) {
+	for _, apps := range [][]string{nil, directApps} {
+		c, _ := direct(t, false, apps...)
+		hosts := append([]string{directHost}, apps...)
+		if !slices.Equal(c.Networks, []string{EdgeNetwork}) {
+			t.Errorf("networks = %v, want sg-edge alone", c.Networks)
+		}
+		if c.Name != "sg-caddypublic" || c.Image != "caddy:2" {
+			t.Errorf("name/image = %s %s", c.Name, c.Image)
+		}
+		if c.Labels[resolve.LabelManaged] != "true" || c.Labels[resolve.LabelApp] != PlatformApp {
+			t.Errorf("labels = %v", c.Labels)
+		}
+		_, pub, _ := ProxyAddresses(edge)
+		if !maps.Equal(c.IPv4, map[string]string{EdgeNetwork: pub.String()}) {
+			t.Errorf("IPv4 = %v, want %s pinned on sg-edge", c.IPv4, pub)
+		}
+		if len(c.Files) != 1 || !c.Files[0].Reload || c.Files[0].Path != CaddyPublicConfigPath {
+			t.Fatalf("files = %+v", c.Files)
+		}
+		conf := string(c.Files[0].Content)
+		cfg := decodeCfg(t, c.Files[0].Content)
+		// Each host has one matcher in each server, and no other host appears.
+		if n := strings.Count(conf, `"host"`); n != 2*len(hosts) {
+			t.Errorf("%d host matchers, want %d (a redirect and a proxy each)", n, 2*len(hosts))
+		}
+		for name, s := range servers(t, cfg) {
+			var got []string
+			for _, r := range s["routes"].([]any) {
+				match, _ := r.(map[string]any)["match"].([]any)
+				for _, m := range match {
+					for _, h := range m.(map[string]any)["host"].([]any) {
+						got = append(got, h.(string))
+					}
+				}
+			}
+			if !slices.Equal(got, hosts) {
+				t.Errorf("%s: hosts %v, want %v, the public hostname first", name, got, hosts)
+			}
+			if ah, ok := s["automatic_https"].(map[string]any); ok && ah["disable"] == true {
+				t.Error("automatic https is disabled")
+			}
+		}
+		if strings.Contains(conf, `"disable": true`) {
+			t.Error("something is disabled in the config")
+		}
+		// The last route of each server refuses any other host, with no proxy.
+		for name, s := range servers(t, cfg) {
+			routes := s["routes"].([]any)
+			last, _ := json.Marshal(routes[len(routes)-1])
+			if strings.Contains(string(last), "reverse_proxy") || !strings.Contains(string(last), "static_response") {
+				t.Errorf("%s: last route = %s, want a refusal", name, last)
+			}
+		}
+		// TLS: only its hosts' SNI are answered, and Host must match it.
+		https := servers(t, cfg)["sheerglass-https"]
+		if https["strict_sni_host"] != true {
+			t.Error("strict_sni_host is not on")
+		}
+		want, _ := json.Marshal([]any{map[string]any{"match": map[string]any{"sni": hosts}}})
+		if raw, _ := json.Marshal(https["tls_connection_policies"]); string(raw) != string(want) {
+			t.Errorf("tls_connection_policies = %s, want %s", raw, want)
+		}
+		// Each app domain's :80 route redirects it to https, alone.
+		for _, r := range servers(t, cfg)["sheerglass-http"]["routes"].([]any)[1:len(hosts)] {
+			raw, _ := json.Marshal(r)
+			h := r.(map[string]any)["match"].([]any)[0].(map[string]any)["host"].([]any)[0].(string)
+			if !strings.Contains(string(raw), `"Location":["https://`+h+`{http.request.uri}"]`) || !strings.Contains(string(raw), `"status_code":308`) {
+				t.Errorf(":80 route of %s = %s", h, raw)
+			}
+		}
+		// No default site and no admin endpoint beyond the container's loopback.
+		if cfg["admin"].(map[string]any)["listen"] != "localhost:2019" {
+			t.Errorf("admin = %v", cfg["admin"])
+		}
+		if !slices.Equal(c.Cmd, []string{"caddy", "run", "--config", CaddyPublicConfigPath, "--watch"}) {
+			t.Errorf("cmd = %v", c.Cmd)
+		}
 	}
-	if c.Name != "sg-caddypublic" || c.Image != "caddy:2" {
-		t.Errorf("name/image = %s %s", c.Name, c.Image)
-	}
-	if c.Labels[resolve.LabelManaged] != "true" || c.Labels[resolve.LabelApp] != PlatformApp {
-		t.Errorf("labels = %v", c.Labels)
-	}
-	proxy, pub, _ := ProxyAddresses(edge)
-	_ = proxy
-	if !maps.Equal(c.IPv4, map[string]string{EdgeNetwork: pub.String()}) {
-		t.Errorf("IPv4 = %v, want %s pinned on sg-edge", c.IPv4, pub)
-	}
-	if len(c.Files) != 1 || !c.Files[0].Reload || c.Files[0].Path != CaddyPublicConfigPath {
-		t.Fatalf("files = %+v", c.Files)
-	}
-	conf := string(c.Files[0].Content)
+}
+
+// An app domain is proxied to sg-caddy, on sg-edge, by its name: a client's
+// copies of the address headers and every Cloudflare header are deleted
+// first, then the TCP peer is set as the client address sg-caddy takes
+// from a trusted proxy (CF-Connecting-IP), with X-Real-IP and
+// X-Forwarded-For, and the scheme as https.
+func TestDirectAppRouteProxiesToCaddy(t *testing.T) {
+	c, _ := direct(t, false, directApps...)
 	cfg := decodeCfg(t, c.Files[0].Content)
-	// Exactly one host appears: the hostname, in every matcher.
-	if n := strings.Count(conf, `"host"`); n != 2 { // one per server
-		t.Errorf("%d host matchers, want 2 (redirect, proxy)", n)
+	routes := servers(t, cfg)["sheerglass-https"]["routes"].([]any)
+	if raw, _ := json.Marshal(routes[0]); !strings.Contains(string(raw), `"dial":"`+directListen+`"`) || !strings.Contains(string(raw), directHost) {
+		t.Errorf("first route = %s, want the public hostname's", raw)
 	}
-	for _, s := range servers(t, cfg) {
-		if raw, _ := json.Marshal(s["routes"]); strings.Count(string(raw), directHost) < 1 {
-			t.Errorf("server has no route for the hostname: %s", raw)
+	for i, app := range directApps {
+		r := routes[i+1].(map[string]any)
+		if r["terminal"] != true {
+			t.Errorf("%s: not terminal", app)
 		}
-		if ah, ok := s["automatic_https"].(map[string]any); ok && ah["disable"] == true {
-			t.Error("automatic https is disabled")
+		handle := r["handle"].([]any)
+		if len(handle) != 2 {
+			t.Fatalf("%s: %d handlers, want a headers handler and the proxy", app, len(handle))
+		}
+		del := handle[0].(map[string]any)
+		if del["handler"] != "headers" {
+			t.Fatalf("%s: first handler %v", app, del["handler"])
+		}
+		h := sentHeaders()
+		for _, k := range []string{"X-Forwarded-For", "X-Real-IP", "X-Forwarded-Proto", "Forwarded", "True-Client-IP", "X-Client-IP"} {
+			h.Set(k, "forged")
+		}
+		caddyDelete(h, del["request"].(map[string]any)["delete"].([]any))
+		if len(del["request"].(map[string]any)) != 1 {
+			t.Errorf("%s: the headers handler does more than delete: %v", app, del["request"])
+		}
+		for k := range h {
+			if k != "X-App-Header" {
+				t.Errorf("%s: a client's %s reaches sg-caddy", app, k)
+			}
+		}
+		proxy := handle[1].(map[string]any)
+		if proxy["handler"] != "reverse_proxy" || proxy["flush_interval"] != -1.0 {
+			t.Errorf("%s: proxy = %v", app, proxy)
+		}
+		if raw, _ := json.Marshal(proxy["upstreams"]); string(raw) != `[{"dial":"sg-caddy:80"}]` {
+			t.Errorf("%s: upstreams = %s", app, raw)
+		}
+		req := proxy["headers"].(map[string]any)["request"].(map[string]any)
+		if _, ok := req["delete"]; ok {
+			t.Errorf("%s: the proxy deletes after it sets: %v", app, req)
+		}
+		want := `{"CF-Connecting-IP":["{http.vars.client_ip}"],"X-Forwarded-For":["{http.vars.client_ip}"],"X-Forwarded-Proto":["https"],"X-Real-IP":["{http.vars.client_ip}"]}`
+		if raw, _ := json.Marshal(req["set"]); string(raw) != want {
+			t.Errorf("%s: set = %s, want %s", app, raw, want)
 		}
 	}
-	if strings.Contains(conf, `"disable": true`) {
-		t.Error("something is disabled in the config")
+	// Nothing names a timeout that cuts a body.
+	if conf := string(c.Files[0].Content); strings.Contains(conf, "read_timeout") || strings.Contains(conf, "write_timeout") || strings.Contains(conf, "response_header_timeout") {
+		t.Error("a timeout that cuts a body")
 	}
-	// The last route of each server refuses any other host, with no proxy.
-	for name, s := range servers(t, cfg) {
-		routes := s["routes"].([]any)
-		last, _ := json.Marshal(routes[len(routes)-1])
-		if strings.Contains(string(last), "reverse_proxy") || !strings.Contains(string(last), "static_response") {
-			t.Errorf("%s: last route = %s, want a refusal", name, last)
+}
+
+// Adding app domains, changing them or taking them away changes
+// sg-caddypublic's Reload file alone: its hash, ports, mounts, networks,
+// address, env and memory are what they are without any, and what v0.20.5
+// made for the same settings. Nothing that serves the public hostname is
+// recreated.
+func TestDirectAppRoutesRecreateNothing(t *testing.T) {
+	for _, dns01 := range []bool{false, true} {
+		bare, _ := direct(t, dns01)
+		want := goldenPublicHashHTTP01
+		if dns01 {
+			want = goldenPublicHashDNS01
 		}
-	}
-	// TLS: only the hostname's SNI is answered, and Host must match it.
-	https := servers(t, cfg)["sheerglass-https"]
-	if https["strict_sni_host"] != true {
-		t.Error("strict_sni_host is not on")
-	}
-	if raw, _ := json.Marshal(https["tls_connection_policies"]); !strings.Contains(string(raw), `"sni":["`+directHost+`"]`) {
-		t.Errorf("tls_connection_policies = %s, want only the hostname's SNI", raw)
-	}
-	// No default site and no admin endpoint beyond the container's loopback.
-	if cfg["admin"].(map[string]any)["listen"] != "localhost:2019" {
-		t.Errorf("admin = %v", cfg["admin"])
-	}
-	if !slices.Equal(c.Cmd, []string{"caddy", "run", "--config", CaddyPublicConfigPath, "--watch"}) {
-		t.Errorf("cmd = %v", c.Cmd)
+		if bare.ConfigHash != want {
+			t.Errorf("dns01=%v: hash %s, want v0.20.5's %s", dns01, bare.ConfigHash, want)
+		}
+		for _, apps := range [][]string{directApps[:1], directApps} {
+			c, v := direct(t, dns01, apps...)
+			_, bv := direct(t, dns01)
+			if c.ConfigHash != bare.ConfigHash {
+				t.Errorf("dns01=%v apps=%v: hash %s, want %s", dns01, apps, c.ConfigHash, bare.ConfigHash)
+			}
+			if !slices.Equal(c.Ports, bare.Ports) || !slices.Equal(c.Mounts, bare.Mounts) || !slices.Equal(c.Networks, bare.Networks) ||
+				!maps.Equal(c.IPv4, bare.IPv4) || !maps.Equal(c.Env, bare.Env) || c.MemoryMB != bare.MemoryMB ||
+				!slices.Equal(c.SecretEnv, bare.SecretEnv) || !slices.Equal(c.Cmd, bare.Cmd) || c.Image != bare.Image || v != bv {
+				t.Errorf("dns01=%v apps=%v: a field besides the Reload file changed:\n%+v\n%+v", dns01, apps, c, bare)
+			}
+			if len(c.Files) != 1 || !c.Files[0].Reload || string(c.Files[0].Content) == string(bare.Files[0].Content) {
+				t.Errorf("dns01=%v apps=%v: the routes are not in the Reload file", dns01, apps)
+			}
+		}
 	}
 }
 
@@ -165,7 +281,7 @@ func TestDirectPublishesOnly80And443(t *testing.T) {
 		t.Errorf("protocols = %s", raw)
 	}
 	// The loopback port stays on sg-caddy, which gets no public route.
-	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil, false, "")
+	cs, _, err := Platform(conf, "default", "d-1", galerieRoutes(t), nil, tunToken, nil, false, PlatformOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,22 +340,33 @@ func TestDirectConfigRefusesBadInput(t *testing.T) {
 		{"", directListen}, {"two words", directListen}, {"a.example.net,b.example.net", directListen},
 		{"*.example.net", directListen}, {directHost, ""}, {directHost, "nocolon"}, {directHost, "10.254.254.1:0"},
 	} {
-		if _, err := CaddyPublicConfig(tc.host, tc.up, false); err == nil {
+		if _, err := CaddyPublicConfig(tc.host, tc.up, false, nil); err == nil {
 			t.Errorf("CaddyPublicConfig(%q, %q) accepted", tc.host, tc.up)
+		}
+	}
+	// An app domain that is no plain host, given twice, or the public
+	// hostname, is refused: it could match more than its own name, or
+	// stand before the public hostname's route.
+	for _, apps := range [][]string{
+		{"*.example.net"}, {"Shop.example.net"}, {"shop.example.net."}, {"{http.request.host}"}, {"localhost"}, {""},
+		{"shop.example.net", "shop.example.net"}, {directHost},
+	} {
+		if _, err := CaddyPublicConfig(directHost, directListen, false, apps); err == nil {
+			t.Errorf("app domains %q accepted", apps)
 		}
 	}
 }
 
 // The HTTP-01 config is pinned: a change is a decision, not an accident.
 func TestDirectCaddyConfigGolden(t *testing.T) {
-	b, err := CaddyPublicConfig(directHost, directListen, false)
+	b, err := CaddyPublicConfig(directHost, directListen, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := hashOf(b); got != goldenDirectHTTP01 {
 		t.Errorf("HTTP-01 config hash = %s, want %s:\n%s", got, goldenDirectHTTP01, b)
 	}
-	b, err = CaddyPublicConfig(directHost, directListen, true)
+	b, err = CaddyPublicConfig(directHost, directListen, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,12 +395,23 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 		return p
 	}
 	tun, _ := CaddyConfig(append(galerieRoutes(t), PublicRoute(directHost, directListen)), CaddyOptions{EdgeSubnet: edge})
-	pub, _ := CaddyPublicConfig(directHost, directListen, false)
+	pub, _ := CaddyPublicConfig(directHost, directListen, false, nil)
 	allow, err := CaddyConfig(allowRoutes(t), allowOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub, "allow.json": allow} {
+	pubApps, err := CaddyPublicConfig(directHost, directListen, false, directApps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := allowOptions()
+	_, o.DirectProxy, _ = ProxyAddresses(o.EdgeSubnet)
+	allowDirect, err := CaddyConfig(allowRoutes(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub, "allow.json": allow,
+		"direct-apps.json": pubApps, "allow-direct.json": allowDirect} {
 		if out, err := exec.Command(bin, "validate", "--config", write(name, b)).CombinedOutput(); err != nil {
 			t.Errorf("caddy validate %s: %v\n%s", name, err, out)
 		}
@@ -285,6 +423,11 @@ func conf0() config.IngressConf { return conf }
 const (
 	goldenDirectHTTP01 = "090da14f8ae65568bf55ed976628c6212c5041e7076cfe186a7be8b0ebfb18c7"
 	goldenDirectDNS01  = "84b3ce81094c1144a74393de15d8df26d17cce869a0812bf3c9f7c960b606b7f"
+	// sg-caddypublic's ConfigHash as v0.20.5 made it for direct(t, false)
+	// and direct(t, true): a different one recreates the container that
+	// serves the public hostname at the upgrade.
+	goldenPublicHashHTTP01 = "a85f4e0fe33bea6c0198af401f97680cb1158c4fccac172d9b9f95ae5b1c3dc4"
+	goldenPublicHashDNS01  = "a66d0a4dc012aad82e5b3777baea5f24d3215dc8cc2387086086c613acbd953a"
 )
 
 func hashOf(b []byte) string {
@@ -299,5 +442,23 @@ func TestDirectMarksItsDNS01TokenSecret(t *testing.T) {
 	}
 	if c2, _ := direct(t, false); len(c2.SecretEnv) != 0 {
 		t.Errorf("HTTP-01 SecretEnv = %v", c2.SecretEnv)
+	}
+}
+
+// With DNS-01 the app domains are subjects of the DNS challenge's policy,
+// after the public hostname; with HTTP-01 there is no policy, and Caddy
+// takes each host's certificate by the HTTP challenge on :80.
+func TestDirectAppDomainsGetTheirCertificates(t *testing.T) {
+	c, _ := direct(t, true, directApps...)
+	pols := decodeCfg(t, c.Files[0].Content)["apps"].(map[string]any)["tls"].(map[string]any)["automation"].(map[string]any)["policies"].([]any)
+	if len(pols) != 1 {
+		t.Fatalf("%d policies", len(pols))
+	}
+	if got := pols[0].(map[string]any)["subjects"]; !jsonEq(got, append([]string{directHost}, directApps...)) {
+		t.Errorf("subjects = %v", got)
+	}
+	h, _ := direct(t, false, directApps...)
+	if _, ok := decodeCfg(t, h.Files[0].Content)["apps"].(map[string]any)["tls"]; ok {
+		t.Error("HTTP-01 has a TLS policy")
 	}
 }
