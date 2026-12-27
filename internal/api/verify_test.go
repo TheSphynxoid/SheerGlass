@@ -228,6 +228,8 @@ func TestAllowListServedEndToEnd(t *testing.T) {
 func TestTokenNeverInTheClear(t *testing.T) {
 	m := sweep.New()
 	tok := m.Value + "-gate-padding-to-32-bytes"
+	// The token's own SHA-256 is one of its forms too.
+	m.Contain("the gate token", []byte(tok))
 	logs := captureLog(t)
 	f, _ := gateBox(t, nil)
 	ctx := context.Background()
@@ -257,10 +259,22 @@ func TestTokenNeverInTheClear(t *testing.T) {
 	body, _ := f.storedBody(t)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	_, conf := caddyOf(t, a)
+	// The app's fragments as they are opened, the hashes' place.
+	frags, err := appFragments(ctx, allApps(f.st, org), "gate")
+	if err != nil || len(frags) == 0 {
+		t.Fatalf("the app's fragments: %d, %v", len(frags), err)
+	}
+	var opened []string
+	for _, r := range frags {
+		opened = append(opened, r.fragment)
+	}
+	if !strings.Contains(strings.Join(opened, "\n"), `"mac":`) {
+		t.Fatal("no opened fragment holds a hash: the search below proves nothing")
+	}
 	for what, text := range map[string]string{"the stored assignment": body, "sg-caddy's config": conf, "the log": logs.String(),
-		"the answers": strings.Join(answers, "\n")} {
-		if strings.Contains(text, m.Value) {
-			t.Errorf("%s holds the token", what)
+		"the answers": strings.Join(answers, "\n"), "the opened fragments": strings.Join(opened, "\n")} {
+		if fs := m.Find(what, []byte(text)); len(fs) > 0 {
+			t.Errorf("%s holds the token: %v", what, fs)
 		}
 	}
 	for _, o := range []string{org, platformOrg} {
@@ -269,8 +283,8 @@ func TestTokenNeverInTheClear(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, _ := json.Marshal(es)
-		if strings.Contains(string(b), m.Value) {
-			t.Errorf("the audit log of %s holds the token", o)
+		if fs := m.Find("the audit log of "+o, b); len(fs) > 0 {
+			t.Errorf("the audit log of %s holds the token: %v", o, fs)
 		}
 	}
 	path := dbPathOf(t, f)
@@ -390,6 +404,10 @@ func TestVerifierKeyOffEverySecretsRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The digests the plans of its deletion would have, were it a secret
+	// of the box's or of the organisation's own: a refusal is the key's,
+	// not a stale plan's.
+	boxPlan, ownPlan := ownDeletePlans(t, f, name)
 	admin := adminToken(t, f, org, "ann")
 	val := `{"value":"0verwritten-0123456789abcdef0123456789"}`
 	for _, tok := range []struct{ who, tok string }{{"the operator", f.owner.Token}, {"an admin", admin}} {
@@ -399,9 +417,14 @@ func TestVerifierKeyOffEverySecretsRoute(t *testing.T) {
 			{"PUT", "/v1/apps/_platform/secrets/" + name, val},
 			{"GET", "/v1/platform/secrets/" + name + "/delete", ""},
 			{"GET", "/v1/backups/secrets/" + name + "/delete", ""},
-			{"DELETE", "/v1/platform/secrets/" + name + "?plan=sha256:00", ""},
-			{"DELETE", "/v1/backups/secrets/" + name + "?plan=sha256:00", ""},
-			{"DELETE", "/v1/apps/_platform/secrets/" + name + "?plan=sha256:00", ""},
+			{"GET", "/v1/apps/_platform/secrets/" + name + "/delete", ""},
+			{"DELETE", "/v1/platform/secrets/" + name + "?plan=" + boxPlan, ""},
+			{"DELETE", "/v1/platform/secrets/" + name + "?plan=" + ownPlan, ""},
+			{"DELETE", "/v1/backups/secrets/" + name + "?plan=" + boxPlan, ""},
+			{"DELETE", "/v1/backups/secrets/" + name + "?plan=" + ownPlan, ""},
+			{"DELETE", "/v1/apps/_platform/secrets/" + name + "?plan=" + boxPlan, ""},
+			{"DELETE", "/v1/apps/_platform/secrets/" + name + "?plan=" + ownPlan, ""},
+			{"POST", "/v1/apps/_platform/secrets/" + name + "/fill", ""},
 			{"POST", "/v1/apps/_platform/secrets/" + name + "/reveal", ""},
 			{"POST", "/v1/apps/_platform/secrets/export", ""},
 			{"PUT", "/v1/apps/gate/secrets/STOLEN", `{"from":"_platform/` + name + `"}`},
@@ -434,6 +457,49 @@ func TestVerifierKeyOffEverySecretsRoute(t *testing.T) {
 	if now, err := f.vault.Resolve(ctx, sc, backup.PlatformApp, name); err != nil || now != was {
 		t.Errorf("the key changed or went: %v", err)
 	}
+}
+
+// ownDeletePlans are the digests of the plans that would delete name were
+// it a secret like any other in the default organisation's own vault: as
+// the box's (PlanDeletePlatformSecret) and as the organisation's
+// (PlanDeleteBackupSecret). They are made as those plans make theirs, which
+// a secret of the organisation's own checks (a box secret is one of a
+// fixed few, each with uses of its own; its plan, with none, is made by
+// the same newDeletePlan).
+func ownDeletePlans(t *testing.T, f *fixture, name string) (box, own string) {
+	t.Helper()
+	ctx := context.Background()
+	svc := f.srv.Service()
+	sc := allApps(f.st, org)
+	plan := func(n string, b bool) string {
+		m, err := svc.maskedOf(ctx, sc, backup.PlatformApp, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var u secretUses
+		if !b {
+			u.lost = append(u.lost, "If a backup target used it before, the backups there can't be opened without it.")
+		}
+		p, err := newDeletePlan(backup.PlatformApp, "", m, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Digest
+	}
+	const other = "SOME_OTHER_KEY"
+	if err := f.vault.Set(ctx, sc, backup.PlatformApp, other, "0ther-value-0123456789abcdef0123456789", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	op := OwnerActor(org, SourceCLI)
+	op.Operator = true
+	po, err := svc.PlanDeleteBackupSecret(ctx, op, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if po.Digest != plan(other, false) || plan(other, true) == po.Digest {
+		t.Fatal("the plans are not made as ownDeletePlans makes them")
+	}
+	return plan(name, true), plan(name, false)
 }
 
 // A token list on a node whose agent can't check tokens is refused before
