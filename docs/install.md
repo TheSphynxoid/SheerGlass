@@ -1515,7 +1515,7 @@ this rule for the port.
 A route that can't be served answers 403 to every request, never lets one
 through, and `sheerglass status` and the app's page warn `route-closed` with
 a word in parentheses: `gateway-unknown` (the ingress node has not reported
-sg-edge's gateway since `sheerglassd` started: start its agent),
+sg-edge's gateway yet: start its agent),
 `gateway-refused` (the ingress node reported as sg-edge's gateway an address
 that is none of `ingress.edge_subnet`'s gateway addresses, so no route dials
 it: check the node; its next report of the real gateway routes it again),
