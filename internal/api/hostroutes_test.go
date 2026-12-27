@@ -197,6 +197,8 @@ func TestRouteRefusesEveryOwnPort(t *testing.T) {
 		{443, "the public entry's port 443"},
 		{2375, "Docker's API"},
 		{2376, "Docker's API"},
+		{2377, "Docker swarm's port"},
+		{9323, "Docker's metrics port"},
 	}
 	odd := []int{7543, 7544, 711, 18181, 18555, 19555}
 	for i, c := range cases {
@@ -205,6 +207,10 @@ func TestRouteRefusesEveryOwnPort(t *testing.T) {
 		}
 		_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: routedSpec("back.example.com", c.port)})
 		wantRouteRefused(t, c.whose, err, KindInvalid, fmt.Sprintf("routes.back.port %d is ", c.port), c.whose)
+	}
+	// A listener's port given as a service name is the port it binds.
+	if named := boxPorts(nil, serverPorts{listen: "100.64.0.1:https"}); named[443] != "the private listener's port (listen)" {
+		t.Errorf("a named listen port: %v", named)
 	}
 	// Each one is in boxPorts, and nothing else but them.
 	own := boxPorts(snap, svc.serverPorts())

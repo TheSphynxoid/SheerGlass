@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
@@ -73,7 +72,12 @@ func boxPorts(snap *settings.Snapshot, srv serverPorts) map[int]string {
 		if err != nil {
 			return 0
 		}
-		p, _ := strconv.Atoi(port)
+		// A service name (CheckListen lets one through) is the port the
+		// listener binds.
+		p, err := net.LookupPort("tcp", port)
+		if err != nil {
+			return 0
+		}
 		return p
 	}
 	add(listener(srv.listen), "the private listener's port (listen)")
@@ -88,6 +92,8 @@ func boxPorts(snap *settings.Snapshot, srv serverPorts) map[int]string {
 	add(443, "the public entry's port 443")
 	add(2375, "Docker's API port")
 	add(2376, "Docker's API port (TLS)")
+	add(2377, "Docker swarm's port")
+	add(9323, "Docker's metrics port")
 	return out
 }
 
