@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -106,14 +107,14 @@ func newPeers() *fakePeers {
 	return &fakePeers{addrs: map[string]netip.Addr{"sg-caddy": caddyIP, "sg-caddypublic": publicIP}}
 }
 
-// table is routeA with a Bearer token (slot 0, Authorization) and a token
-// in X-Gate (slot 1); routeB with one token in its slot 0, a named header.
+// table is routeA with a Bearer token (in Authorization) and a token in
+// X-Gate; routeB with one token in a named header, X-Key.
 func table() *model.VerifyTable {
 	return &model.VerifyTable{
 		Port: 853,
 		Routes: map[string][]model.VerifyEntry{
-			routeA: {{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}, {Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)}},
-			routeB: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB)}},
+			routeA: {{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}, {Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)}},
+			routeB: {{Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB)}},
 		},
 		Peers:   []string{"sg-caddy", "sg-caddypublic"},
 		Proxies: []string{cfdIP.String(), "10.9.0.5"},
@@ -171,31 +172,31 @@ func TestVerifierAdmitsOnlyItsTokens(t *testing.T) {
 	ok := func(what string, h map[string]string) { t.Helper(); wantCode(t, v, what, req(caddyIP, h), 200) }
 	no := func(what string, h map[string]string) { t.Helper(); wantCode(t, v, what, req(caddyIP, h), 403) }
 
-	ok("its Bearer token", map[string]string{"Sg-Token-0": "Bearer " + tokA})
-	ok("its named token", map[string]string{"Sg-Token-0": "", "Sg-Token-1": tokX})
-	ok("from another peer", map[string]string{"Sg-Token-0": "Bearer " + tokA})
-	wantCode(t, v, "from sg-caddypublic", req(publicIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 200)
-	ok("through no entry proxy", map[string]string{"Sg-Via": "other", "Sg-Token-0": "Bearer " + tokA})
-	ok("its route's token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB})
+	ok("its Bearer token", map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
+	ok("its named token", map[string]string{"Sg-Token-Authorization": "", "Sg-Token-X-Gate": tokX})
+	ok("from another peer", map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
+	wantCode(t, v, "from sg-caddypublic", req(publicIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 200)
+	ok("through no entry proxy", map[string]string{"Sg-Via": "other", "Sg-Token-Authorization": "Bearer " + tokA})
+	ok("its route's token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB})
 
-	no("a wrong token", map[string]string{"Sg-Token-0": "Bearer wrong"})
-	no("its token one letter short", map[string]string{"Sg-Token-0": "Bearer " + tokA[1:]})
-	no("its token with more", map[string]string{"Sg-Token-0": "Bearer " + tokA + "x"})
+	no("a wrong token", map[string]string{"Sg-Token-Authorization": "Bearer wrong"})
+	no("its token one letter short", map[string]string{"Sg-Token-Authorization": "Bearer " + tokA[1:]})
+	no("its token with more", map[string]string{"Sg-Token-Authorization": "Bearer " + tokA + "x"})
 	no("no token", nil)
-	no("empty slots", map[string]string{"Sg-Token-0": "", "Sg-Token-1": ""})
-	no("the named token in Authorization", map[string]string{"Sg-Token-0": "Bearer " + tokX})
-	no("the Bearer token in the named header", map[string]string{"Sg-Token-1": tokA})
-	no("the Bearer form in the named header", map[string]string{"Sg-Token-1": "Bearer " + tokA})
-	no("a slot no entry has", map[string]string{"Sg-Token-2": tokX})
-	no("another route's token", map[string]string{"Sg-Token-1": tokB})
-	no("another route's token in its slot", map[string]string{"Sg-Token-0": tokB})
-	no("a's token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokX})
-	no("a's Bearer token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-0": "Bearer " + tokA})
-	no("an unknown route", map[string]string{"Sg-Route": "c.example.net", "Sg-Token-0": "Bearer " + tokA})
-	no("a route in another case", map[string]string{"Sg-Route": "A.example.net", "Sg-Token-0": "Bearer " + tokA})
-	no("no route", map[string]string{"Sg-Route": absent, "Sg-Token-0": "Bearer " + tokA})
-	no("no Sg-Via", map[string]string{"Sg-Via": absent, "Sg-Token-0": "Bearer " + tokA})
-	no("a Sg-Via of neither", map[string]string{"Sg-Via": "Entry", "Sg-Token-0": "Bearer " + tokA})
+	no("empty headers", map[string]string{"Sg-Token-Authorization": "", "Sg-Token-X-Gate": ""})
+	no("the named token in Authorization", map[string]string{"Sg-Token-Authorization": "Bearer " + tokX})
+	no("the Bearer token in the named header", map[string]string{"Sg-Token-X-Gate": tokA})
+	no("the Bearer form in the named header", map[string]string{"Sg-Token-X-Gate": "Bearer " + tokA})
+	no("a header no entry has", map[string]string{"Sg-Token-X-Other": tokX})
+	no("another route's token", map[string]string{"Sg-Token-X-Gate": tokB})
+	no("another route's token in a's header", map[string]string{"Sg-Token-Authorization": tokB})
+	no("a's token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokX})
+	no("a's Bearer token for b", map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": "Bearer " + tokA})
+	no("an unknown route", map[string]string{"Sg-Route": "c.example.net", "Sg-Token-Authorization": "Bearer " + tokA})
+	no("a route in another case", map[string]string{"Sg-Route": "A.example.net", "Sg-Token-Authorization": "Bearer " + tokA})
+	no("no route", map[string]string{"Sg-Route": absent, "Sg-Token-Authorization": "Bearer " + tokA})
+	no("no Sg-Via", map[string]string{"Sg-Via": absent, "Sg-Token-Authorization": "Bearer " + tokA})
+	no("a Sg-Via of neither", map[string]string{"Sg-Via": "Entry", "Sg-Token-Authorization": "Bearer " + tokA})
 
 	// The client address: there, one that parses, and no entry proxy's own.
 	for what, c := range map[string]string{
@@ -211,11 +212,13 @@ func TestVerifierAdmitsOnlyItsTokens(t *testing.T) {
 		"cloudflared, mapped":       "::ffff:" + cfdIP.String(),
 		"sg-caddy, mapped":          "::ffff:" + caddyIP.String(),
 	} {
-		no(what, map[string]string{"Sg-Client": c, "Sg-Token-0": "Bearer " + tokA})
+		no(what, map[string]string{"Sg-Client": c, "Sg-Token-Authorization": "Bearer " + tokA})
 	}
 
 	// Only GET /v1/check, exactly, without a body.
-	good := func() *http.Request { return req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}) }
+	good := func() *http.Request {
+		return req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
+	}
 	for _, uri := range []string{"/v1/check?", "/v1/check?x=1", "/v1/check/", "/v1/checks", "//v1/check", "/v1/Check",
 		"/v1/check#x", "http://sg-caddy/v1/check", "/v1/../v1/check", "*"} {
 		r := good()
@@ -239,23 +242,23 @@ func TestVerifierAdmitsOnlyItsTokens(t *testing.T) {
 func TestBearerParsing(t *testing.T) {
 	v, _, _ := newTestVerifier(t, table())
 	for _, s := range []string{"Bearer " + tokA, "bearer " + tokA, "BEARER " + tokA, "bEaReR " + tokA} {
-		wantCode(t, v, fmt.Sprintf("%q", s), req(caddyIP, map[string]string{"Sg-Token-0": s}), 200)
+		wantCode(t, v, fmt.Sprintf("%q", s), req(caddyIP, map[string]string{"Sg-Token-Authorization": s}), 200)
 	}
 	for _, s := range []string{
 		tokA, "Bearer", "Bearer ", "Bearer  " + tokA, "Bearer\t" + tokA, " Bearer " + tokA, "Bearer " + tokA + " ",
 		"Bearer" + tokA, "Basic " + tokA, "Token " + tokA, "Bearer: " + tokA, "Bearer " + " " + tokA, "Bearer\u00a0" + tokA,
 		"Bearer " + tokA + "\t",
 	} {
-		wantCode(t, v, fmt.Sprintf("%q", s), req(caddyIP, map[string]string{"Sg-Token-0": s}), 403)
+		wantCode(t, v, fmt.Sprintf("%q", s), req(caddyIP, map[string]string{"Sg-Token-Authorization": s}), 403)
 	}
 	// A named header's value is the token whole: no scheme is taken off.
-	wantCode(t, v, "a scheme in a named header", req(caddyIP, map[string]string{"Sg-Token-1": "Bearer " + tokX}), 403)
-	wantCode(t, v, "a named header's token", req(caddyIP, map[string]string{"Sg-Token-1": tokX}), 200)
+	wantCode(t, v, "a scheme in a named header", req(caddyIP, map[string]string{"Sg-Token-X-Gate": "Bearer " + tokX}), 403)
+	wantCode(t, v, "a named header's token", req(caddyIP, map[string]string{"Sg-Token-X-Gate": tokX}), 200)
 }
 
 func TestTwoTokenHeadersRefused(t *testing.T) {
 	tab := table()
-	tab.Routes[routeB] = append(tab.Routes[routeB], model.VerifyEntry{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB+","+tokB)})
+	tab.Routes[routeB] = append(tab.Routes[routeB], model.VerifyEntry{Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB+","+tokB)})
 	v, _, _ := newTestVerifier(t, tab)
 	for what, s := range map[string]string{
 		"two Bearer tokens joined":     "Bearer " + tokA + ", Bearer " + tokA,
@@ -264,22 +267,22 @@ func TestTwoTokenHeadersRefused(t *testing.T) {
 		"an empty one and a token":     ", Bearer " + tokA,
 		"the token with a comma after": "Bearer " + tokA + ",x",
 	} {
-		wantCode(t, v, what, req(caddyIP, map[string]string{"Sg-Token-0": s}), 403)
+		wantCode(t, v, what, req(caddyIP, map[string]string{"Sg-Token-Authorization": s}), 403)
 	}
 	// Two headers, as a peer could send them itself.
 	r := req(caddyIP, nil)
-	r.Header.Add("Sg-Token-0", "Bearer "+tokA)
-	r.Header.Add("Sg-Token-0", "Bearer "+tokA)
-	wantCode(t, v, "two Sg-Token-0 headers", r, 403)
-	r = req(caddyIP, map[string]string{"Sg-Token-1": tokX})
-	r.Header.Add("Sg-Token-1", tokX)
-	wantCode(t, v, "two Sg-Token-1 headers", r, 403)
+	r.Header.Add("Sg-Token-Authorization", "Bearer "+tokA)
+	r.Header.Add("Sg-Token-Authorization", "Bearer "+tokA)
+	wantCode(t, v, "two Sg-Token-Authorization headers", r, 403)
+	r = req(caddyIP, map[string]string{"Sg-Token-X-Gate": tokX})
+	r.Header.Add("Sg-Token-X-Gate", tokX)
+	wantCode(t, v, "two Sg-Token-X-Gate headers", r, 403)
 	// A comma never matches, even when the MAC is of a value with one.
-	wantCode(t, v, "a token with a comma", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB + "," + tokB}), 403)
-	wantCode(t, v, "b's token alone", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 200)
+	wantCode(t, v, "a token with a comma", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB + "," + tokB}), 403)
+	wantCode(t, v, "b's token alone", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB}), 200)
 	// Two routes, two clients, two vias: each refused.
 	for _, k := range []string{"Sg-Route", "Sg-Via", "Sg-Client"} {
-		r := req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA})
+		r := req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
 		r.Header.Add(k, r.Header.Get(k))
 		wantCode(t, v, "two "+k, r, 403)
 	}
@@ -288,9 +291,9 @@ func TestTwoTokenHeadersRefused(t *testing.T) {
 func TestPrefixesHoldOnlyViaTheEntry(t *testing.T) {
 	tab := table()
 	tab.Routes = map[string][]model.VerifyEntry{
-		routeA: {{Prefixes: []string{"203.0.113.0/24", "2001:db8::/32"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}},
+		routeA: {{Prefixes: []string{"203.0.113.0/24", "2001:db8::/32"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}},
 		// An entry of addresses alone is Caddy's: it admits nothing here.
-		routeB: {{Prefixes: []string{"203.0.113.0/24"}, Slot: -1}},
+		routeB: {{Prefixes: []string{"203.0.113.0/24"}}},
 	}
 	v, _, _ := newTestVerifier(t, tab)
 	tok := "Bearer " + tokA
@@ -309,7 +312,7 @@ func TestPrefixesHoldOnlyViaTheEntry(t *testing.T) {
 		{"Entry", "203.0.113.9", 403},
 		{"entry ", "203.0.113.9", 403},
 	} {
-		wantCode(t, v, c.via+" "+c.client, req(caddyIP, map[string]string{"Sg-Via": c.via, "Sg-Client": c.client, "Sg-Token-0": tok}), c.want)
+		wantCode(t, v, c.via+" "+c.client, req(caddyIP, map[string]string{"Sg-Via": c.via, "Sg-Client": c.client, "Sg-Token-Authorization": tok}), c.want)
 	}
 	wantCode(t, v, "an entry of addresses alone", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Client": "203.0.113.9"}), 403)
 }
@@ -317,8 +320,8 @@ func TestPrefixesHoldOnlyViaTheEntry(t *testing.T) {
 func TestAndEntryNeedsEveryCondition(t *testing.T) {
 	tab := table()
 	tab.Routes = map[string][]model.VerifyEntry{routeA: {
-		{Prefixes: []string{"203.0.113.0/24"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		{Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)},
+		{Prefixes: []string{"203.0.113.0/24"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		{Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)},
 	}}
 	v, _, _ := newTestVerifier(t, tab)
 	in, out := "203.0.113.9", "198.51.100.7"
@@ -328,12 +331,12 @@ func TestAndEntryNeedsEveryCondition(t *testing.T) {
 		h      map[string]string
 		want   int
 	}{
-		{"its token in its range", in, map[string]string{"Sg-Token-0": "Bearer " + tokA}, 200},
-		{"its token outside its range", out, map[string]string{"Sg-Token-0": "Bearer " + tokA}, 403},
+		{"its token in its range", in, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}, 200},
+		{"its token outside its range", out, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}, 403},
 		{"its range without its token", in, nil, 403},
-		{"its range with a wrong token", in, map[string]string{"Sg-Token-0": "Bearer " + tokX}, 403},
-		{"the other entry's token from anywhere", out, map[string]string{"Sg-Token-1": tokX}, 200},
-		{"the other entry's token in the range", in, map[string]string{"Sg-Token-1": tokX}, 200},
+		{"its range with a wrong token", in, map[string]string{"Sg-Token-Authorization": "Bearer " + tokX}, 403},
+		{"the other entry's token from anywhere", out, map[string]string{"Sg-Token-X-Gate": tokX}, 200},
+		{"the other entry's token in the range", in, map[string]string{"Sg-Token-X-Gate": tokX}, 200},
 	} {
 		h := map[string]string{"Sg-Client": c.client}
 		for k, x := range c.h {
@@ -347,20 +350,18 @@ func TestAndEntryNeedsEveryCondition(t *testing.T) {
 // more than that: an entry it can't read admits nothing, and no part of
 // one is read alone.
 func TestUnreadableEntriesAdmitNothing(t *testing.T) {
-	tok := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	tok := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
 	for what, e := range map[string]model.VerifyEntry{
-		"a MAC that is no hex":       {Slot: 0, Header: "Authorization", Bearer: true, MAC: "zz" + mac(vKey, routeA, "Authorization", tokA)[2:]},
-		"a short MAC":                {Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)[:62]},
-		"no MAC":                     {Slot: 0, Header: "Authorization", Bearer: true},
-		"a slot out of range":        {Slot: 8, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"a slot below -1":            {Slot: -2, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"a range that won't parse":   {Prefixes: []string{"198.51.100.0/33"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"a range not masked":         {Prefixes: []string{"198.51.100.7/24"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"a range of everything":      {Prefixes: []string{"0.0.0.0/0"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"a mapped range":             {Prefixes: []string{"::ffff:198.51.100.0/120"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"a good range and a bad one": {Prefixes: []string{"198.51.100.0/24", "nonsense"}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"an empty range":             {Prefixes: []string{""}, Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-		"no condition at all":        {Slot: -1},
+		"a MAC that is no hex":       {Header: "Authorization", Bearer: true, MAC: "zz" + mac(vKey, routeA, "Authorization", tokA)[2:]},
+		"a short MAC":                {Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)[:62]},
+		"no MAC":                     {Header: "Authorization", Bearer: true},
+		"a range that won't parse":   {Prefixes: []string{"198.51.100.0/33"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a range not masked":         {Prefixes: []string{"198.51.100.7/24"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a range of everything":      {Prefixes: []string{"0.0.0.0/0"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a mapped range":             {Prefixes: []string{"::ffff:198.51.100.0/120"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"a good range and a bad one": {Prefixes: []string{"198.51.100.0/24", "nonsense"}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"an empty range":             {Prefixes: []string{""}, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+		"no condition at all":        {},
 	} {
 		tab := table()
 		tab.Routes = map[string][]model.VerifyEntry{routeA: {e}}
@@ -386,42 +387,40 @@ func TestUnreadableEntriesAdmitNothing(t *testing.T) {
 		v.Update(tab, key)
 		h := tok
 		if what == "too many ranges" {
-			h = map[string]string{"Sg-Token-0": "Bearer " + tokA, "Sg-Client": "10.1.0.1"}
+			h = map[string]string{"Sg-Token-Authorization": "Bearer " + tokA, "Sg-Client": "10.1.0.1"}
 		}
 		wantCode(t, v, what, req(caddyIP, h), 403)
 	}
 }
 
 // A MAC holds for its route and its header only: the same token's MAC
-// under another route or header, or of the token alone, admits nothing. A
-// route whose entries put two headers in one slot, or one header in two,
-// admits nothing at all.
+// under another route or header, or of the token alone, admits nothing.
 func TestMACBindsRouteAndHeader(t *testing.T) {
 	alone := func(tok string) string {
 		m := hmac.New(sha256.New, vKey)
 		m.Write([]byte(tok))
 		return hex.EncodeToString(m.Sum(nil))
 	}
-	bearer := map[string]string{"Sg-Token-0": "Bearer " + tokA}
-	named := map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}
+	bearer := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
+	named := map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB}
 	for what, c := range map[string]struct {
 		e model.VerifyEntry
 		h map[string]string
 	}{
-		"the MAC of the token alone":      {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: alone(tokA)}, bearer},
-		"the MAC of another route":        {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeB, "Authorization", tokA)}, bearer},
-		"the MAC of another header":       {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "X-Gate", tokA)}, bearer},
-		"the MAC with Bearer in it":       {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", "Bearer "+tokA)}, bearer},
-		"the MAC without its separators":  {model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: alone(routeA + "Authorization" + tokA)}, bearer},
-		"Authorization without Bearer":    {model.VerifyEntry{Slot: 0, Header: "Authorization", MAC: mac(vKey, routeA, "Authorization", tokA)}, bearer},
-		"Bearer in a named header":        {model.VerifyEntry{Slot: 0, Header: "X-Key", Bearer: true, MAC: mac(vKey, routeA, "X-Key", tokA)}, bearer},
-		"no header":                       {model.VerifyEntry{Slot: 0, Bearer: true, MAC: mac(vKey, routeA, "", tokA)}, bearer},
-		"a header not canonical":          {model.VerifyEntry{Slot: 0, Header: "x-key", MAC: mac(vKey, routeB, "x-key", tokB)}, named},
-		"a header with a NUL":             {model.VerifyEntry{Slot: 0, Header: "X-Key\x00", MAC: mac(vKey, routeB, "X-Key\x00", tokB)}, named},
-		"a header with two hyphens":       {model.VerifyEntry{Slot: 0, Header: "X--Key", MAC: mac(vKey, routeB, "X--Key", tokB)}, named},
-		"a header with a space":           {model.VerifyEntry{Slot: 0, Header: "X Key", MAC: mac(vKey, routeB, "X Key", tokB)}, named},
-		"a header with too many hyphens":  {model.VerifyEntry{Slot: 0, Header: "A-B-C-D-E-F-G-H", MAC: mac(vKey, routeB, "A-B-C-D-E-F-G-H", tokB)}, named},
-		"route a's MAC asked for route b": {model.VerifyEntry{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", tokB)}, named},
+		"the MAC of the token alone":      {model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: alone(tokA)}, bearer},
+		"the MAC of another route":        {model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeB, "Authorization", tokA)}, bearer},
+		"the MAC of another header":       {model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "X-Gate", tokA)}, bearer},
+		"the MAC with Bearer in it":       {model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", "Bearer "+tokA)}, bearer},
+		"the MAC without its separators":  {model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: alone(routeA + "Authorization" + tokA)}, bearer},
+		"Authorization without Bearer":    {model.VerifyEntry{Header: "Authorization", MAC: mac(vKey, routeA, "Authorization", tokA)}, bearer},
+		"Bearer in a named header":        {model.VerifyEntry{Header: "X-Key", Bearer: true, MAC: mac(vKey, routeA, "X-Key", tokA)}, bearer},
+		"no header":                       {model.VerifyEntry{Bearer: true, MAC: mac(vKey, routeA, "", tokA)}, bearer},
+		"a header not canonical":          {model.VerifyEntry{Header: "x-key", MAC: mac(vKey, routeB, "x-key", tokB)}, named},
+		"a header with a NUL":             {model.VerifyEntry{Header: "X-Key\x00", MAC: mac(vKey, routeB, "X-Key\x00", tokB)}, named},
+		"a header with two hyphens":       {model.VerifyEntry{Header: "X--Key", MAC: mac(vKey, routeB, "X--Key", tokB)}, named},
+		"a header with a space":           {model.VerifyEntry{Header: "X Key", MAC: mac(vKey, routeB, "X Key", tokB)}, named},
+		"a header with too many hyphens":  {model.VerifyEntry{Header: "A-B-C-D-E-F-G-H", MAC: mac(vKey, routeB, "A-B-C-D-E-F-G-H", tokB)}, named},
+		"route a's MAC asked for route b": {model.VerifyEntry{Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", tokB)}, named},
 	} {
 		tab := table()
 		route := routeA
@@ -432,31 +431,26 @@ func TestMACBindsRouteAndHeader(t *testing.T) {
 		v, _, _ := newTestVerifier(t, tab)
 		wantCode(t, v, what, req(caddyIP, c.h), 403)
 	}
-	// Two headers in one slot, or one header in two: the whole route is
-	// refused, its good entry too.
-	good := model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)}
-	for what, other := range map[string]model.VerifyEntry{
-		"two headers in slot 0":      {Slot: 0, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX)},
-		"Authorization in two slots": {Slot: 1, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokX)},
-	} {
-		tab := table()
-		tab.Routes = map[string][]model.VerifyEntry{routeA: {good, other}, routeB: tab.Routes[routeB]}
-		v, _, _ := newTestVerifier(t, tab)
-		wantCode(t, v, what, req(caddyIP, bearer), 403)
-		wantCode(t, v, what+", another route", req(caddyIP, named), 200)
-	}
+	// Two tokens in one header: each is admitted there, and neither in
+	// the route's other header.
+	tab := table()
+	tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokB)})
+	v, _, _ := newTestVerifier(t, tab)
+	wantCode(t, v, "a's first Bearer token", req(caddyIP, bearer), 200)
+	wantCode(t, v, "a's second Bearer token", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokB}), 200)
+	wantCode(t, v, "a's second Bearer token in X-Gate", req(caddyIP, map[string]string{"Sg-Token-X-Gate": tokB}), 403)
 	// One token on two routes, and in two headers of one route: each MAC
 	// holds where it was made for alone.
 	const same = "the-same-token-0123"
-	tab := table()
+	tab = table()
 	tab.Routes = map[string][]model.VerifyEntry{
-		routeA: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", same)}},
-		routeB: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", same)}, {Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeB, "X-Gate", same)}},
+		routeA: {{Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", same)}},
+		routeB: {{Header: "X-Key", MAC: mac(vKey, routeA, "X-Key", same)}, {Header: "X-Gate", MAC: mac(vKey, routeB, "X-Gate", same)}},
 	}
-	v, _, _ := newTestVerifier(t, tab)
-	wantCode(t, v, "a's token for a", req(caddyIP, map[string]string{"Sg-Token-0": same}), 200)
-	wantCode(t, v, "b's entry made with a's MAC", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": same}), 403)
-	wantCode(t, v, "b's X-Gate entry", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-1": same}), 200)
+	v, _, _ = newTestVerifier(t, tab)
+	wantCode(t, v, "a's token for a", req(caddyIP, map[string]string{"Sg-Token-X-Key": same}), 200)
+	wantCode(t, v, "b's entry made with a's MAC", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": same}), 403)
+	wantCode(t, v, "b's X-Gate entry", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Gate": same}), 200)
 }
 
 func manyPrefixes(n int) []string {
@@ -469,7 +463,7 @@ func manyPrefixes(n int) []string {
 
 func TestNilTableRefusesAll(t *testing.T) {
 	v, _, _ := newTestVerifier(t, table())
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	good := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
 	wantCode(t, v, "with the table", req(caddyIP, good), 200)
 	v.Update(nil, nil)
 	wantCode(t, v, "without one", req(caddyIP, good), 403)
@@ -490,7 +484,7 @@ func TestNilTableRefusesAll(t *testing.T) {
 
 func TestUnknownPeerRefused(t *testing.T) {
 	v, p, clk := newTestVerifier(t, table())
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	good := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
 	wantCode(t, v, "a stranger", req(strangeIP, good), 403)
 	first := p.count()
 	if first == 0 {
@@ -575,20 +569,20 @@ func TestFloodOnARouteSparesAnother(t *testing.T) {
 	limited := 0
 	for i := range 3 * verifyBurst {
 		client := fmt.Sprintf("198.51.100.%d", i%256)
-		if code(v, req(caddyIP, map[string]string{"Sg-Client": client, "Sg-Token-0": "Bearer wrong"})) == 429 {
+		if code(v, req(caddyIP, map[string]string{"Sg-Client": client, "Sg-Token-Authorization": "Bearer wrong"})) == 429 {
 			limited++
 		}
 	}
 	if limited == 0 {
 		t.Fatal("the flood on a was never over the rate")
 	}
-	wantCode(t, v, "a's token from the flood's prefix", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 429)
+	wantCode(t, v, "a's token from the flood's prefix", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 429)
 	for i := range 100 {
-		if c := code(v, req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB})); c != 200 {
+		if c := code(v, req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB})); c != 200 {
 			t.Fatalf("check %d of b, from the flood's prefix, during a's flood: %d", i, c)
 		}
 	}
-	wantCode(t, v, "a refused token of b", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": "x"}), 403)
+	wantCode(t, v, "a refused token of b", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": "x"}), 403)
 }
 
 // A flood on a route from one client prefix (a /24, or a /48 for IPv6)
@@ -600,7 +594,7 @@ func TestFloodFromOnePrefixSparesOthers(t *testing.T) {
 	} {
 		v, _, _ := newTestVerifier(t, table())
 		from := func(client, tok string) *http.Request {
-			return req(caddyIP, map[string]string{"Sg-Client": client, "Sg-Token-0": "Bearer " + tok})
+			return req(caddyIP, map[string]string{"Sg-Client": client, "Sg-Token-Authorization": "Bearer " + tok})
 		}
 		for range verifyBurst + 10 {
 			code(v, from(c.flood, "wrong"))
@@ -617,8 +611,8 @@ func TestFloodFromOnePrefixSparesOthers(t *testing.T) {
 
 func TestRateLimitIsPerRouteAndPrefix(t *testing.T) {
 	v, _, clk := newTestVerifier(t, table())
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
-	bad := map[string]string{"Sg-Token-0": "Bearer wrong"}
+	good := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
+	bad := map[string]string{"Sg-Token-Authorization": "Bearer wrong"}
 	for i := range verifyBurst {
 		h := good
 		if i%2 == 1 {
@@ -630,8 +624,8 @@ func TestRateLimitIsPerRouteAndPrefix(t *testing.T) {
 	}
 	wantCode(t, v, "past the burst", req(caddyIP, good), 429)
 	wantCode(t, v, "through another peer", req(publicIP, good), 429)
-	wantCode(t, v, "another route", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}), 200)
-	wantCode(t, v, "another prefix", req(caddyIP, map[string]string{"Sg-Client": "198.51.101.7", "Sg-Token-0": "Bearer " + tokA}), 200)
+	wantCode(t, v, "another route", req(caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB}), 200)
+	wantCode(t, v, "another prefix", req(caddyIP, map[string]string{"Sg-Client": "198.51.101.7", "Sg-Token-Authorization": "Bearer " + tokA}), 200)
 	clk.Advance(100 * time.Millisecond) // verifyRate/10
 	for i := range verifyRate / 10 {
 		if c := code(v, req(caddyIP, good)); c != 200 {
@@ -671,11 +665,11 @@ func TestNoPeerCeiling(t *testing.T) {
 	const routes = 30
 	for i := range routes {
 		id := fmt.Sprintf("r%d.example.net", i)
-		tab.Routes[id] = []model.VerifyEntry{{Slot: 0, Header: "X-Key", MAC: mac(vKey, id, "X-Key", tokB)}}
+		tab.Routes[id] = []model.VerifyEntry{{Header: "X-Key", MAC: mac(vKey, id, "X-Key", tokB)}}
 	}
 	v, _, _ := newTestVerifier(t, tab)
 	for i := range routes {
-		r := req(caddyIP, map[string]string{"Sg-Route": fmt.Sprintf("r%d.example.net", i), "Sg-Token-0": tokB})
+		r := req(caddyIP, map[string]string{"Sg-Route": fmt.Sprintf("r%d.example.net", i), "Sg-Token-X-Key": tokB})
 		for j := range verifyBurst {
 			if c := code(v, r); c != 200 {
 				t.Fatalf("route %d, check %d: %d", i, j, c)
@@ -689,13 +683,13 @@ func TestNoPeerCeiling(t *testing.T) {
 func TestBucketOverflow(t *testing.T) {
 	v, _, clk := newTestVerifier(t, table())
 	from := func(i int) *http.Request {
-		return req(caddyIP, map[string]string{"Sg-Client": fmt.Sprintf("10.%d.%d.1", 100+i/256, i%256), "Sg-Token-0": "Bearer " + tokA})
+		return req(caddyIP, map[string]string{"Sg-Client": fmt.Sprintf("10.%d.%d.1", 100+i/256, i%256), "Sg-Token-Authorization": "Bearer " + tokA})
 	}
 	for i := range verifyMaxBuckets - 1 {
 		code(v, from(i))
 	}
 	clk.Advance(verifyBurst * time.Second / verifyRate) // those refilled
-	drained := req(caddyIP, map[string]string{"Sg-Client": "198.51.100.7", "Sg-Token-0": "Bearer " + tokA})
+	drained := req(caddyIP, map[string]string{"Sg-Client": "198.51.100.7", "Sg-Token-Authorization": "Bearer " + tokA})
 	for range verifyBurst {
 		code(v, drained)
 	}
@@ -723,7 +717,7 @@ func TestInFlightCap(t *testing.T) {
 	v, _, _ := newTestVerifier(t, table())
 	entered, release := make(chan struct{}), make(chan struct{})
 	v.inCheck = func() { entered <- struct{}{}; <-release }
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	good := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
 	codes := make(chan int, verifyMaxInFlight)
 	for range verifyMaxInFlight {
 		go func() { codes <- code(v, req(caddyIP, good)) }()
@@ -865,13 +859,13 @@ func TestRefusalClosesTheConnection(t *testing.T) {
 		t.Errorf("the connection after a refusal: read %d, %v; want it closed", n, err)
 	}
 	w := httptest.NewRecorder()
-	v.ServeHTTP(w, req(publicIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}))
+	v.ServeHTTP(w, req(publicIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}))
 	if w.Code != 200 || w.Header().Get("Connection") != "" {
 		t.Errorf("an admission says Connection %q", w.Header().Get("Connection"))
 	}
 	for i := range verifyBurst + 1 {
 		w := httptest.NewRecorder()
-		v.ServeHTTP(w, req(publicIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}))
+		v.ServeHTTP(w, req(publicIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}))
 		if w.Code == 429 {
 			if w.Header().Get("Connection") != "close" {
 				t.Errorf("a 429 says Connection %q", w.Header().Get("Connection"))
@@ -927,9 +921,9 @@ var testEdge = netip.MustParsePrefix("10.9.0.0/24")
 // not known.
 func TestClientOnTheEdgeRefusedWithoutProxies(t *testing.T) {
 	v, _, _ := newTestVerifier(t, loopbackTable())
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	good := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
 	client := func(c string) map[string]string {
-		return map[string]string{"Sg-Client": c, "Sg-Token-0": "Bearer " + tokA}
+		return map[string]string{"Sg-Client": c, "Sg-Token-Authorization": "Bearer " + tokA}
 	}
 	wantCode(t, v, "the subnet not known", req(caddyIP, good), 403)
 	v.setEdge(testEdge)
@@ -947,7 +941,7 @@ func TestClientOnTheEdgeRefusedWithoutProxies(t *testing.T) {
 
 func checkText(extra string) string {
 	return "GET /v1/check HTTP/1.1\r\nHost: a.example.net\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +
-		"Sg-Token-0: Bearer " + tokA + "\r\n" + extra + "Connection: close\r\n\r\n"
+		"Sg-Token-Authorization: Bearer " + tokA + "\r\n" + extra + "Connection: close\r\n\r\n"
 }
 
 func TestHeaderLimit(t *testing.T) {
@@ -975,141 +969,124 @@ func TestHeaderLimit(t *testing.T) {
 	}
 }
 
-// The verifier answers while an apply holds the work lock and Run's loop:
-// it takes neither.
+// The verifier answers, through its listener, while an apply holds the
+// work lock and Run's loop: it takes neither.
 func TestVerifierAnswersDuringApply(t *testing.T) {
-	dir := t.TempDir()
-	k := nodeKey(t, dir)
-	applying, release := make(chan struct{}), make(chan struct{})
-	rt := &peerRuntime{peers: newPeers()}
-	rt.onApply = func(as *model.Assignment) {
-		if as.Generation == 2 {
-			close(applying)
-			<-release
-		}
-	}
-	fs := newFakeServer(t, verifyAsg(t, 1, k), verifyAsg(t, 2, k))
-	a := newTestAgent(t, fs.srv.URL, dir, rt)
-	a.verifyClock = clock.NewFake(vStart)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-	defer close(release)
+	a, addr, applying, release := applyRig(t, 2, func(k *seal.KeyPair) []*model.Assignment {
+		return []*model.Assignment{verifyAsg(t, 1, k), verifyAsg(t, 2, k)}
+	})
 	<-applying
 	if _, ok := a.work.tryExclusive(); ok {
 		t.Fatal("the work lock is not held during the apply")
 	}
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	good := checkWith(map[string]string{"Sg-Token-Authorization": "Bearer " + tokA})
 	for range 10 {
-		wantCode(t, a.theVerifier(), "a check during the apply", req(caddyIP, good), 200)
+		if c := listenerCode(t, addr, good); c != 200 {
+			t.Errorf("a check during the apply: %d", c)
+		}
 	}
-	wantCode(t, a.theVerifier(), "a wrong token during the apply", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer x"}), 403)
+	if c := listenerCode(t, addr, checkWith(map[string]string{"Sg-Token-Authorization": "Bearer x"})); c != 403 {
+		t.Errorf("a wrong token during the apply: %d", c)
+	}
+	release()
 }
 
 // During an apply (Caddy's config may be the old one or the new one), the
-// verifier admits what both tables admit: a token taken away or moved is
-// refused from the start of the apply, an unchanged one admitted, a new
-// route's admitted; a token added to a route waits for the apply's end.
+// verifier admits, through its listener, what both tables admit: a token
+// taken away is refused from the start of the apply, an unchanged one
+// admitted, a new route's admitted; a token added to a route waits for the
+// apply's end.
 func TestRevokedTokenRefusedDuringApply(t *testing.T) {
 	const (
 		routeC = "c.example.net"
 		tokN   = "tok-N-0123456789"
 		tokC   = "tok-C-0123456789"
 	)
-	dir := t.TempDir()
-	k := nodeKey(t, dir)
-	applying, release := make(chan struct{}), make(chan struct{})
-	rt := &peerRuntime{peers: newPeers()}
-	rt.onApply = func(as *model.Assignment) {
-		if as.Generation == 2 {
-			close(applying)
-			<-release
+	_, addr, applying, release := applyRig(t, 2, func(k *seal.KeyPair) []*model.Assignment {
+		two := verifyAsg(t, 2, k)
+		two.Verify.Routes = map[string][]model.VerifyEntry{
+			routeA: {
+				{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
+				{Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokN)},
+			},
+			routeC: {{Header: "X-Key", MAC: mac(vKey, routeC, "X-Key", tokC)}},
 		}
-	}
-	two := verifyAsg(t, 2, k)
-	two.Verify.Routes = map[string][]model.VerifyEntry{
-		routeA: {
-			{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", tokA)},
-			{Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokN)},
-		},
-		routeC: {{Slot: 0, Header: "X-Key", MAC: mac(vKey, routeC, "X-Key", tokC)}},
-	}
-	fs := newFakeServer(t, verifyAsg(t, 1, k), two)
-	a := newTestAgent(t, fs.srv.URL, dir, rt)
-	a.verifyClock = clock.NewFake(vStart)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-	released := false
-	defer func() {
-		if !released {
-			close(release)
-		}
-	}()
+		return []*model.Assignment{verifyAsg(t, 1, k), two}
+	})
 	<-applying
-	v := a.theVerifier()
 	check := func(when, what string, h map[string]string, want int) {
 		t.Helper()
-		wantCode(t, v, when+": "+what, req(caddyIP, h), want)
+		if got := listenerCode(t, addr, checkWith(h)); got != want {
+			t.Errorf("%s: %s: %d, want %d", when, what, got, want)
+		}
 	}
-	unchanged := map[string]string{"Sg-Token-0": "Bearer " + tokA}
-	revoked := map[string]string{"Sg-Token-1": tokX}
-	added := map[string]string{"Sg-Token-1": tokN}
-	gone := map[string]string{"Sg-Route": routeB, "Sg-Token-0": tokB}
-	fresh := map[string]string{"Sg-Route": routeC, "Sg-Token-0": tokC}
+	unchanged := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
+	revoked := map[string]string{"Sg-Token-X-Gate": tokX}
+	added := map[string]string{"Sg-Token-X-Gate": tokN}
+	gone := map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB}
+	fresh := map[string]string{"Sg-Route": routeC, "Sg-Token-X-Key": tokC}
 	check("during", "the unchanged token", unchanged, 200)
 	check("during", "the revoked token", revoked, 403)
 	check("during", "the token added to a", added, 403)
 	check("during", "the token of a route taken away", gone, 403)
 	check("during", "the token of a new route", fresh, 200)
-	close(release)
-	released = true
-	testwait.For(t, "the added token admitted after the apply", func() bool { return code(v, req(caddyIP, added)) == 200 })
+	release()
+	testwait.For(t, "the added token admitted after the apply", func() bool { return rawCheck(t, addr(), checkWith(added)) == 200 })
 	check("after", "the unchanged token", unchanged, 200)
 	check("after", "the revoked token", revoked, 403)
 	check("after", "the token of a route taken away", gone, 403)
 	check("after", "the token of a new route", fresh, 200)
 }
 
-// The table during an apply: an entry kept only when it is in both
-// tables, field for field and under the same key.
-func TestVerifyTransition(t *testing.T) {
+// During an apply, a check of a route the old table holds is admitted only
+// when both tables admit it, each under its own key; a route only the new
+// one holds, by the new one alone; one only the old one holds, never.
+func TestDecidesByBothTables(t *testing.T) {
+	key2 := func() []byte { k := sha256.Sum256([]byte("the verifier's next key")); return k[:] }()
+	const (
+		routeC = "c.example.net"
+		tokC   = "tok-C-0123456789"
+	)
 	old := table()
 	old.Peers = []string{"sg-caddy", "sg-caddytailnet"}
-	next := table()
-	next.Port = 854
-	next.Routes[routeA] = []model.VerifyEntry{
-		old.Routes[routeA][0], // unchanged
-		{Slot: 1, Header: "X-Gate", MAC: mac(vKey, routeA, "X-Gate", tokX), Prefixes: []string{"203.0.113.0/24"}}, // narrowed
+	old.Routes[routeA] = append(old.Routes[routeA], model.VerifyEntry{Header: "X-Gate", Prefixes: []string{"198.51.100.0/24", "203.0.113.0/24"}, MAC: mac(vKey, routeA, "X-Gate", tokB)})
+	next := &model.VerifyTable{Peers: []string{"sg-caddy", "sg-caddypublic"}, Proxies: old.Proxies, Routes: map[string][]model.VerifyEntry{
+		routeA: {
+			// Authorization's token unchanged, under the new key; X-Gate's
+			// first token taken away, its second with its ranges
+			// reordered; a token added in X-Key.
+			{Header: "Authorization", Bearer: true, MAC: mac(key2, routeA, "Authorization", tokA)},
+			{Header: "X-Gate", Prefixes: []string{"203.0.113.0/24", "198.51.100.0/24"}, MAC: mac(key2, routeA, "X-Gate", tokB)},
+			{Header: "X-Key", MAC: mac(key2, routeA, "X-Key", tokX)},
+		},
+		routeC: {{Header: "X-Key", MAC: mac(key2, routeC, "X-Key", tokC)}},
+	}}
+	v, p, _ := newTestVerifier(t, nil)
+	p.set("sg-caddytailnet", strangeIP)
+	v.updateDuring(next, key2, old, vKey)
+	for _, c := range []struct {
+		what string
+		peer netip.Addr
+		h    map[string]string
+		want int
+	}{
+		{"an unchanged token under a new key", caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}, 200},
+		{"an unchanged token whose ranges were reordered", caddyIP, map[string]string{"Sg-Token-X-Gate": tokB}, 200},
+		{"a token taken away", caddyIP, map[string]string{"Sg-Token-X-Gate": tokX}, 403},
+		{"a token added to a route", caddyIP, map[string]string{"Sg-Token-X-Key": tokX}, 403},
+		{"a new route's token", caddyIP, map[string]string{"Sg-Route": routeC, "Sg-Token-X-Key": tokC}, 200},
+		{"a route only the old table holds", caddyIP, map[string]string{"Sg-Route": routeB, "Sg-Token-X-Key": tokB}, 403},
+		{"a peer of the old table only", strangeIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}, 200},
+		{"a peer of the new table only", publicIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}, 200},
+	} {
+		wantCode(t, v, c.what, req(c.peer, c.h), c.want)
 	}
-	next.Routes[routeB] = []model.VerifyEntry{{Slot: 1, Header: "X-Key", MAC: mac(vKey, routeB, "X-Key", tokB)}} // moved to slot 1
-	next.Routes["c.example.net"] = []model.VerifyEntry{{Slot: 0, Header: "X-Key", MAC: mac(vKey, "c.example.net", "X-Key", tokB)}}
-	got := verifyTransition(old, next, true)
-	want := map[string][]model.VerifyEntry{
-		routeA:          {old.Routes[routeA][0]},
-		"c.example.net": next.Routes["c.example.net"],
-	}
-	if fmt.Sprint(got.Routes) != fmt.Sprint(want) {
-		t.Errorf("routes during the apply:\n%v\nwant\n%v", got.Routes, want)
-	}
-	if got.Port != 854 || !slices.Equal(got.Peers, []string{"sg-caddy", "sg-caddypublic", "sg-caddytailnet"}) {
-		t.Errorf("port %d, peers %v", got.Port, got.Peers)
-	}
-	// Under another key, a route both have admits nothing; a new one its own.
-	got = verifyTransition(old, next, false)
-	if len(got.Routes) != 1 || got.Routes["c.example.net"] == nil {
-		t.Errorf("another key: %v", got.Routes)
-	}
-	// From no table, the new one whole.
-	if got := verifyTransition(nil, next, false); fmt.Sprint(got.Routes) != fmt.Sprint(next.Routes) {
-		t.Errorf("from none: %v", got.Routes)
-	}
-	// The tables given are not changed.
-	if len(old.Routes[routeA]) != 2 || len(next.Routes[routeA]) != 2 {
-		t.Error("a table was changed")
-	}
+	// Once the apply returned, the new table alone.
+	v.Update(next, key2)
+	wantCode(t, v, "the added token after the apply", req(caddyIP, map[string]string{"Sg-Token-X-Key": tokX}), 200)
+	// An old table that can't be used refuses everything meanwhile.
+	v.updateDuring(next, key2, old, make([]byte, 32))
+	wantCode(t, v, "an old table under a key it can't use", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 403)
 }
 
 // peerRuntime is a fakeRuntime whose containers have addresses on sg-edge,
@@ -1152,6 +1129,148 @@ func verifyAsg(t *testing.T, gen int64, k *seal.KeyPair) *model.Assignment {
 	return as
 }
 
+// verifyAsgWith is generation gen with one container and the table tab,
+// whose key key is sealed to k.
+func verifyAsgWith(t *testing.T, gen int64, k *seal.KeyPair, key []byte, tab *model.VerifyTable) *model.Assignment {
+	t.Helper()
+	as := asg(gen, "sg-caddy")
+	as.Verify = tab
+	sk, err := seal.Seal(k.Public, seal.VerifierBinding, seal.VerifierKeyName, hex.EncodeToString(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	as.Verify.Key, as.Verify.KeySealed, as.SealedTo = sk, true, k.KeyID()
+	return as
+}
+
+// checkWith is the text of a check from the entry for routeA, from
+// 198.51.100.7, with the headers h set over those.
+func checkWith(h map[string]string) string {
+	base := map[string]string{"Sg-Route": routeA, "Sg-Via": "entry", "Sg-Client": "198.51.100.7"}
+	maps.Copy(base, h)
+	var b strings.Builder
+	b.WriteString("GET /v1/check HTTP/1.1\r\nHost: verifier\r\n")
+	for _, k := range slices.Sorted(maps.Keys(base)) {
+		fmt.Fprintf(&b, "%s: %s\r\n", k, base[k])
+	}
+	b.WriteString("Connection: close\r\n\r\n")
+	return b.String()
+}
+
+// applyRig runs an agent whose peer sg-caddy is 127.0.0.1, whose verifier
+// listens where addr says, through the assignments as; the apply of
+// generation blocked waits until the returned release is called.
+func applyRig(t *testing.T, blocked int64, as func(k *seal.KeyPair) []*model.Assignment) (a *Agent, addr func() string, applying <-chan struct{}, release func()) {
+	t.Helper()
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	p := newPeers()
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	rt := &peerRuntime{peers: p, gateway: "127.0.0.1"}
+	in, out := make(chan struct{}), make(chan struct{})
+	rt.onApply = func(as *model.Assignment) {
+		if as.Generation == blocked {
+			close(in)
+			<-out
+		}
+	}
+	list := as(k)
+	fs := newFakeServer(t, list...)
+	a = newTestAgent(t, fs.srv.URL, dir, rt)
+	a.verifyClock = clock.NewFake(vStart)
+	port, addr := verifierPort(t, a)
+	for _, x := range list {
+		x.Verify.Port = port
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	release = sync.OnceFunc(func() { close(out) })
+	t.Cleanup(func() { release(); cancel(); <-done })
+	return a, addr, in, release
+}
+
+// listenerCode is the answer to the check text through the listener at
+// addr, once one comes (a connection closed before the peers are read is
+// tried again).
+func listenerCode(t *testing.T, addr func() string, text string) int {
+	t.Helper()
+	got := 0
+	testwait.For(t, "an answer through the listener", func() bool { got = rawCheck(t, addr(), text); return got != 0 })
+	return got
+}
+
+// An unchanged token is admitted all through an apply, whatever changed
+// beside it: the key, the other headers of its route, the order of its
+// address ranges.
+func TestUnchangedTokenAdmittedDuringApply(t *testing.T) {
+	key2 := func() []byte { k := sha256.Sum256([]byte("the verifier's next key")); return k[:] }()
+	for what, c := range map[string]struct {
+		before, after func(key []byte) *model.VerifyTable
+		key2          bool
+		h             map[string]string
+	}{
+		"the key changed": {
+			before: func(key []byte) *model.VerifyTable {
+				t := table()
+				t.Routes = map[string][]model.VerifyEntry{routeA: {{Header: "Authorization", Bearer: true, MAC: mac(key, routeA, "Authorization", tokA)}}}
+				return t
+			},
+			after: func(key []byte) *model.VerifyTable {
+				t := table()
+				t.Routes = map[string][]model.VerifyEntry{routeA: {{Header: "Authorization", Bearer: true, MAC: mac(key, routeA, "Authorization", tokA)}}}
+				return t
+			},
+			key2: true,
+			h:    map[string]string{"Sg-Token-Authorization": "Bearer " + tokA},
+		},
+		"another header came before its own": {
+			before: func(key []byte) *model.VerifyTable {
+				t := table()
+				t.Routes = map[string][]model.VerifyEntry{routeA: {{Header: "X-Gate", MAC: mac(key, routeA, "X-Gate", tokX)}}}
+				return t
+			},
+			after: func(key []byte) *model.VerifyTable {
+				t := table()
+				t.Routes = map[string][]model.VerifyEntry{routeA: {
+					{Header: "Authorization", Bearer: true, MAC: mac(key, routeA, "Authorization", tokA)},
+					{Header: "X-Gate", MAC: mac(key, routeA, "X-Gate", tokX)},
+				}}
+				return t
+			},
+			h: map[string]string{"Sg-Token-X-Gate": tokX},
+		},
+		"its ranges reordered": {
+			before: func(key []byte) *model.VerifyTable {
+				t := table()
+				t.Routes = map[string][]model.VerifyEntry{routeA: {{Header: "X-Gate", Prefixes: []string{"198.51.100.0/24", "203.0.113.0/24"}, MAC: mac(key, routeA, "X-Gate", tokX)}}}
+				return t
+			},
+			after: func(key []byte) *model.VerifyTable {
+				t := table()
+				t.Routes = map[string][]model.VerifyEntry{routeA: {{Header: "X-Gate", Prefixes: []string{"203.0.113.0/24", "198.51.100.0/24"}, MAC: mac(key, routeA, "X-Gate", tokX)}}}
+				return t
+			},
+			h: map[string]string{"Sg-Token-X-Gate": tokX},
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			k2 := vKey
+			if c.key2 {
+				k2 = key2
+			}
+			_, addr, applying, release := applyRig(t, 2, func(k *seal.KeyPair) []*model.Assignment {
+				return []*model.Assignment{verifyAsgWith(t, 1, k, vKey, c.before(vKey)), verifyAsgWith(t, 2, k, k2, c.after(k2))}
+			})
+			<-applying
+			if got := listenerCode(t, addr, checkWith(c.h)); got != 200 {
+				t.Errorf("during the apply: %d, want 200", got)
+			}
+			release()
+		})
+	}
+}
+
 func TestKeyNeverInAgentState(t *testing.T) {
 	dir := t.TempDir()
 	k := nodeKey(t, dir)
@@ -1161,7 +1280,7 @@ func TestKeyNeverInAgentState(t *testing.T) {
 	cp := newFakeServer(t, verifyAsg(t, 1, k))
 	a := newTestAgent(t, cp.srv.URL, dir, rt)
 	a.verifyClock = clock.NewFake(vStart)
-	good := map[string]string{"Sg-Token-0": "Bearer " + tokA}
+	good := map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}
 	runFor(t, a, func() bool { return code(a.theVerifier(), req(caddyIP, good)) == 200 })
 
 	clearHex := hex.EncodeToString(vKey)
@@ -1255,7 +1374,7 @@ func TestUnsealedVerifierKeyRefused(t *testing.T) {
 					t.Errorf("the event names the key: %q", e.Message)
 				}
 			}
-			wantCode(t, a.theVerifier(), "a check", req(caddyIP, map[string]string{"Sg-Token-0": "Bearer " + tokA}), 403)
+			wantCode(t, a.theVerifier(), "a check", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 403)
 		})
 	}
 }
@@ -1273,7 +1392,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 
 	tab := loopbackTable()
-	tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Slot: 0, Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", mark)})
+	tab.Routes[routeA] = append(tab.Routes[routeA], model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: mac(vKey, routeA, "Authorization", mark)})
 	tab.Peers = append(tab.Peers, "sg-caddytailnet")
 	p := newPeers()
 	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
@@ -1295,7 +1414,7 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	addr := serveVerifier(t, v)
 	marked := func(extra string) string {
 		return "GET /v1/check HTTP/1.1\r\nHost: " + mark + "\r\nSg-Route: " + routeA + "\r\nSg-Via: entry\r\nSg-Client: 198.51.100.7\r\n" +
-			"Sg-Token-0: Bearer " + mark + "\r\n" + extra + "Connection: close\r\n\r\n"
+			"Sg-Token-Authorization: Bearer " + mark + "\r\n" + extra + "Connection: close\r\n\r\n"
 	}
 	if c := rawCheck(t, addr, marked("")); c != 200 {
 		t.Fatalf("the marked token: %d", c)
@@ -1324,12 +1443,12 @@ func TestVerifierLogsNoValue(t *testing.T) {
 	}
 	// From a stranger: a refresh that fails for sg-caddytailnet, and logs.
 	p.set("sg-caddy", caddyIP)
-	code(v, req(strangeIP, map[string]string{"Sg-Token-0": "Bearer " + mark, "Sg-Route": mark}))
+	code(v, req(strangeIP, map[string]string{"Sg-Token-Authorization": "Bearer " + mark, "Sg-Route": mark}))
 	// Over the rate, and in flight.
 	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
 	clk.Advance(verifyRefreshEvery)
 	for range verifyBurst + 5 {
-		code(v, req(netip.MustParseAddr("127.0.0.1"), map[string]string{"Sg-Token-0": "Bearer " + mark}))
+		code(v, req(netip.MustParseAddr("127.0.0.1"), map[string]string{"Sg-Token-Authorization": "Bearer " + mark}))
 	}
 	mu.Lock()
 	defer mu.Unlock()

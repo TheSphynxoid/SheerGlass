@@ -308,12 +308,12 @@ func TestVerifierSubrequest(t *testing.T) {
 	want := map[string]any{
 		"delete": []any{"*"},
 		"set": map[string]any{
-			"Sg-Route":   []any{"mixed.example.net"},
-			"Sg-Via":     []any{"{http.vars." + viaVar + "}"},
-			"Sg-Client":  []any{"{http.vars.client_ip}"},
-			"Sg-Token-0": []any{"{http.request.header.Authorization}"},
-			"Sg-Token-1": []any{"{http.request.header.X-Gate}"},
-			"User-Agent": []any{""},
+			"Sg-Route":               []any{"mixed.example.net"},
+			"Sg-Via":                 []any{"{http.vars." + viaVar + "}"},
+			"Sg-Client":              []any{"{http.vars.client_ip}"},
+			"Sg-Token-Authorization": []any{"{http.request.header.Authorization}"},
+			"Sg-Token-X-Gate":        []any{"{http.request.header.X-Gate}"},
+			"User-Agent":             []any{""},
 		},
 	}
 	if got := v["headers"].(map[string]any)["request"]; !jsonEq(got, want) {

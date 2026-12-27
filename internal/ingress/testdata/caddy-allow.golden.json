@@ -371,7 +371,7 @@
                                 "Sg-Route": [
                                   "bearer.example.net"
                                 ],
-                                "Sg-Token-0": [
+                                "Sg-Token-Authorization": [
                                   "{http.request.header.Authorization}"
                                 ],
                                 "Sg-Via": [
@@ -595,7 +595,7 @@
                                 "Sg-Route": [
                                   "header.example.net"
                                 ],
-                                "Sg-Token-0": [
+                                "Sg-Token-X-Gate": [
                                   "{http.request.header.X-Gate}"
                                 ],
                                 "Sg-Via": [
@@ -821,7 +821,7 @@
                                 "Sg-Route": [
                                   "and.example.net"
                                 ],
-                                "Sg-Token-0": [
+                                "Sg-Token-Authorization": [
                                   "{http.request.header.Authorization}"
                                 ],
                                 "Sg-Via": [
@@ -1166,10 +1166,10 @@
                                 "Sg-Route": [
                                   "mixed.example.net"
                                 ],
-                                "Sg-Token-0": [
+                                "Sg-Token-Authorization": [
                                   "{http.request.header.Authorization}"
                                 ],
-                                "Sg-Token-1": [
+                                "Sg-Token-X-Gate": [
                                   "{http.request.header.X-Gate}"
                                 ],
                                 "Sg-Via": [

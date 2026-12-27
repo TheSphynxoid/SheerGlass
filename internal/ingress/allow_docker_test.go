@@ -196,7 +196,7 @@ type fakeVerifierConf struct {
 
 type fakeEntry struct {
 	Prefixes []string `json:"prefixes,omitempty"`
-	Slot     int      `json:"slot"`
+	Header   string   `json:"header"`
 	Bearer   bool     `json:"bearer,omitempty"`
 	Token    string   `json:"token,omitempty"`
 }
@@ -311,10 +311,10 @@ func fakeHolds(e fakeEntry, h http.Header) bool {
 			return false
 		}
 	}
-	if e.Slot < 0 {
+	if e.Header == "" {
 		return true
 	}
-	v := h.Values("Sg-Token-" + strconv.Itoa(e.Slot))
+	v := h.Values("Sg-Token-" + e.Header)
 	want := e.Token
 	if e.Bearer {
 		want = "Bearer " + e.Token
@@ -355,7 +355,8 @@ func (r *rig) allowAssignment(routes []ingress.Route) *model.Assignment {
 			if e.Slot < 0 {
 				continue
 			}
-			fe := fakeEntry{Slot: e.Slot, Bearer: rt.Allow.TokenHeaders[e.Slot] == "Authorization", Token: gate}
+			h := rt.Allow.TokenHeaders[e.Slot]
+			fe := fakeEntry{Header: h, Bearer: h == "Authorization", Token: gate}
 			for _, p := range e.Prefixes {
 				fe.Prefixes = append(fe.Prefixes, p.String())
 			}
@@ -625,7 +626,7 @@ func TestVerifierSeesOnlyItsHeaders(t *testing.T) {
 	}
 	want := http.Header{
 		"Sg-Route": {host}, "Sg-Via": {"entry"}, "Sg-Client": {inside},
-		"Sg-Token-0": {"Bearer " + gate}, "Sg-Token-1": {""},
+		"Sg-Token-Authorization": {"Bearer " + gate}, "Sg-Token-X-Gate": {""},
 	}
 	for k, v := range s.Headers {
 		if !slices.Equal(want[k], v) {
@@ -754,7 +755,7 @@ func TestTokenHeaderVariantsStripped(t *testing.T) {
 	variants := [][2]string{
 		{"Authorization", "Bearer variant-marker"}, {"Authorization", "Bearer variant-marker"},
 		{"X_Gate", "variant-marker"}, {"x_gate", "variant-marker"}, {"Sg-Route", "variant-marker"},
-		{"Sg-Token-0", "variant-marker"}, {"sg_via", "variant-marker"}, {"Sg-Client", "variant-marker"},
+		{"Sg-Token-X-Gate", "variant-marker"}, {"sg_via", "variant-marker"}, {"Sg-Client", "variant-marker"},
 		{"X-Api_Key", "variant-marker"}, {"x_API-key", "variant-marker"}, {"X_api_KEY", "variant-marker"},
 		{"x-api-KEY", "variant-marker"},
 	}

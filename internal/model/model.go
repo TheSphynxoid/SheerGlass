@@ -68,10 +68,10 @@ type VerifyEntry struct {
 	// Prefixes hold only for a request that came through an entry proxy
 	// (Sg-Via: entry) whose client address lies in one of them.
 	Prefixes []string `json:"prefixes,omitempty"`
-	// Slot is the Sg-Token slot its token comes in; -1: no token.
-	Slot int `json:"slot"`
-	// Header is the header its token comes in, canonical (ingress's
-	// Allow.TokenHeaders[Slot]): one header for each slot of a route.
+	// Header is the header its token comes in, canonical (one of ingress's
+	// Allow.TokenHeaders); Caddy sends the token to the verifier as
+	// Sg-Token-<Header>. An entry without one (addresses alone) is
+	// Caddy's to decide, not the verifier's.
 	Header string `json:"header,omitempty"`
 	// Bearer is set when, and only when, Header is Authorization, whose
 	// value is "Bearer <token>".

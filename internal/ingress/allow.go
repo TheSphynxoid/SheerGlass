@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -51,7 +50,7 @@ var tokenHeaderRe = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 type Allow struct {
 	RouteID      string      // what Sg-Route says: the canonical domain
 	Entries      []AllowRule // the spec's order
-	TokenHeaders []string    // distinct canonical headers, Authorization first when used; slot i is Sg-Token-i
+	TokenHeaders []string    // distinct canonical headers, Authorization first when used; header H goes to the verifier as Sg-Token-H
 }
 
 // AllowRule is one entry of a list: it admits a request when each of its
@@ -59,7 +58,7 @@ type Allow struct {
 // entry proxy (cloudflared), whose client address is in one of them.
 type AllowRule struct {
 	Prefixes []netip.Prefix
-	Slot     int // -1: no token; else the Sg-Token slot
+	Slot     int // -1: no token; else the index of its header in TokenHeaders
 }
 
 // NewAllow is the list l of the route routeID as the edge checks it; nil
@@ -310,8 +309,11 @@ func listRoutes(r Route, proxy map[string]any, trusted []string, verifier string
 			// its own.
 			"User-Agent": []string{""},
 		}
-		for i, h := range a.TokenHeaders {
-			set["Sg-Token-"+strconv.Itoa(i)] = []string{"{http.request.header." + h + "}"}
+		// By the header's name, not its place: the verifier reads a token
+		// as the header it came in whichever config (an old one, during an
+		// apply) sent it.
+		for _, h := range a.TokenHeaders {
+			set["Sg-Token-"+h] = []string{"{http.request.header." + h + "}"}
 		}
 		check := map[string]any{
 			"handler":   "reverse_proxy",

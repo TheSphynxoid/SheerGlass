@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +32,7 @@ import (
 // tailnet's Caddy) asks it with a subrequest of its own making
 // (ingress.listRoutes): GET ingress.VerifierPath with Sg-Route (the route
 // id), Sg-Via (entry or other), Sg-Client (Caddy's client address) and
-// Sg-Token-<slot> for each header a route's tokens come in. It answers 200
+// Sg-Token-<H> for each header H a route's tokens come in. It answers 200
 // to admit, 403 to refuse and 429 when a peer asks too often or too many
 // checks are under way; Caddy admits on 200 alone, so anything else, or no
 // answer, is the list's 403.
@@ -162,17 +160,21 @@ type verifyState struct {
 	routes  map[string]*verifyRoute
 	peers   []string     // container names
 	proxies []netip.Addr // never a client's address
+	// before, during an apply, is the table before it, under its own key:
+	// a check of a route it holds is admitted only when both admit it
+	// (verifyDuringApply).
+	before *verifyState
 }
 
-// verifyRoute is a route's entries, and the header each slot holds.
+// verifyRoute is a route's entries, and the distinct headers they read.
 type verifyRoute struct {
 	entries []verifyEntry
-	headers [spec.MaxAllowTokens]string
+	headers []string
 }
 
 type verifyEntry struct {
 	prefixes []netip.Prefix
-	slot     int
+	header   int // in verifyRoute.headers
 	bearer   bool
 	mac      []byte
 }
@@ -235,12 +237,30 @@ func (v *Verifier) Update(t *model.VerifyTable, key []byte) {
 	v.table.Store(st)
 }
 
+// updateDuring makes next, with key, the table the verifier decides by,
+// and old, with oldKey, the table before it (decides): during an apply.
+// The peers and the entry proxies are both tables'. A table it can't use
+// refuses everything, as Update's.
+func (v *Verifier) updateDuring(next *model.VerifyTable, key []byte, old *model.VerifyTable, oldKey []byte) {
+	both := *next
+	if old != nil {
+		both.Peers = append(slices.Clone(next.Peers), old.Peers...)
+		both.Proxies = append(slices.Clone(next.Proxies), old.Proxies...)
+	}
+	st := compileTable(&both, key)
+	if st != nil && old != nil {
+		if st.before = compileTable(old, oldKey); st.before == nil {
+			st = nil
+		}
+	}
+	v.table.Store(st)
+}
+
 // compileTable is t as the verifier decides by, nil when nothing of it may
 // be used: no table, a key that is not verifyKeyLen bytes or is all zero,
 // or an address of an entry proxy that does not parse (one it can't read
 // could be a client's). An entry it can't read whole admits nothing: no
-// part of one is read alone. A route whose entries disagree on a slot's
-// header admits nothing either.
+// part of one is read alone.
 func compileTable(t *model.VerifyTable, key []byte) *verifyState {
 	if t == nil || !usableKey(key) {
 		return nil
@@ -273,8 +293,7 @@ func usableKey(key []byte) bool {
 }
 
 // compileRoute is the entries es of the route id as the verifier decides
-// them; nil when none admits anything, or when two of them put two headers
-// in one slot, or one header in two slots (a table no list makes).
+// them; nil when none admits anything.
 func compileRoute(id string, es []model.VerifyEntry) *verifyRoute {
 	if id == "" || strings.ContainsRune(id, 0) {
 		return nil
@@ -285,15 +304,11 @@ func compileRoute(id string, es []model.VerifyEntry) *verifyRoute {
 		if !ok {
 			continue
 		}
-		if h := rt.headers[ce.slot]; h != "" && h != e.Header {
-			return nil
+		ce.header = slices.Index(rt.headers, e.Header)
+		if ce.header < 0 {
+			ce.header = len(rt.headers)
+			rt.headers = append(rt.headers, e.Header)
 		}
-		for i, h := range rt.headers {
-			if i != ce.slot && h == e.Header {
-				return nil
-			}
-		}
-		rt.headers[ce.slot] = e.Header
 		rt.entries = append(rt.entries, ce)
 	}
 	if len(rt.entries) == 0 {
@@ -306,7 +321,7 @@ func compileRoute(id string, es []model.VerifyEntry) *verifyRoute {
 // read, or one it does not decide (no token: Caddy decides an entry of
 // addresses alone).
 func compileEntry(e model.VerifyEntry) (verifyEntry, bool) {
-	if e.Slot < 0 || e.Slot >= spec.MaxAllowTokens || len(e.Prefixes) > spec.MaxAllowPrefixes {
+	if len(e.Prefixes) > spec.MaxAllowPrefixes {
 		return verifyEntry{}, false
 	}
 	if !tokenHeader(e.Header) || e.Bearer != (e.Header == "Authorization") {
@@ -316,7 +331,7 @@ func compileEntry(e model.VerifyEntry) (verifyEntry, bool) {
 	if err != nil || len(m) != verifyMACLen {
 		return verifyEntry{}, false
 	}
-	ce := verifyEntry{slot: e.Slot, bearer: e.Bearer, mac: m}
+	ce := verifyEntry{bearer: e.Bearer, mac: m}
 	for _, s := range e.Prefixes {
 		p, err := netip.ParsePrefix(s)
 		if err != nil || p != p.Masked() || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().Zone() != "" {
@@ -494,10 +509,25 @@ func (v *Verifier) decide(r *http.Request) int {
 	if v.inCheck != nil {
 		v.inCheck()
 	}
-	if st.admits(r, v.known.Load(), v.edge.Load()) {
+	if st.decides(r, v.known.Load(), v.edge.Load()) {
 		return http.StatusOK
 	}
 	return http.StatusForbidden
+}
+
+// decides reports whether st admits r and, during an apply, whether the
+// table before it does too when it holds r's route: a route only the new
+// table holds is one only the new config asks for.
+func (st *verifyState) decides(r *http.Request, known *peerAddrs, edge *netip.Prefix) bool {
+	if !st.admits(r, known, edge) {
+		return false
+	}
+	if b := st.before; b != nil {
+		if route, _ := one(r.Header, "Sg-Route"); b.routes[route] != nil && !b.admits(r, known, edge) {
+			return false
+		}
+	}
+	return true
 }
 
 // setEdge makes p sg-edge's subnet, as read from the runtime.
@@ -708,9 +738,9 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *netip.Pre
 	} else if len(st.proxies) == 0 && (edge == nil || edge.Contains(u)) {
 		return false
 	}
-	// The MAC of each slot's token, made once for the request: a slot has
-	// one header (compileRoute), and Bearer goes with it.
-	var macs [spec.MaxAllowTokens][]byte
+	// The MAC of each header's token, made once for the request (Bearer
+	// goes with the header: compileEntry).
+	macs := make([][]byte, len(rt.headers))
 	for _, e := range rt.entries {
 		if len(e.prefixes) > 0 {
 			// A mapped client is in no IPv4 range: compileEntry refuses
@@ -719,9 +749,9 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *netip.Pre
 				continue
 			}
 		}
-		i := e.slot
+		i := e.header
 		if macs[i] == nil {
-			tok, ok := slotToken(r.Header, e.slot, e.bearer)
+			tok, ok := headerToken(r.Header, rt.headers[i], e.bearer)
 			if !ok {
 				macs[i] = []byte{} // no token: matches no MAC
 			} else {
@@ -745,12 +775,13 @@ func one(h http.Header, k string) (string, bool) {
 	return vs[0], true
 }
 
-// slotToken is the token in slot: its one value, never empty, with no
-// comma (Caddy joins two headers with one). In a Bearer slot the value is
+// headerToken is the token that came in header, as Caddy sends it
+// (Sg-Token-<header>): its one value, never empty, with no comma (Caddy
+// joins two headers with one). For Authorization (bearer) the value is
 // "Bearer <token>": the scheme in any case, one space, a token that does
 // not begin with a space.
-func slotToken(h http.Header, slot int, bearer bool) (string, bool) {
-	s, ok := one(h, "Sg-Token-"+strconv.Itoa(slot))
+func headerToken(h http.Header, header string, bearer bool) (string, bool) {
+	s, ok := one(h, "Sg-Token-"+header)
 	if !ok || s == "" || strings.Contains(s, ",") {
 		return "", false
 	}
@@ -880,14 +911,17 @@ func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
 	a.listenVerifier(ctx, t.Port)
 }
 
-// verifyDuringApply makes the verifier's table, for the length of the
-// apply of as, one that both Caddy configs agree with (verifyTransition):
-// the runtime reloads Caddy at the start of an apply, and the table is as's
-// only once the apply returned (syncVerifier). A token taken away or moved
-// is refused from now on, a new route's admitted; a token added to a route
-// waits for the apply's end. A listener the new table needs is opened now.
-// It runs before the runtime, while the node is shown alive, and makes no
-// engine call.
+// verifyDuringApply makes the verifier decide, for the length of the
+// apply of as, by both its tables, each under its own key: the runtime
+// reloads Caddy at the start of an apply (and a Caddy that rolls keeps the
+// old config a while), and the table is as's alone only once the apply
+// returned (syncVerifier). A check of a route the old table holds is
+// admitted only when both admit it, so a token taken away is refused from
+// now on and an unchanged one, whatever changed beside it (the key, the
+// other entries), is admitted throughout; one added to a route waits for
+// the apply's end. A route only the new table holds is decided by it
+// alone. A listener the new table needs is opened now. It runs before the
+// runtime, while the node is shown alive, and makes no engine call.
 func (a *Agent) verifyDuringApply(ctx context.Context, as *model.Assignment) {
 	old, next := a.verifySynced, as.Verify
 	if old == nil && next == nil {
@@ -906,62 +940,17 @@ func (a *Agent) verifyDuringApply(ctx context.Context, as *model.Assignment) {
 		return
 	}
 	defer clear(key)
-	sameKey := false
+	var oldKey []byte
 	if old != nil {
-		if was, err := a.openVerifierKey(old); err == nil {
-			sameKey = subtle.ConstantTimeCompare(was, key) == 1
-			clear(was)
+		if oldKey, err = a.openVerifierKey(old); err != nil {
+			// What the old table admits can't be told: nothing is.
+			v.Update(nil, nil)
+			return
 		}
+		defer clear(oldKey)
 	}
-	v.Update(verifyTransition(old, next, sameKey), key)
+	v.updateDuring(next, key, old, oldKey)
 	a.listenVerifier(ctx, next.Port)
-}
-
-// verifyTransition is the table both old and next admit by, next's key
-// being old's when sameKey: each route of next with the entries old has
-// too, the same in every field; a route old does not have (whose checks
-// only next's config sends), with its own. A route old has under another
-// key admits nothing, nor does one next does not have. The peers and the
-// entry proxies are both tables'.
-func verifyTransition(old, next *model.VerifyTable, sameKey bool) *model.VerifyTable {
-	t := &model.VerifyTable{Port: next.Port, Routes: map[string][]model.VerifyEntry{}}
-	t.Peers = slices.Clone(next.Peers)
-	t.Proxies = slices.Clone(next.Proxies)
-	var was map[string][]model.VerifyEntry
-	if old != nil {
-		was = old.Routes
-		for _, p := range old.Peers {
-			if !slices.Contains(t.Peers, p) {
-				t.Peers = append(t.Peers, p)
-			}
-		}
-		for _, p := range old.Proxies {
-			if !slices.Contains(t.Proxies, p) {
-				t.Proxies = append(t.Proxies, p)
-			}
-		}
-	}
-	for id, es := range next.Routes {
-		before, ok := was[id]
-		if !ok {
-			t.Routes[id] = slices.Clone(es)
-			continue
-		}
-		if !sameKey {
-			continue
-		}
-		for _, e := range es {
-			if slices.ContainsFunc(before, func(b model.VerifyEntry) bool { return sameVerifyEntry(b, e) }) {
-				t.Routes[id] = append(t.Routes[id], e)
-			}
-		}
-	}
-	return t
-}
-
-// sameVerifyEntry reports whether a and b are one entry, field for field.
-func sameVerifyEntry(a, b model.VerifyEntry) bool {
-	return a.Slot == b.Slot && a.Header == b.Header && a.Bearer == b.Bearer && a.MAC == b.MAC && slices.Equal(a.Prefixes, b.Prefixes)
 }
 
 // listenVerifier keeps a verifierLoop at port: it kicks the one there is,
