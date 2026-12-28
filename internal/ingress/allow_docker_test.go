@@ -947,8 +947,14 @@ func (r *rig) keptRunning(what string, before map[string]string) {
 
 // listOnChangeOff turns a list on, changes it and turns it off on
 // b.example.test: sg-caddy reloads each time, and neither it nor the app
-// is ever recreated or restarted.
+// is ever recreated or restarted. The rig's app is first made the counting
+// one of allowAssignment (a container of the rig's own, made again for
+// that), with no list yet.
 func (r *rig) listOnChangeOff(t *testing.T) {
+	caddy := r.running(r.caddy)
+	r.apply(r.allowAssignment([]ingress.Route{r.route("a.example.test"), r.route("b.example.test")}))
+	r.waitServed("b.example.test")
+	r.keptRunning("the rig's app made the counting one", caddy)
 	before := r.running(r.caddy, r.upstream)
 	steps := []struct {
 		name   string
