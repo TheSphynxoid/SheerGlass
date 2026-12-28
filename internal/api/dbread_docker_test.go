@@ -152,7 +152,12 @@ func TestDBReaderAgainstPostgres(t *testing.T) {
 		out, _ := ownerSQL(db, "select count(*) from pg_stat_activity where query like '%sleeper-41' and pid <> pg_backend_pid()")
 		return strings.TrimSpace(out) == "1"
 	})
-	if out, err := query("select pg_terminate_backend(pid) from pg_stat_activity where query like '%sleeper-41' and pid <> pg_backend_pid()"); err == nil {
+	// The role sees no other role's statements, so it is given the pid.
+	pid, err := ownerSQL(db, "select pid from pg_stat_activity where query like '%sleeper-41' and pid <> pg_backend_pid()")
+	if err != nil || strings.TrimSpace(pid) == "" {
+		t.Fatalf("the owner's session's pid: %q %v", pid, err)
+	}
+	if out, err := query("select pg_terminate_backend(" + strings.TrimSpace(pid) + ")"); err == nil {
 		t.Errorf("the read-only role ended the owner's session:\n%s", out)
 	}
 	if out, _ := ownerSQL(db, "select count(*) from pg_stat_activity where query like '%sleeper-41' and pid <> pg_backend_pid()"); strings.TrimSpace(out) != "1" {
