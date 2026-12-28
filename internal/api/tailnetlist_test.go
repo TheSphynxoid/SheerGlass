@@ -229,3 +229,38 @@ func TestTailnetTokenValueChecked(t *testing.T) {
 	wantGateRefused(t, f, "gate", y, "expose.allow names the secret GATE, whose value has a comma")
 }
 
+// An app whose lists hold a tailnet entry stays in the box's organisation,
+// as one with routes does: its move is refused, planned or made, with the
+// way out, whether the entry is in its file or in an access override.
+func TestMoveRefusesTailnetOutOfTheDefaultOrg(t *testing.T) {
+	ctx := context.Background()
+	const want = "app \"office\" has an allow entry with tailnet, which lets in devices of the box's own tailnet, so it stays in the box's organisation: " +
+		"remove tailnet from its lists (in its spec, and with `sheerglass access set` or `access clear` for an override) and deploy it before the move"
+	for _, where := range []string{"file", "override"} {
+		t.Run(where, func(t *testing.T) {
+			r := newMoveRig(t, nil)
+			y := tailnetListSpec("office", "office.example.net", "        - {tailnet: true}\n")
+			if where == "override" {
+				y = tailnetListSpec("office", "office.example.net", "        - ips: [203.0.113.0/24]\n")
+			}
+			if _, err := r.svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: y}); err != nil {
+				t.Fatal(err)
+			}
+			markDone(t, r.fixture, "office")
+			if where == "override" {
+				if _, err := r.svc.SetAccess(ctx, OwnerActor(org, SourceCLI), "office", "web", ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}}}); err != nil {
+					t.Fatal(err)
+				}
+				markDone(t, r.fixture, "office")
+			}
+			if se := r.planErr(t, r.op, "office", "acme"); se.Kind != KindConflict || se.Message != want {
+				t.Errorf("plan = %+v", se)
+			}
+			_, err := r.svc.MoveApp(ctx, r.op, "office", MoveRequest{To: "acme", Plan: "x"})
+			wantRouteRefused(t, "the move", err, KindConflict, want)
+			if ids := orgAppNames(t, r.st, r.acme.ID); slices.Contains(ids, "office") {
+				t.Errorf("acme has office: %v", ids)
+			}
+		})
+	}
+}

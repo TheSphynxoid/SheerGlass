@@ -600,6 +600,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 				if msg := routesStayRefusal(app, sp); msg != "" {
 					return serviceErr(KindConflict, "%s", msg)
 				}
+				if sp.UsesTailnet() {
+					return serviceErr(KindConflict, "%s", tailnetStaysRefusal(app))
+				}
 			}
 		} else if !errors.Is(err, store.ErrNotFound) && !unreadable(err) {
 			return err

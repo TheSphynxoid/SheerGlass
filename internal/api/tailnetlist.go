@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 
@@ -33,4 +34,13 @@ func tailnetDNSRefusal(a *spec.App) string {
 		}
 	}
 	return ""
+}
+
+// tailnetStaysRefusal is the refusal of moving app, whose lists hold a
+// tailnet entry (in its spec or an access override), out of the default
+// organisation: only the box's organisation may have one, as only it may
+// have routes (routesStayRefusal).
+func tailnetStaysRefusal(app string) string {
+	return fmt.Sprintf("app %q has an allow entry with tailnet, which lets in devices of the box's own tailnet, so it stays in the box's organisation: "+
+		"remove tailnet from its lists (in its spec, and with `sheerglass access set` or `access clear` for an override) and deploy it before the move", app)
 }
