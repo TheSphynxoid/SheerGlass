@@ -513,3 +513,74 @@ func TestEmptyThroughAliasesRefused(t *testing.T) {
 		t.Errorf("an overridden merge: %v", err)
 	}
 }
+
+// A list given as entries (the CLI's --entry) is refused in the words the
+// server refuses the same list in, places and all (CheckAllow under
+// "allow"); what only the entry form can get wrong is placed as well.
+func TestParseAllowListSaysWhatTheServerSays(t *testing.T) {
+	got, err := ParseAllowList([]string{"ips=203.0.113.0/24+2001:db8::/48", "header=X-Gate,token=GATE"})
+	want := []AllowEntry{{IPs: []string{"203.0.113.0/24", "2001:db8::/48"}}, {Token: "GATE", Header: "X-Gate"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseAllowList = %+v, %v; want %+v", got, err, want)
+	}
+	many := func(n int, f func(i int) string) []string {
+		var out []string
+		for i := range n {
+			out = append(out, f(i))
+		}
+		return out
+	}
+	for name, c := range map[string]struct {
+		entries []string
+		list    []AllowEntry
+	}{
+		"no condition":  {[]string{"ips=10.0.0.0/8", ""}, []AllowEntry{{IPs: []string{"10.0.0.0/8"}}, {}}},
+		"host bits":     {[]string{"ips=10.0.0.1/8"}, []AllowEntry{{IPs: []string{"10.0.0.1/8"}}}},
+		"twice":         {[]string{"ips=10.0.0.0/8+10.0.0.0/8"}, []AllowEntry{{IPs: []string{"10.0.0.0/8", "10.0.0.0/8"}}}},
+		"header alone":  {[]string{"header=X-Gate"}, []AllowEntry{{Header: "X-Gate"}}},
+		"authorization": {[]string{"token=GATE,header=authorization"}, []AllowEntry{{Token: "GATE", Header: "authorization"}}},
+		"not a name":    {[]string{"token=sk-live-abc"}, []AllowEntry{{Token: "sk-live-abc"}}},
+		"every address": {[]string{"ips=0.0.0.0/0"}, []AllowEntry{{IPs: []string{"0.0.0.0/0"}}}},
+		"too many ranges": {
+			many(65, func(i int) string { return fmt.Sprintf("ips=10.%d.0.0/16", i) }),
+			func() []AllowEntry {
+				var l []AllowEntry
+				for i := range 65 {
+					l = append(l, AllowEntry{IPs: []string{fmt.Sprintf("10.%d.0.0/16", i)}})
+				}
+				return l
+			}(),
+		},
+		"too many tokens": {
+			many(9, func(i int) string { return fmt.Sprintf("token=GATE_%d", i) }),
+			func() []AllowEntry {
+				var l []AllowEntry
+				for i := range 9 {
+					l = append(l, AllowEntry{Token: fmt.Sprintf("GATE_%d", i)})
+				}
+				return l
+			}(),
+		},
+	} {
+		_, err := ParseAllowList(c.entries)
+		server := CheckAllow("allow", c.list)
+		if err == nil || server == nil || err.Error() != server.Error() {
+			t.Errorf("%s: ParseAllowList says %v; the server says %v", name, err, server)
+		}
+	}
+	for s, want := range map[string]string{
+		"ips":             "allow[1]: part 1 is not condition=value",
+		"ips=":            "allow[1]: ips= names nothing",
+		"token=A,token=B": "allow[1]: token is given twice",
+		"port=80":         "allow[1]: part 1 names an unknown condition",
+	} {
+		if _, err := ParseAllowList([]string{"ips=10.0.0.0/8", s}); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("ParseAllowList(%q) = %v, want %q", s, err, want)
+		}
+	}
+	// What was written where a condition goes is never repeated: it may be
+	// a token's value.
+	if _, err := ParseAllowList([]string{"sk-live-1234567890abcdef1234567890"}); err == nil || strings.Contains(err.Error(), "sk-live") {
+		t.Errorf("a value pasted alone: %v", err)
+	}
+}

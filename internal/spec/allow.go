@@ -82,7 +82,6 @@ func (e AllowEntry) String() string {
 // ParseAllowEntry reads one entry as String writes it, in any order of its
 // parts, and checks it by the rules Validate checks an entry by.
 func ParseAllowEntry(s string) (AllowEntry, error) {
-	var e AllowEntry
 	var errs []string
 	add := func(format string, args ...any) {
 		if len(errs) < maxProblems {
@@ -94,40 +93,7 @@ func ParseAllowEntry(s string) (AllowEntry, error) {
 			errs = append(errs, fmt.Sprintf(format, args...))
 		}
 	}
-	// A part that is no condition is named by its place, never quoted: it
-	// may be a token's value.
-	seen := map[string]bool{}
-	if strings.TrimSpace(s) != "" {
-		for i, part := range strings.Split(s, ",") {
-			k, v, ok := strings.Cut(part, "=")
-			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-			switch {
-			case !ok:
-				add("part %d is not condition=value: write ips=203.0.113.0/24+2001:db8::/48, token=NAME or header=NAME, joined by commas", i+1)
-				continue
-			case k != "ips" && k != "token" && k != "header":
-				add("part %d names an unknown condition: give ips=, token= or header=", i+1)
-				continue
-			case seen[k]:
-				add("%s is given twice", k)
-				continue
-			case v == "":
-				add("%s= names nothing", k)
-				continue
-			}
-			seen[k] = true
-			switch k {
-			case "ips":
-				for _, p := range strings.Split(v, "+") {
-					e.IPs = append(e.IPs, strings.TrimSpace(p))
-				}
-			case "token":
-				e.Token = v
-			case "header":
-				e.Header = v
-			}
-		}
-	}
+	e := parseAllowParts(s, add)
 	if len(errs) == 0 {
 		checkEntry("", e, add)
 		if n := len(e.IPs); n > MaxAllowPrefixes {
@@ -138,6 +104,73 @@ func ParseAllowEntry(s string) (AllowEntry, error) {
 		return AllowEntry{}, errors.New("allow entry: " + strings.Join(errs, "; "))
 	}
 	return e, nil
+}
+
+// ParseAllowList reads a list given as entries in String's form, one each
+// (the CLI's --entry), and checks it as CheckAllow checks an override's
+// list, places named under "allow": a list the server would refuse is
+// refused here in the server's own words. What only this form can get
+// wrong (a part that is no condition=value) is named by its entry's place.
+func ParseAllowList(entries []string) ([]AllowEntry, error) {
+	var errs []string
+	l := make([]AllowEntry, 0, len(entries))
+	for i, s := range entries {
+		place := fmt.Sprintf("allow[%d]: ", i)
+		l = append(l, parseAllowParts(s, func(format string, args ...any) {
+			if len(errs) < maxProblems {
+				errs = append(errs, place+fmt.Sprintf(format, args...))
+			}
+		}))
+	}
+	if len(errs) > 0 {
+		return nil, errors.New(strings.Join(errs, "; "))
+	}
+	if err := CheckAllow("allow", l); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// parseAllowParts reads the parts of one entry as String writes them,
+// adding what is no condition=value; it checks nothing else.
+func parseAllowParts(s string, add func(string, ...any)) AllowEntry {
+	var e AllowEntry
+	// A part that is no condition is named by its place, never quoted: it
+	// may be a token's value.
+	seen := map[string]bool{}
+	if strings.TrimSpace(s) == "" {
+		return e
+	}
+	for i, part := range strings.Split(s, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		switch {
+		case !ok:
+			add("part %d is not condition=value: write ips=203.0.113.0/24+2001:db8::/48, token=NAME or header=NAME, joined by commas", i+1)
+			continue
+		case k != "ips" && k != "token" && k != "header":
+			add("part %d names an unknown condition: give ips=, token= or header=", i+1)
+			continue
+		case seen[k]:
+			add("%s is given twice", k)
+			continue
+		case v == "":
+			add("%s= names nothing", k)
+			continue
+		}
+		seen[k] = true
+		switch k {
+		case "ips":
+			for _, p := range strings.Split(v, "+") {
+				e.IPs = append(e.IPs, strings.TrimSpace(p))
+			}
+		case "token":
+			e.Token = v
+		case "header":
+			e.Header = v
+		}
+	}
+	return e
 }
 
 // validateAllow checks the list l found at where (services.web.expose.allow,
