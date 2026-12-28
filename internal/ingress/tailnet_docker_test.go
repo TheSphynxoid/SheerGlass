@@ -878,7 +878,10 @@ func TestCaddyTailnetBackAfterItsHolderIsPutBack(t *testing.T) {
 	defer stop()
 	go r.d.Watch(wctx, func() {})
 	bad := func() *model.Assignment {
-		return r.withHolder(r.tailnetAssignment(false), "tailnet-bad", func(c *model.Container) { c.Cmd = []string{"sh", "-c", "exit 3"} })
+		// Runs, but never healthy: not confirmed, so taken back.
+		return r.withHolder(r.tailnetAssignment(false), "tailnet-bad", func(c *model.Container) {
+			c.Health = &model.Health{Cmd: []string{"CMD", "false"}, Interval: time.Second, Timeout: time.Second, Retries: 1}
+		})
 	}
 	rep, err := r.d.Apply(r.ctx, bad())
 	t.Logf("the failed update: %v, held %v", err, rep.Held)
