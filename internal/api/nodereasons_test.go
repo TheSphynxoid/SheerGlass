@@ -66,9 +66,9 @@ var reasonSamples = map[string][]string{
 	"update not confirmed yet":    {"the new container of its update is not confirmed ready yet"},
 	"update undone":               {"the new container did not get ready after its update; the old container was started again"},
 	// The runtime's words (internal/runtime/docker, netns.go), as they are.
-	"tailnet engine too old": {"tailnet-engine-too-old: not started: Docker keeps the default route of its network namespace on its gateway network only from Docker 28 (API 1.48) on"},
-	"tailnet route unsafe":   {"tailnet-route-unsafe: stopped: a default route of its network namespace went through another network than its gateway network, or could not be read"},
-	"volume settings refused":     {`volume sg-v: path "/etc" is not inside /srv/sheerglass/volumes`, `volume sg-v: owner "www" is not numeric uid:gid`},
+	"tailnet engine too old":  {"tailnet-engine-too-old: not started: Docker keeps the default route of its network namespace on its gateway network only from Docker 28 (API 1.48) on"},
+	"tailnet route unsafe":    {"tailnet-route-unsafe: stopped: a default route of its network namespace went through another network than its gateway network, or could not be read"},
+	"volume settings refused": {`volume sg-v: path "/etc" is not inside /srv/sheerglass/volumes`, `volume sg-v: owner "www" is not numeric uid:gid`},
 	"file settings refused": {`file "/etc/a" appears twice`, `files "/etc" and "/opt/b": all files must be in one directory`,
 		`data root "srv" is not an absolute path; set data_root in agent.yaml`},
 	"mount refused":                {`mount at "x": the container path must be absolute`, "mounts volume sg-v, which is not in the assignment"},
