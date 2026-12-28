@@ -4997,6 +4997,10 @@
             },
             "type": "array"
           },
+          "gateway_network": {
+            "description": "GatewayNetwork is the network of Networks that holds the default route, whatever else is joined; part of both config hashes.",
+            "type": "string"
+          },
           "health": {
             "$ref": "#/components/schemas/model.Health"
           },
@@ -5039,6 +5043,10 @@
           "name": {
             "type": "string"
           },
+          "network_of": {
+            "description": "NetworkOf names the container of the same assignment whose network namespace this one shares (Docker's container:<id> network mode): it joins no network, has no address, alias or port of its own, and is made again whenever that container is made or started again, since Docker binds it to that container's id. Platform containers only; part of both config hashes.",
+            "type": "string"
+          },
           "networks": {
             "items": {
               "type": "string"
@@ -5074,6 +5082,13 @@
           "stop_grace": {
             "description": "A duration in nanoseconds.",
             "type": "integer"
+          },
+          "sysctls": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Sysctls are namespaced kernel settings: the few the runtime allows, on platform containers only; part of both config hashes.",
+            "type": "object"
           },
           "unaddressed": {
             "type": "boolean"
