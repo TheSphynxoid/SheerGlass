@@ -408,7 +408,7 @@ func (c *Client) PlanAccess(ctx context.Context, app, service string, req *Servi
 
 // SetAccess overrides who may reach app's exposed service with req and
 // redeploys the app's current images with it. A token is named by its
-// secret, never sent.
+// secret, never sent. req.From, when set, is the digest of the plan shown.
 func (c *Client) SetAccess(ctx context.Context, app, service string, req ServiceAccessRequest) (*AccessChangeResponse, error) {
 	var out AccessChangeResponse
 	if _, err := c.do(ctx, http.MethodPut, accessURL(app, service), c.Token, req, &out); err != nil {
@@ -418,10 +418,17 @@ func (c *Client) SetAccess(ctx context.Context, app, service string, req Service
 }
 
 // ClearAccess removes the access override of app's exposed service and
-// redeploys the app's current images with the spec file's list.
-func (c *Client) ClearAccess(ctx context.Context, app, service string) (*AccessChangeResponse, error) {
+// redeploys the app's current images with the spec file's list. from, when
+// not "", is the digest of the plan shown (AccessPlan.From.Digest): the
+// clear is refused, plan_changed, if who may reach the service changed
+// since.
+func (c *Client) ClearAccess(ctx context.Context, app, service, from string) (*AccessChangeResponse, error) {
+	path := accessURL(app, service)
+	if from != "" {
+		path += "?from=" + url.QueryEscape(from)
+	}
 	var out AccessChangeResponse
-	if _, err := c.do(ctx, http.MethodDelete, accessURL(app, service), c.Token, nil, &out); err != nil {
+	if _, err := c.do(ctx, http.MethodDelete, path, c.Token, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

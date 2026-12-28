@@ -244,12 +244,13 @@ func (c *CLI) build(ctx context.Context, root, tag string, b spec.Build) (string
 // error), or timeout passes.
 func (c *CLI) follow(ctx context.Context, cl *api.Client, id string, timeout time.Duration) error {
 	var waiting string // why it is not applied yet, as the server last said
+	shown := termLine(id)
 	return c.await(ctx, timeout,
 		func() error {
 			if waiting != "" {
-				return fmt.Errorf("deployment %s timed out after %s, still running: %s; see sheerglass status", id, timeout, waiting)
+				return fmt.Errorf("deployment %s timed out after %s, still running: %s; see sheerglass status", shown, timeout, termLine(waiting))
 			}
-			return fmt.Errorf("deployment %s timed out after %s, still running; see sheerglass status", id, timeout)
+			return fmt.Errorf("deployment %s timed out after %s, still running; see sheerglass status", shown, timeout)
 		},
 		func(ctx context.Context) (bool, error) {
 			d, err := cl.Deployment(ctx, id)
@@ -260,16 +261,16 @@ func (c *CLI) follow(ctx context.Context, cl *api.Client, id string, timeout tim
 				// Why it is not applied yet (the node pulls its image, say),
 				// said once each time it changes.
 				if d.Error != "" && d.Error != waiting {
-					fmt.Fprintf(c.Stderr, "deployment %s: %s\n", id, termLine(d.Error))
+					fmt.Fprintf(c.Stderr, "deployment %s: %s\n", shown, termLine(d.Error))
 				}
 				waiting = d.Error
 			}
 			switch d.State {
 			case api.DeployDone:
-				fmt.Fprintf(c.Stdout, "deployment %s done\n", id)
+				fmt.Fprintf(c.Stdout, "deployment %s done\n", shown)
 				return true, nil
 			case api.DeployFailed:
-				return false, fmt.Errorf("deployment %s failed: %s", id, d.Error)
+				return false, fmt.Errorf("deployment %s failed: %s", shown, termLine(d.Error))
 			}
 			return false, nil
 		})

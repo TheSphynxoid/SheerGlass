@@ -35,6 +35,7 @@ func (c *CLI) access(ctx context.Context, args []string) error {
 			return c.accessChange(ctx, "access clear", accessClearUsage, args[1:], false)
 		}
 	}
+	// As every group since v0.15.0: exit 1 (TestEveryGroupKnowsAnUnknownSubcommand).
 	return unknownSub(args, errors.New("usage: sheerglass "+accessShowUsage+" | "+accessSetUsage+" | "+accessClearUsage))
 }
 
@@ -202,11 +203,14 @@ func (c *CLI) accessChange(ctx context.Context, name, usage string, args []strin
 			return codedErr{exitConflict, fmt.Sprintf("who may reach %s/%s changed while you were asked, so nothing was changed: run the command again to see what it does now", app, service)}
 		}
 	}
+	// The change is made only from the list the plan showed: one changed
+	// since is refused (plan_changed), also with --yes.
 	var res *api.AccessChangeResponse
 	if set {
+		req.From = plan.From.Digest
 		res, err = cl.SetAccess(ctx, app, service, *req)
 	} else {
-		res, err = cl.ClearAccess(ctx, app, service)
+		res, err = cl.ClearAccess(ctx, app, service, plan.From.Digest)
 	}
 	if ae := (*api.Error)(nil); errors.As(err, &ae) && ae.Code == api.CodePlanChanged {
 		return fmt.Errorf("%w\nsee who may reach it now: sheerglass access show %s %s", err, app, service)

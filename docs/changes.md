@@ -13,8 +13,10 @@ release you know. The whole story of a release is in
 - New: `sheerglass access show`, `sheerglass access set` and `sheerglass
   access clear` change who may reach an exposed service without a commit,
   as a dashboard override that outlives file deploys (as `domain set`
-  does): the plan, with what the change closes and opens, comes first, and
-  an agent's change is held for its person. `sheerglass app <app>` lists
+  does): the plan, with what the change closes and opens, comes first, a
+  change is refused (`plan_changed`, exit 5) if the list changed since its
+  plan (the API's `from`, the plan's `digest`), and an agent's change is
+  held for its person. `sheerglass app <app>` lists
   each exposed service's entries under ACCESS.
 - Setting a gate token's secret (a token in a service's `expose.allow`)
   takes effect at once, and deleting it refuses the token at once: neither

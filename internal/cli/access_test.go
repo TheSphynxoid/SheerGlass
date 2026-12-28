@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -32,6 +33,27 @@ type accessServer struct {
 	// held answers the first change with approval_required, then wants
 	// the ticket.
 	held bool
+	// gen counts the changes of web's list: its digest is web-<gen>. froms
+	// holds the from each change was sent with; one that is not the
+	// digest now is refused, plan_changed.
+	gen   int
+	froms []string
+	// meddleAfterPlan: once a dry run is answered, another person changes
+	// the list, between the plan and the change.
+	meddleAfterPlan bool
+}
+
+// meddle is another person's change of web's list.
+func (s *accessServer) meddle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.meddleLocked()
+}
+
+func (s *accessServer) meddleLocked() {
+	l := []api.AccessEntry{{IPs: []string{"192.0.2.0/24"}}}
+	s.web = &l
+	s.gen++
 }
 
 var gateList = []api.AccessEntry{{IPs: []string{"203.0.113.0/24"}}, {Token: "GATE", Header: "X-Gate"}}
@@ -41,6 +63,7 @@ func (s *accessServer) webAccess() api.ServiceAccess {
 	if s.web != nil {
 		a.Everybody, a.Allow, a.Overridden = false, *s.web, true
 	}
+	a.Digest = fmt.Sprintf("web-%d", s.gen)
 	return a
 }
 
@@ -66,7 +89,7 @@ func serveAccess(t *testing.T, h *harness) *accessServer {
 			s.webAccess(),
 		})
 	})
-	answer := func(w http.ResponseWriter, r *http.Request, to *[]api.AccessEntry, what string) {
+	answer := func(w http.ResponseWriter, r *http.Request, to *[]api.AccessEntry, sent, what string) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		from := s.webAccess()
@@ -81,16 +104,27 @@ func serveAccess(t *testing.T, h *harness) *accessServer {
 		}
 		opens, closes := spec.AllowDiff(toSpec(fl), toSpec(tl))
 		plan := api.AccessPlan{Service: "web", From: from, To: toA, Opens: append([]string{}, opens...), Closes: append([]string{}, closes...)}
+		plan.To.Digest = ""
 		if r.URL.Query().Get("dry_run") == "true" {
 			writeJSON(w, plan)
+			if s.meddleAfterPlan {
+				s.meddleAfterPlan = false
+				s.meddleLocked()
+			}
 			return
 		}
+		s.froms = append(s.froms, sent)
 		if s.held && r.Header.Get("Approval") == "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "approval_required", "code": api.CodeApprovalRequired,
 				"approval_id": "h-1", "approval_url": "/approvals/h-1"})
 			return
+		}
+		if s.refuse == nil && sent != "" && sent != from.Digest {
+			s.refuse, s.status = &api.ErrorBody{Error: "who may reach service \"web\" of app \"galerie\" was changed meanwhile, so nothing was changed: it is now " +
+				"requests from `192.0.2.0/24`; plan the change again from that", Code: api.CodePlanChanged}, http.StatusConflict
+			defer func() { s.refuse = nil }()
 		}
 		if s.refuse != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -99,6 +133,7 @@ func serveAccess(t *testing.T, h *harness) *accessServer {
 			return
 		}
 		s.web = to
+		s.gen++
 		s.changes = append(s.changes, what)
 		writeJSON(w, api.AccessChangeResponse{DeployResponse: api.DeployResponse{DeploymentID: "d-1", Warnings: []string{"web.expose.allow is overridden"}}, Plan: plan})
 	}
@@ -110,7 +145,7 @@ func serveAccess(t *testing.T, h *harness) *accessServer {
 			return
 		}
 		if req.Everybody {
-			answer(w, r, nil, "set everybody")
+			answer(w, r, nil, req.From, "set everybody")
 			return
 		}
 		var parts []string
@@ -118,10 +153,10 @@ func serveAccess(t *testing.T, h *harness) *accessServer {
 			parts = append(parts, e.String())
 		}
 		l := req.Allow
-		answer(w, r, &l, "set "+strings.Join(parts, " "))
+		answer(w, r, &l, req.From, "set "+strings.Join(parts, " "))
 	})
 	h.mux.HandleFunc("DELETE /v1/apps/galerie/access/web", func(w http.ResponseWriter, r *http.Request) {
-		answer(w, r, nil, "clear")
+		answer(w, r, nil, r.URL.Query().Get("from"), "clear")
 	})
 	h.mux.HandleFunc("GET /v1/deployments/d-1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, api.DeploymentStatus{ID: "d-1", App: "galerie", State: "done"})
@@ -256,11 +291,19 @@ func TestAccessCommands(t *testing.T) {
 	}
 	s.refuse = nil
 
-	for _, bad := range [][]string{{"access"}, {"access", "show"}, {"access", "set", "galerie", "web"},
+	// A command given wrongly is a usage error (2); the group alone or an
+	// unknown subcommand exits 1, as every group since v0.15.0 does
+	// (TestEveryGroupKnowsAnUnknownSubcommand).
+	for _, bad := range [][]string{{"access", "show"}, {"access", "set", "galerie", "web"},
 		{"access", "set", "galerie", "web", "--everybody", "--entry", "ips=10.0.0.0/8"}, {"access", "set", "galerie"},
-		{"access", "clear", "galerie"}, {"access", "move"}} {
-		if code := run(bad...); code != exitUsage && code != exitOther {
-			t.Errorf("%v: exit %d, want a refusal", bad, code)
+		{"access", "clear", "galerie"}, {"access", "clear", "galerie", "web", "--entry", "ips=10.0.0.0/8"}} {
+		if code := run(bad...); code != exitUsage {
+			t.Errorf("%v: exit %d, want %d", bad, code, exitUsage)
+		}
+	}
+	for _, bad := range [][]string{{"access"}, {"access", "move"}} {
+		if code := run(bad...); code != exitOther {
+			t.Errorf("%v: exit %d, want %d", bad, code, exitOther)
 		}
 	}
 	if len(s.made()) != 5 {
@@ -423,5 +466,113 @@ func TestAppShowListsEntries(t *testing.T) {
 	h.reset()
 	if code := h.run("app", "galerie"); code != 0 || strings.Contains(h.stdout.String(), "ACCESS") {
 		t.Errorf("an older server: exit %d:\n%s", code, h.stdout)
+	}
+}
+
+func (s *accessServer) sentFroms() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.froms)
+}
+
+// A change is sent with the digest of the plan shown (from), with --yes
+// too, so that one made by somebody else between the plan and the change is
+// refused (exit 5) and changes nothing.
+func TestAccessSendsTheShownFrom(t *testing.T) {
+	h := newHarness(t)
+	s := serveAccess(t, h)
+	if code := h.run("access", "set", "galerie", "web", "--entry", "ips=203.0.113.0/24", "--yes", "--no-wait"); code != 0 {
+		t.Fatalf("set: exit %d: %s", code, h.stderr)
+	}
+	if code := h.run("access", "clear", "galerie", "web", "--yes", "--no-wait"); code != 0 {
+		t.Fatalf("clear: exit %d: %s", code, h.stderr)
+	}
+	if got := s.sentFroms(); !slices.Equal(got, []string{"web-0", "web-1"}) {
+		t.Fatalf("froms sent = %q, want the shown plans' digests", got)
+	}
+	for _, args := range [][]string{
+		{"access", "set", "galerie", "web", "--everybody", "--yes", "--no-wait"},
+		{"access", "clear", "galerie", "web", "--yes", "--no-wait"},
+	} {
+		if args[1] == "clear" {
+			s.meddle() // something to clear
+		}
+		was := len(s.made())
+		s.mu.Lock()
+		s.meddleAfterPlan = true
+		s.mu.Unlock()
+		h.reset()
+		code := h.run(args...)
+		if e := h.stderr.String(); code != exitConflict || !strings.Contains(e, "was changed meanwhile, so nothing was changed") ||
+			!strings.Contains(e, "sheerglass access show galerie web") {
+			t.Errorf("%v changed meanwhile: exit %d: %s", args, code, e)
+		}
+		if len(s.made()) != was {
+			t.Errorf("%v: changed %v", args, s.made())
+		}
+	}
+}
+
+// meddlingReader is a person who answers yes while somebody else changes
+// the list.
+type meddlingReader struct {
+	s    *accessServer
+	done bool
+}
+
+func (m *meddlingReader) Read(p []byte) (int, error) {
+	if m.done {
+		return 0, io.EOF
+	}
+	m.done = true
+	m.s.meddle()
+	return copy(p, "y\n"), nil
+}
+
+// Asked on a terminal, the command plans again after the answer and sends
+// nothing when that plan is not the one shown (exit 5).
+func TestAccessReplansAfterTheAnswer(t *testing.T) {
+	h := newHarness(t)
+	s := serveAccess(t, h)
+	defer func(f func(io.Reader) bool) { stdinIsTerminal = f }(stdinIsTerminal)
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	for _, args := range [][]string{
+		{"access", "set", "galerie", "web", "--entry", "ips=203.0.113.0/24", "--no-wait"},
+		{"access", "clear", "galerie", "web", "--no-wait"},
+	} {
+		before := len(changesSent(h))
+		h.cli.Stdin = &meddlingReader{s: s}
+		h.reset()
+		code := h.run(args...)
+		if e := h.stderr.String(); code != exitConflict || !strings.Contains(e, "changed while you were asked, so nothing was changed") {
+			t.Errorf("%v: exit %d: %s", args, code, e)
+		}
+		if sent := changesSent(h); len(sent) != before {
+			t.Errorf("%v sent a change after the plan moved: %v", args, sent[before:])
+		}
+	}
+}
+
+// A service the app does not expose is not found (exit 3) to set and clear
+// as to show.
+func TestAccessUnknownServiceIsNotFound(t *testing.T) {
+	h := newHarness(t)
+	serveAccess(t, h)
+	notFound := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(api.ErrorBody{Error: `app "galerie" has no exposed service "worker"`, Code: api.CodeNotFound})
+	}
+	h.mux.HandleFunc("PUT /v1/apps/galerie/access/worker", notFound)
+	h.mux.HandleFunc("DELETE /v1/apps/galerie/access/worker", notFound)
+	for _, args := range [][]string{
+		{"access", "show", "galerie", "worker"},
+		{"access", "set", "galerie", "worker", "--everybody", "--yes"},
+		{"access", "clear", "galerie", "worker", "--yes"},
+	} {
+		h.reset()
+		if code := h.run(args...); code != exitNotFound || !strings.Contains(h.stderr.String(), `no exposed service "worker"`) {
+			t.Errorf("%v: exit %d: %s", args, code, h.stderr)
+		}
 	}
 }

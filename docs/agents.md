@@ -114,7 +114,9 @@ These come before everything else in this guide.
 4. **Destructive flags need an explicit yes:** `--replace` on imports and
    restores (`backup restore`), `sheerglassd restore`,
    `rollback`, `--allow-downgrade`, `join-token --replace`, changes to
-   `expose.domain`, `dns delete` (it changes Cloudflare, outside the box),
+   `expose.domain`, `access set` and `access clear` (a narrower list cuts
+   off live users, a wider one opens the service), `dns delete` (it changes
+   Cloudflare, outside the box),
    `orgs delete`, `members set`, `members unset` and `members remove` (they
    revoke that member's tokens and sessions).
 5. **Don't guess at failures.** Every command fails with a reason. Read it,
@@ -959,11 +961,15 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   again with `--yes`. Asked on a terminal, the command plans again after the
   answer, and changes nothing if the plan is no longer the one shown (exit
   5).
-- **A change someone made meanwhile wins.** If the list was changed while
-  the redeploy ran, the change is refused (409, `plan_changed`, exit 5) with
-  the list as it is now, and nothing is changed: plan again from that.
-- **What is refused before anything is stored:** a service with no `expose`
-  or no domain, an app never deployed (there must be images to redeploy),
+- **A change is made only from the list the plan showed.** The command
+  sends the plan's digest with the change (`from`), with `--yes` too. If
+  someone changed who may reach the service since (by another change, or a
+  deploy that changed the file's list), up to the moment the redeploy is
+  stored, the change is refused (409, `plan_changed`, exit 5) with the list
+  as it is now, and nothing is changed: plan again from that.
+- **What is refused before anything is stored:** a service the app does not
+  have or does not expose (404, exit 3, as `access show` answers it), one
+  with no domain, an app never deployed (there must be images to redeploy),
   the list it already has, `clear` with no override (404), a token whose
   secret is missing or too short, a token the ingress node can't check (its
   agent older than v0.21.0, or no node key), and anything the app's own
@@ -991,7 +997,11 @@ sheerglass access clear galerie web --yes             # back to the list in shee
 - The API: `GET /v1/apps/{app}/access`, `PUT /v1/apps/{app}/access/{service}`
   (`{"allow": [{"ips": [...], "token": "...", "header": "..."}]}` or
   `{"everybody": true}`) and `DELETE /v1/apps/{app}/access/{service}`, each
-  change with `?dry_run=true` for its plan.
+  change with `?dry_run=true` for its plan. Each service's answer, and a
+  plan's `from`, carries a `digest`: send it as `"from"` in the PUT's body,
+  or `?from=` on the DELETE, to make the change only from the list you
+  showed (refused `plan_changed` otherwise). Without `from`, only a change
+  of the stored list made during the redeploy is refused.
 
 ### DNS records and tunnel routes
 

@@ -78,3 +78,45 @@ func TestServerTextIsEscaped(t *testing.T) {
 		}
 	}
 }
+
+// A change of who may reach a service shows the server's text (both sides
+// of its plan, what it opens and closes, the deployment and its warnings,
+// a failed deployment's error) with nothing a terminal acts on and no line
+// of its own.
+func TestAccessChangeTextIsEscaped(t *testing.T) {
+	h := newHarness(t)
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("dry_run") == "true" {
+			writeJSON(w, poisoned[api.AccessPlan]())
+			return
+		}
+		writeJSON(w, poisoned[api.AccessChangeResponse]())
+	}
+	h.mux.HandleFunc("PUT /v1/apps/x/access/web", answer)
+	h.mux.HandleFunc("DELETE /v1/apps/x/access/web", answer)
+	h.mux.HandleFunc("GET /v1/deployments/{id...}", func(w http.ResponseWriter, r *http.Request) {
+		d := poisoned[api.DeploymentStatus]()
+		d.State = api.DeployFailed
+		writeJSON(w, d)
+	})
+	for _, args := range [][]string{
+		{"access", "set", "x", "web", "--everybody", "--yes"},
+		{"access", "clear", "x", "web", "--yes"},
+		{"access", "set", "x", "web", "--entry", "ips=203.0.113.0/24"},
+	} {
+		h.reset()
+		h.run(args...)
+		out := h.stdout.String() + h.stderr.String()
+		if strings.ContainsAny(out, "\x1b\u009b\x7f") {
+			t.Errorf("%v prints a control code: %q", args, out)
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "The audit log only grew") {
+				t.Errorf("%v prints a line of the server's: %q", args, l)
+			}
+		}
+		if !strings.Contains(out, `\u001b`) {
+			t.Errorf("%v shows nothing of it: %q", args, out)
+		}
+	}
+}
