@@ -373,7 +373,12 @@ code:
   the socket); one that keeps the socket keeps its config as it was.
   `TestUpgradeRecreatesNothing` runs migration 0021 over a v0.15.3
   database and the first composition after it: every node gets the
-  assignment it had, and an unchanged redeploy recreates nothing.
+  assignment it had, and an unchanged redeploy recreates nothing; so do
+  v0.20.5's databases in tunnel and in direct mode.
+  `TestListOnOffChangedRecreatesNothing` takes them through every change
+  to an allow list, a gate token, the verifier key, an access override, a
+  route to the ingress host and a direct app domain: each is a reload, and
+  every container keeps its config hash (in Docker: its id and start time).
   The live prefix rename: `TestRenameNeverRecreates` and
   `TestRenameFailureKeepsOldName` (the Docker driver) rename a running
   container and nothing else, and a failed one keeps its old name
