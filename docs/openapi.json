@@ -3253,6 +3253,10 @@
             "description": "Seen is the highest generation the agent received, applied or rejected (>= Generation). A control plane whose counter is below it raises the counter, so its next assignment is one the agent fetches.",
             "type": "integer"
           },
+          "tailnet": {
+            "$ref": "#/components/schemas/TailnetFacts",
+            "description": "Tailnet is what the box's tailnet device (sg-tailnet) tells of itself, on a node that runs it; absent elsewhere, and from an older agent. A server older than the field refuses it; the agent then stops sending it."
+          },
           "upgrade": {
             "$ref": "#/components/schemas/UpgradeRecord",
             "description": "Upgrade is the outcome of the node's last self-upgrade (an agent following its server), sent once: completed, rolled_back or failed. It is audited as upgrade.<event> with the node as target."
@@ -4144,6 +4148,21 @@
         "description": "SwitchOrgBody is POST /v1/account/org's body: the slug of the organisation to move the sign-in to.",
         "properties": {
           "org": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TailnetFacts": {
+        "description": "TailnetFacts are the box's tailnet device's addresses and state, as its tailscaled tells them: an address in the tailnet's IPv4 range (100.64.0.0/10) and one in its IPv6 range (fd7a:115c:a1e0::/48), each \"\" when it has none, and one of running, needs-login, needs-machine-auth, stopped, starting and unknown (also when its tailscaled can't be asked).",
+        "properties": {
+          "ipv4": {
+            "type": "string"
+          },
+          "ipv6": {
+            "type": "string"
+          },
+          "state": {
             "type": "string"
           }
         },
@@ -5337,6 +5356,17 @@
           "secret": {
             "description": "Secret is the name of the token's secret, kept with the app's fragment so that setting or deleting it rewrites the entry at once. The server leaves it out of the table it sends a node.",
             "type": "string"
+          },
+          "tailnet": {
+            "description": "Tailnet holds only for a check from the tailnet edge (the address on sg-edge of sg-tailnet, whose namespace sg-caddytailnet shares) whose device (Sg-Peer), as sg-tailnet's tailscaled tells by WhoIs, is one of the box's own tailnet: a person's, or a tagged one that carries one of TailnetTags. An entry with it is the verifier's to decide with or without a token. It is never Public.",
+            "type": "boolean"
+          },
+          "tailnet_tags": {
+            "description": "TailnetTags are the tags (tag:<name>) of the tagged devices Tailnet lets in; a device with no tag (a person's) needs none. Only with Tailnet. A device of another tailnet is refused whatever its tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"

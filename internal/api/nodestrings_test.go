@@ -79,7 +79,8 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 				"upgrade":{"event":"completed","from":"v0.17.3","to":"v0.17.4","agent":"upgraded","backup":"/var/lib/sheerglass/backup"},
 				"edge_gateway":"10.0.0.1","disks":[{"name":"data","used_bytes":1,"total_bytes":2}],
 				"images":[{"container":"sg-x","digest":"sha256:` + strings.Repeat("ab", 32) + `"}],
-				"network_conflicts":[{"network":"sg-x","range":"10.20.0.0/24"}]}`
+				"network_conflicts":[{"network":"sg-x","range":"10.20.0.0/24"}],
+				"tailnet":{"ipv4":"100.64.0.1","ipv6":"fd7a:115c:a1e0::1","state":"running"}}`
 		},
 		"backupResultIn": func(*testing.T) (string, string, string) {
 			return node + "/backups", "", fmt.Sprintf(`{"request_id":"br-0123456789abcdef","org":%q,"app":%q,"resource":"db","target":"local","kind":"backup","ok":true}`, org, dataName)
@@ -182,5 +183,23 @@ func TestReportedDisksAreTheAgents(t *testing.T) {
 	}
 	if takeDisks(nil) != nil {
 		t.Error("no disks must stay absent: the agent does not know them")
+	}
+}
+
+// A node's tailnet facts keep an address only in its range, and a state
+// only of the words an agent sends.
+func TestTakeTailnet(t *testing.T) {
+	for _, tc := range []struct{ in, want *TailnetFacts }{
+		{nil, nil},
+		{&TailnetFacts{IPv4: "100.64.0.1", IPv6: "fd7a:115c:a1e0::1", State: "running"}, &TailnetFacts{IPv4: "100.64.0.1", IPv6: "fd7a:115c:a1e0::1", State: "running"}},
+		{&TailnetFacts{IPv4: "10.0.0.1", IPv6: "fd00::1", State: "needs-login"}, &TailnetFacts{State: "needs-login"}},
+		{&TailnetFacts{IPv4: "fd7a:115c:a1e0::1", IPv6: "100.64.0.1", State: "Running"}, &TailnetFacts{State: "unknown"}},
+		{&TailnetFacts{IPv4: "::ffff:100.64.0.1", IPv6: "fd7a:115c:a1e0::1%eth0", State: ""}, &TailnetFacts{State: "unknown"}},
+		{&TailnetFacts{IPv4: "100.064.0.1", IPv6: "FD7A:115C:A1E0::1", State: "needs-machine-auth"}, &TailnetFacts{IPv6: "fd7a:115c:a1e0::1", State: "needs-machine-auth"}},
+	} {
+		got := takeTailnet(tc.in)
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Errorf("takeTailnet(%+v) = %+v, want %+v", tc.in, got, tc.want)
+		}
 	}
 }

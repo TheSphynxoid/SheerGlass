@@ -28,11 +28,14 @@ import (
 )
 
 // The verifier (v0.21.0) decides the entries of an allow list that Caddy
-// can't: those with a token. sg-caddy (and sg-caddypublic, and later the
-// tailnet's Caddy) asks it with a subrequest of its own making
-// (ingress.listRoutes): GET ingress.VerifierPath with Sg-Route (the route
-// id), Sg-Via (entry or other), Sg-Client (Caddy's client address) and
-// Sg-Token-<H> for each header H a route's tokens come in. It answers 200
+// can't: those with a token, and those with tailnet. sg-caddy (and
+// sg-caddypublic, and sg-caddytailnet from sg-tailnet's namespace) asks it
+// with a subrequest of its own making (ingress.listRoutes): GET
+// ingress.VerifierPath with Sg-Route (the route id), Sg-Via (entry or
+// other), Sg-Client (Caddy's client address), Sg-Token-<H> for each header
+// H a route's tokens come in, and from the tailnet edge Sg-Peer (the
+// device's address, which sg-tailnet's tailscaled is asked about:
+// tailnet.go). It answers 200
 // to admit, 403 to refuse and 429 when a peer asks too often or too many
 // checks are under way; Caddy admits on 200 alone, so anything else, or no
 // answer, is the list's 403.
@@ -150,6 +153,13 @@ type Verifier struct {
 	// Counted in memory only, never logged with anything of a request.
 	admitted, refused, limited atomic.Int64
 
+	// tailnet asks the box's tailnet who a device is (sg-tailnet's
+	// tailscaled): nil while the node runs no sg-tailnet, when no tailnet
+	// entry holds. tailnetSaid is set once its failure was logged, until it
+	// answers again.
+	tailnet     atomic.Pointer[tailnetSource]
+	tailnetSaid atomic.Bool
+
 	// inCheck, when set, runs while a check holds its slot (tests).
 	inCheck func()
 }
@@ -177,9 +187,13 @@ type verifyRoute struct {
 
 type verifyEntry struct {
 	prefixes []netip.Prefix
-	header   int // in verifyRoute.headers
+	header   int // in verifyRoute.headers; -1: no token (a tailnet entry's)
 	bearer   bool
 	mac      []byte
+	// tailnet: the check must come from the tailnet edge for a device of
+	// the box's tailnet (tailnetCheck), a tagged one with one of tags.
+	tailnet bool
+	tags    []string
 }
 
 // peerAddrs are the peers' addresses as last read, by container name. A
@@ -328,6 +342,10 @@ func compileRoute(id string, es []model.VerifyEntry) (*verifyRoute, bool) {
 		if !ok {
 			continue
 		}
+		if e.Header == "" {
+			rt.entries = append(rt.entries, ce) // a tailnet entry without a token
+			continue
+		}
 		ce.header = slices.Index(rt.headers, e.Header)
 		if ce.header < 0 {
 			if len(rt.headers) == spec.MaxAllowTokens {
@@ -345,20 +363,27 @@ func compileRoute(id string, es []model.VerifyEntry) (*verifyRoute, bool) {
 }
 
 // compileEntry is e as the verifier decides it; false for an entry it can't
-// read, or one it does not decide (no token: Caddy decides an entry of
-// addresses alone).
+// read, or one it does not decide (no token and no tailnet: Caddy decides
+// an entry of addresses alone). A tailnet entry may have no token; tags
+// are a tailnet entry's alone.
 func compileEntry(e model.VerifyEntry) (verifyEntry, bool) {
 	if len(e.Prefixes) > spec.MaxAllowPrefixes {
 		return verifyEntry{}, false
 	}
-	if !tokenHeader(e.Header) || e.Bearer != (e.Header == "Authorization") {
+	if len(e.TailnetTags) > 0 && !e.Tailnet || !tailnetTags(e.TailnetTags) {
 		return verifyEntry{}, false
 	}
-	m, err := hex.DecodeString(e.MAC)
-	if err != nil || len(m) != verifyMACLen {
-		return verifyEntry{}, false
+	ce := verifyEntry{header: -1, tailnet: e.Tailnet, tags: slices.Clone(e.TailnetTags)}
+	if e.Header != "" || e.MAC != "" || e.Bearer || !e.Tailnet {
+		if !tokenHeader(e.Header) || e.Bearer != (e.Header == "Authorization") {
+			return verifyEntry{}, false
+		}
+		m, err := hex.DecodeString(e.MAC)
+		if err != nil || len(m) != verifyMACLen {
+			return verifyEntry{}, false
+		}
+		ce.bearer, ce.mac = e.Bearer, m
 	}
-	ce := verifyEntry{bearer: e.Bearer, mac: m}
 	for _, s := range e.Prefixes {
 		p, err := netip.ParsePrefix(s)
 		if err != nil || p != p.Masked() || p.Bits() == 0 || p.Addr().Is4In6() || p.Addr().Zone() != "" {
@@ -542,7 +567,10 @@ func (v *Verifier) decide(r *http.Request) int {
 	if v.inCheck != nil {
 		v.inCheck()
 	}
-	if st.decides(r, v.known.Load(), v.edge.Load()) {
+	known := v.known.Load()
+	tc := v.tailnetCheck(r, st, known, peer)
+	defer tc.done()
+	if st.decides(r, known, v.edge.Load(), tc) {
 		return http.StatusOK
 	}
 	return http.StatusForbidden
@@ -550,13 +578,14 @@ func (v *Verifier) decide(r *http.Request) int {
 
 // decides reports whether st admits r and, during an apply, whether the
 // table before it does too when it holds r's route: a route only the new
-// table holds is one only the new config asks for.
-func (st *verifyState) decides(r *http.Request, known *peerAddrs, edge *[]netip.Prefix) bool {
-	if !st.admits(r, known, edge) {
+// table holds is one only the new config asks for. Both ask the tailnet
+// through tc, once.
+func (st *verifyState) decides(r *http.Request, known *peerAddrs, edge *[]netip.Prefix, tc *tailnetCheck) bool {
+	if !st.admits(r, known, edge, tc) {
 		return false
 	}
 	if b := st.before; b != nil {
-		if route, _ := one(r.Header, "Sg-Route"); b.routes[route] != nil && !b.admits(r, known, edge) {
+		if route, _ := one(r.Header, "Sg-Route"); b.routes[route] != nil && !b.admits(r, known, edge, tc) {
 			return false
 		}
 	}
@@ -736,7 +765,7 @@ func (v *Verifier) bucketCount() int {
 // own (a proxy that sent no client address leaves its own as the client's).
 // While st names no entry proxy's address, that is every address in
 // sg-edge's subnet edge (none known: every address): no client has one.
-func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *[]netip.Prefix) bool {
+func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *[]netip.Prefix, tc *tailnetCheck) bool {
 	if r.Method != http.MethodGet || r.RequestURI != ingress.VerifierPath {
 		return false
 	}
@@ -785,18 +814,25 @@ func (st *verifyState) admits(r *http.Request, known *peerAddrs, edge *[]netip.P
 				continue
 			}
 		}
-		i := e.header
-		if macs[i] == nil {
-			tok, ok := headerToken(r.Header, rt.headers[i], e.bearer)
-			if !ok {
-				macs[i] = []byte{} // no token: matches no MAC
-			} else {
-				macs[i] = model.VerifyMAC(st.key, route, rt.headers[i], tok)
+		if i := e.header; i >= 0 {
+			if macs[i] == nil {
+				tok, ok := headerToken(r.Header, rt.headers[i], e.bearer)
+				if !ok {
+					macs[i] = []byte{} // no token: matches no MAC
+				} else {
+					macs[i] = model.VerifyMAC(st.key, route, rt.headers[i], tok)
+				}
+			}
+			if len(macs[i]) != verifyMACLen || !hmac.Equal(macs[i], e.mac) {
+				continue
 			}
 		}
-		if len(macs[i]) == verifyMACLen && hmac.Equal(macs[i], e.mac) {
-			return true
+		// The tailnet last, once the entry's other conditions hold: it
+		// asks tailscaled (once for the check, whatever the entries).
+		if e.tailnet && (via != "entry" || !tc.holds(e.tags)) {
+			continue
 		}
+		return true
 	}
 	return false
 }
@@ -926,6 +962,7 @@ type verifierRun struct {
 // reads the peers and the gateway, so a wedged engine never holds Run's
 // loop after an apply.
 func (a *Agent) syncVerifier(ctx context.Context, as *model.Assignment) {
+	a.syncTailnet(as)
 	var t *model.VerifyTable
 	if as != nil {
 		t = as.Verify

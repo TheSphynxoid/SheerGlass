@@ -809,6 +809,23 @@ type Report struct {
 	// A server older than the field refuses it; the agent then stops
 	// sending it.
 	NetworkConflicts []NetworkConflict `json:"network_conflicts,omitempty"`
+	// Tailnet is what the box's tailnet device (sg-tailnet) tells of
+	// itself, on a node that runs it; absent elsewhere, and from an older
+	// agent. A server older than the field refuses it; the agent then stops
+	// sending it.
+	Tailnet *TailnetFacts `json:"tailnet,omitempty"`
+}
+
+// TailnetFacts are the box's tailnet device's addresses and state, as its
+// tailscaled tells them: an address in the tailnet's IPv4 range
+// (100.64.0.0/10) and one in its IPv6 range (fd7a:115c:a1e0::/48), each
+// "" when it has none, and one of running, needs-login,
+// needs-machine-auth, stopped, starting and unknown (also when its
+// tailscaled can't be asked).
+type TailnetFacts struct {
+	IPv4  string `json:"ipv4,omitempty"`
+	IPv6  string `json:"ipv6,omitempty"`
+	State string `json:"state,omitempty"`
 }
 
 // NetworkConflict is a network of a node's assignment, by its name on the

@@ -99,6 +99,17 @@ type VerifyEntry struct {
 	// given to the public edge's verifier, whatever its route's list says.
 	// The server leaves it out of the table it sends a node.
 	Public bool `json:"public,omitempty"`
+	// Tailnet holds only for a check from the tailnet edge (the address on
+	// sg-edge of sg-tailnet, whose namespace sg-caddytailnet shares) whose
+	// device (Sg-Peer), as sg-tailnet's tailscaled tells by WhoIs, is one
+	// of the box's own tailnet: a person's, or a tagged one that carries
+	// one of TailnetTags. An entry with it is the verifier's to decide with
+	// or without a token. It is never Public.
+	Tailnet bool `json:"tailnet,omitempty"`
+	// TailnetTags are the tags (tag:<name>) of the tagged devices Tailnet
+	// lets in; a device with no tag (a person's) needs none. Only with
+	// Tailnet. A device of another tailnet is refused whatever its tags.
+	TailnetTags []string `json:"tailnet_tags,omitempty"`
 }
 
 // VerifyMAC is the MAC of a token that comes in header for the route

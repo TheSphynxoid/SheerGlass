@@ -126,6 +126,10 @@ type Agent struct {
 	// Under a.mu.
 	conflictsRefused bool
 	conflicts        []api.NetworkConflict
+	// tailnetRefused is set once a server older than the field refused the
+	// report's tailnet facts: they are not sent again until the agent
+	// restarts.
+	tailnetRefused bool
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -831,6 +835,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
+	if !a.tailnetRefused {
+		r.Tailnet = a.tailnetFacts(ctx)
+	}
 	r.PublicKey, r.KeyProof = a.reportKey()
 	outcome, outcomeFile := a.upgradeOutcome()
 	if outcome != nil {
@@ -972,7 +979,17 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	dropUnknownTailnet := func() {
+		if err != nil && !a.tailnetRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "tailnet"`) {
+			a.tailnetRefused = true
+			a.logf("sheerglass-agent: the server is older than tailnet and refused it; it is not sent again until the agent restarts")
+			r.Tailnet = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownTailnet()
 		dropUnknownConflicts()
 		dropUnknownImages()
 		dropUnknownKeys()

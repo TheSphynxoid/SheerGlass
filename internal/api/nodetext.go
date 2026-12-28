@@ -522,7 +522,37 @@ func plainReport(in reportIn, why func(containerStateIn) string) Report {
 	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
 		rep.EdgeGateway = ""
 	}
+	rep.Tailnet = takeTailnet(in.Tailnet)
 	return rep
+}
+
+// The ranges a tailnet device's addresses are in, and the words of its
+// state an agent sends (agent.tailnetStates).
+var (
+	tailnetV4     = netip.MustParsePrefix("100.64.0.0/10")
+	tailnetV6     = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	tailnetStates = []string{"running", "needs-login", "needs-machine-auth", "stopped", "starting", unknownState}
+)
+
+// takeTailnet is what a node tells of the box's tailnet device: each
+// address only in its range, as netip writes it (none otherwise), and the
+// state one of tailnetStates (unknown otherwise).
+func takeTailnet(in *TailnetFacts) *TailnetFacts {
+	if in == nil {
+		return nil
+	}
+	addr := func(s string, in netip.Prefix) string {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" || a.Is4In6() || !in.Contains(a) {
+			return ""
+		}
+		return a.String()
+	}
+	out := &TailnetFacts{IPv4: addr(in.IPv4, tailnetV4), IPv6: addr(in.IPv6, tailnetV6), State: unknownState}
+	if slices.Contains(tailnetStates, in.State) {
+		out.State = in.State
+	}
+	return out
 }
 
 // The kinds of an agent's events: an assignment it refused, one it could not

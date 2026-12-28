@@ -37,6 +37,9 @@ var headerRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 // (tag: and a letter, then letters, digits and hyphens), at most 64 bytes.
 var tailnetTagRe = regexp.MustCompile(`^tag:[A-Za-z][A-Za-z0-9-]{0,59}$`)
 
+// TailnetTag reports whether s is a tag as tailnet_tags takes one.
+func TailnetTag(s string) bool { return tailnetTagRe.MatchString(s) }
+
 // reservedGateHeaders are headers the edge sets, reads or routes by
 // itself, in canonical form: a token sent in one would be read, changed or
 // dropped on the way. reservedGatePrefixes are families of them.
