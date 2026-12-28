@@ -147,40 +147,117 @@ func TestAccessShownOnDomainsPage(t *testing.T) {
 	}
 }
 
-// A closed list says so with the app's warning, its word in parentheses;
-// what a server says is escaped.
-func TestAccessRowClosedAndEscaped(t *testing.T) {
-	x := api.ExposedDomain{Service: "web", Domain: "web.example.net", FileDomain: "web.example.net",
-		Access: api.ServiceAccess{Service: "web", Allow: []api.AccessEntry{{IPs: []string{"203.0.113.0/24"}}, {Token: "GATE"}}, FileEverybody: true, Digest: "d1"}}
-	closed := api.Warning{Kind: api.WarnGateClosed, Key: "shop", Message: "The services of shop whose expose.allow has a token answer 403 to every request (agent-too-old): <b>upgrade</b>"}
-	shown := func(row pages.DomainRow) string {
-		t.Helper()
-		var b bytes.Buffer
-		p := pages.AppProps{Name: "shop", Section: pages.SecDomains, Domains: []pages.DomainRow{row}}
-		if err := pages.DomainsPanel(p).Render(context.Background(), &b); err != nil {
-			t.Fatal(err)
+// shownRows renders the Domains panel of app shop with rows, to a person
+// who may deploy it unless viewer.
+func shownRows(t *testing.T, viewer bool, rows ...pages.DomainRow) string {
+	t.Helper()
+	var b bytes.Buffer
+	p := pages.AppProps{Name: "shop", Section: pages.SecDomains, Domains: rows, Actions: pages.AppActions{CanDeploy: !viewer}}
+	if err := pages.DomainsPanel(p).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// domainRowOf is the table row of service in a rendered Domains panel.
+func domainRowOf(t *testing.T, b, service string) string {
+	t.Helper()
+	for _, tr := range regexp.MustCompile(`(?s)<tr>.*?</tr>`).FindAllString(b, -1) {
+		if strings.Contains(tr, "<td><b>"+service+"</b></td>") {
+			return tr
 		}
-		return b.String()
 	}
-	badge := func(s components.Status) string { return ">" + s.Word + "<" }
-	row := accessRow(x, []api.Warning{closed})
-	if b := shown(row); row.AccessClosed != closed.Message || !strings.Contains(b, badge(components.StatusClosed)) || !strings.Contains(b, "(agent-too-old)") {
-		t.Errorf("closed row = %+v", row)
+	t.Fatalf("no row for %s", service)
+	return ""
+}
+
+func badgeOf(s components.Status) string { return ">" + s.Word + "<" }
+
+// Each service says why its own tokens are refused, from its own gate word:
+// Closed only for the ingress node's words, with which its whole host is
+// the fixed 403; an app's word (a token not admitted, a gate closed until a
+// deploy) marks only the services it touches, and never as Closed. A word
+// no page knows is Unknown. What a server says is escaped.
+func TestAccessRowSaysEachServicesGate(t *testing.T) {
+	exposed := func(service string, gate string, allow ...api.AccessEntry) api.ExposedDomain {
+		return api.ExposedDomain{Service: service, Domain: service + ".example.net", FileDomain: service + ".example.net",
+			Access: api.ServiceAccess{Service: service, Allow: allow, FileEverybody: true, Digest: "d-" + service, Gate: gate}}
 	}
-	if got := accessRow(x, nil); got.AccessClosed != "" || !strings.Contains(shown(got), badge(components.StatusLimited)) {
-		t.Errorf("open row = %+v", got)
+	office, gate := api.AccessEntry{IPs: []string{"203.0.113.0/24"}}, api.AccessEntry{Token: "GATE"}
+
+	// A token of admin not admitted: admin's tokens are refused, its
+	// sibling api is served in full.
+	b := shownRows(t, false, accessRow(exposed("admin", api.GateTokenNotAdmitted, gate)), accessRow(exposed("api", "", office, gate)))
+	admin, apiRow := domainRowOf(t, b, "admin"), domainRowOf(t, b, "api")
+	if !strings.Contains(admin, badgeOf(components.StatusTokensRefused)) || !strings.Contains(admin, "("+api.GateTokenNotAdmitted+")") ||
+		strings.Contains(admin, badgeOf(components.StatusClosed)) {
+		t.Errorf("admin, a token not admitted: %s", admin)
 	}
-	// Without a token the gate closes nothing of it.
-	x.Access.Allow = x.Access.Allow[:1]
-	if got := accessRow(x, []api.Warning{closed}); got.AccessClosed != "" {
-		t.Errorf("a list without a token is closed: %+v", got)
+	if !strings.Contains(apiRow, badgeOf(components.StatusLimited)) || strings.Contains(apiRow, "token-not-admitted") ||
+		strings.Contains(apiRow, badgeOf(components.StatusClosed)) || strings.Contains(apiRow, badgeOf(components.StatusTokensRefused)) {
+		t.Errorf("api, fully served: %s", apiRow)
 	}
+	// The app's gate closed until a deploy: its tokens are refused, its
+	// addresses still admit.
+	b = shownRows(t, false, accessRow(exposed("api", api.GateClosedUntilDeploy, office, gate)))
+	if r := domainRowOf(t, b, "api"); !strings.Contains(r, badgeOf(components.StatusTokensRefused)) || !strings.Contains(r, "("+api.GateClosedUntilDeploy+")") {
+		t.Errorf("api, closed until a deploy: %s", r)
+	}
+	// The ingress node can't check tokens: every service with a token is
+	// Closed, a service of addresses alone is not.
+	b = shownRows(t, false, accessRow(exposed("admin", api.GateAgentTooOld, gate)), accessRow(exposed("www", "", office)))
+	if r := domainRowOf(t, b, "admin"); !strings.Contains(r, badgeOf(components.StatusClosed)) || !strings.Contains(r, "("+api.GateAgentTooOld+")") {
+		t.Errorf("admin, the node too old: %s", r)
+	}
+	if r := domainRowOf(t, b, "www"); !strings.Contains(r, badgeOf(components.StatusLimited)) {
+		t.Errorf("www, addresses alone: %s", r)
+	}
+	b = shownRows(t, false, accessRow(exposed("admin", "a-word-of-later", gate)))
+	if r := domainRowOf(t, b, "admin"); !strings.Contains(r, badgeOf(components.StatusUnknown)) || strings.Contains(r, "a-word-of-later") {
+		t.Errorf("admin, a word no page knows: %s", r)
+	}
+
+	row := accessRow(exposed("web", "", office, gate))
 	row.Open = &pages.AccessPlanView{Service: "web", From: "d1", Opens: []string{"opens it to `<script>`"}, Now: []string{"<i>"}}
-	b := shown(row)
-	for _, bad := range []string{"<b>upgrade", "<script>", "<i>"} {
+	row.Access = append(row.Access, "<b>x")
+	b = shownRows(t, false, row)
+	for _, bad := range []string{"<b>x", "<script>", "<i>"} {
 		if strings.Contains(b, bad) {
 			t.Errorf("server text %q is not escaped", bad)
 		}
+	}
+}
+
+// Who may not deploy the app sees who may reach each service, and is
+// offered no change: no action, plan or tick box, and nothing is planned.
+func TestAccessHiddenWithoutDeploy(t *testing.T) {
+	f := domainsFixture(t)
+	if _, err := f.svc.SetAccess(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", "caddy", officeList); err != nil {
+		t.Fatal(err)
+	}
+	f.signInAs(t, f.account(t, "vera", api.RoleViewer))
+	page := getPage(t, f, "/apps/galerie/domains")
+	if !strings.Contains(page, badgeOf(components.StatusLimited)) || !strings.Contains(page, "<code>ips=203.0.113.0/24</code>") {
+		t.Error("a viewer does not see who may reach caddy")
+	}
+	for _, not := range []string{"access-caddy-dialog", "access-caddy-open-dialog", "access-caddy-clear-dialog", "Change who may reach it",
+		"Open to everybody", "Back to the file", "It opens:", `action="/apps/galerie/access`} {
+		if strings.Contains(page, not) {
+			t.Errorf("a viewer is offered %q", not)
+		}
+	}
+}
+
+// A service without a domain is reached by nothing through the edge: no
+// change of its list is offered, and the page says why.
+func TestAccessNeedsADomain(t *testing.T) {
+	row := accessRow(api.ExposedDomain{Service: "inner", Access: api.ServiceAccess{Service: "inner", Everybody: true, FileEverybody: true, Digest: "d"}})
+	b := domainRowOf(t, shownRows(t, false, row), "inner")
+	if strings.Contains(b, "access-inner-dialog") || strings.Contains(b, "Change who may reach it") || strings.Contains(b, "Open to everybody") {
+		t.Errorf("a service without a domain is offered a change: %s", b)
+	}
+	if !strings.Contains(b, "has no domain, so nothing reaches it through the edge") {
+		t.Errorf("the row does not say why: %s", b)
 	}
 }
 
@@ -321,13 +398,14 @@ func TestAccessChangedFromTheDialog(t *testing.T) {
 	for _, c := range []struct{ entries, says string }{
 		{"ips=10.0.0.1/8", err.Error()},
 		{"token=" + f.secretValues["app secret"], "is not a secret's name"},
+		{"ips=203.0.113.0/24\ntoken=SKLIVE7Q2R9X4M1N8B5V3C6Z0L", "the token of entry 2 of service caddy names no secret of app galerie"},
 		{"", "Give at least one entry"},
 	} {
 		res, b = f.hxPost(t, "/apps/galerie/access/preview", url.Values{"service": {"caddy"}, "entries": {c.entries}, "from": {got.Digest}})
 		if res.StatusCode != http.StatusBadRequest || res.Header.Get("HX-Retarget") != "#access-caddy-plan" || !strings.Contains(b, htmlEsc(c.says)) {
 			t.Errorf("%q: %d to %q: %s", c.entries, res.StatusCode, res.Header.Get("HX-Retarget"), b)
 		}
-		if strings.Contains(b, f.secretValues["app secret"]) {
+		if strings.Contains(b, f.secretValues["app secret"]) || strings.Contains(b, "SKLIVE") {
 			t.Errorf("%q: the refusal repeats the value", c.entries)
 		}
 	}

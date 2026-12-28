@@ -41,7 +41,7 @@ func confirmRefusal(what string) error {
 func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.AppDetail) {
 	ctx := r.Context()
 	for _, x := range d.Exposed {
-		row := accessRow(x, d.Warnings)
+		row := accessRow(x)
 		if x.Overridden {
 			// What a reset would do; not knowing is not fatal.
 			if plan, err := u.svc.PlanDomainChange(ctx, q.actor, p.Name, x.Service, ""); err == nil {
@@ -51,7 +51,11 @@ func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.
 				}
 			}
 		}
-		u.accessPlans(r, q, p.Name, &row, x.Access)
+		if p.Actions.CanDeploy && row.Host != "" {
+			// Only who may change the list is offered a change, with its
+			// plans; a service without a domain has none to offer.
+			u.accessPlans(r, q, p.Name, &row, x.Access)
+		}
 		p.Domains = append(p.Domains, row)
 	}
 	if o, ok := u.orgReads(q.actor); ok {
@@ -206,21 +210,37 @@ func domainAnswer(moved string, plan api.DomainPlan, deleteOld bool, res api.Dom
 }
 
 // accessRow is the row of exposed service x: its domain, and who may reach
-// it. warnings are the app's own (AppDetail.Warnings): a gate-closed one
-// closes a list that has a token.
-func accessRow(x api.ExposedDomain, warnings []api.Warning) pages.DomainRow {
+// it, with why its tokens are refused when they are (its own gate word).
+func accessRow(x api.ExposedDomain) pages.DomainRow {
 	a := x.Access
 	row := pages.DomainRow{Service: x.Service, Host: x.Domain, FileHost: x.FileDomain, Overridden: x.Overridden,
 		Access: accessLines(a.Allow), Everybody: a.Everybody && !a.Unreadable, AccessOverridden: a.Overridden,
 		FileAccess: accessLines(a.FileAllow), FileEverybody: a.FileEverybody, AccessUnreadable: a.Unreadable, AccessDigest: a.Digest}
-	if slices.ContainsFunc(a.Allow, func(e api.AccessEntry) bool { return e.Token != "" }) {
-		for _, w := range warnings {
-			if w.Kind == api.WarnGateClosed {
-				row.AccessClosed = w.Message
-			}
-		}
+	if a.Gate != "" {
+		row.AccessGate = a.Gate
+		row.AccessGateNote, row.AccessHostClosed = gateNote(a.Gate)
 	}
 	return row
+}
+
+// gateNote is what a service's gate word means, in the page's own words
+// with the word in parentheses, and whether its whole host is the fixed
+// 403 (one of the ingress node's words); "" for a word the page does not
+// know.
+func gateNote(word string) (string, bool) {
+	switch word {
+	case api.GateAgentTooOld, api.GateNoNodeKey, api.GateKeyMissing, api.GateKeyUnreadable, api.GatePortClash,
+		api.GateGatewayUnknown, api.GateGatewayRefused:
+		return fmt.Sprintf("Every request to it gets the edge's 403 (%s): the ingress node can't check tokens; "+
+			"`sheerglass status` says why and what to do.", word), true
+	case api.GateTokenNotAdmitted:
+		return fmt.Sprintf("A token its list names is refused (%s): its secret was deleted, or set to a value that can be no token; "+
+			"set it again (`sheerglass secret set`). Its entries without that token still admit.", word), false
+	case api.GateClosedUntilDeploy:
+		return fmt.Sprintf("Its tokens are refused (%s): a token was set while its record couldn't be read, so SheerGlass closed "+
+			"its gate; deploy the app again to open it. Its entries without a token still admit.", word), false
+	}
+	return "", false
 }
 
 // accessLines are the entries of l as the CLI writes them.

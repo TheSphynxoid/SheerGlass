@@ -1852,6 +1852,48 @@ func TestBrowserAccessDialog(t *testing.T) {
 	}
 }
 
+// Opening to everybody and going back to the file's list, each confirmed
+// from a list somebody replaced meanwhile, are refused in their own
+// dialogs, in the server's words, and change nothing.
+func TestBrowserAccessRefusedInItsDialog(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	secondDeployment(t, f)
+	owner := api.OwnerActor(fixtureOrg, api.SourceCLI)
+	if _, err := f.svc.SetAccess(context.Background(), owner, "galerie", "caddy", officeList); err != nil {
+		t.Fatal(err)
+	}
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/domains", browseOpts{
+		Do: map[string]func(){"replace": func() {
+			if _, err := f.svc.SetAccess(context.Background(), owner, "galerie", "caddy", api.ServiceAccessRequest{
+				Allow: []api.AccessEntry{{IPs: []string{"192.0.2.0/24"}}}}); err != nil {
+				t.Errorf("replace: %v", err)
+			}
+		}},
+		Script: `
+		// A form sent without htmx loads another page: it says which.
+		if (visit > 1) { out.left = location.pathname; return; }
+		const refused = async (kind) => {
+			const dialog = document.querySelector("#access-caddy-" + kind + "-dialog");
+			document.querySelector('[data-open-dialog="access-caddy-' + kind + '-dialog"]').click();
+			await t.until(() => dialog.open);
+			dialog.querySelector('input[name="confirm"]').checked = true;
+			const notice = dialog.querySelector("#access-caddy-" + kind + "-notice");
+			dialog.querySelector("#access-caddy-" + kind).click();
+			await t.until(() => notice.textContent.trim() !== "");
+			const said = dialog.open + ", " + notice.textContent.includes("was changed meanwhile, so nothing was changed");
+			dialog.close();
+			return said;
+		};
+		await t.server("replace");
+		out.open = await refused("open");
+		out.clear = await refused("clear");`})
+	wantOut(t, got, map[string]string{"open": "true, true", "clear": "true, true", "left": ""})
+	if a := accessOf(t, f); !a.Overridden || len(a.Allow) != 1 || a.Allow[0].IPs[0] != "192.0.2.0/24" {
+		t.Errorf("after the refused changes: %+v", a)
+	}
+}
+
 // An answer for a place behind the dialog that went well says so too, not as
 // a failure; and what was typed as a secret is not repeated there either.
 func TestBrowserAnswerBehindADialog(t *testing.T) {

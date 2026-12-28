@@ -15,8 +15,10 @@ import (
 // writes it (empty when Everybody), FileAccess and FileEverybody the spec
 // file's, AccessOverridden that the dashboard's list replaces the file's.
 // AccessUnreadable: the dashboard's list can't be read (access-unreadable).
-// AccessClosed is why the gate of its list's tokens is closed (the app's
-// gate-closed warning, its word in parentheses), "" when it is not.
+// AccessGate is the service's gate word (ServiceAccess.Gate), "" when its
+// tokens are not refused; AccessGateNote what it means, the word in
+// parentheses ("" for a word the page does not know); AccessHostClosed: the
+// word is the ingress node's, and the whole host is the fixed 403.
 // AccessDigest names the list shown: a change is made from it. Open and
 // Clear are the plans of opening it to everybody and of going back to the
 // spec file's list, shown before either is confirmed; nil when not offered.
@@ -32,7 +34,9 @@ type DomainRow struct {
 	FileAccess       []string
 	FileEverybody    bool
 	AccessUnreadable bool
-	AccessClosed     string
+	AccessGate       string
+	AccessGateNote   string
+	AccessHostClosed bool
 	AccessDigest     string
 	Open, Clear      *AccessPlanView
 }
@@ -65,13 +69,22 @@ func accessStatus(d DomainRow) components.Status {
 	switch {
 	case d.AccessUnreadable:
 		return components.StatusUnknown
-	case d.AccessClosed != "":
+	case d.AccessGate != "" && d.AccessHostClosed:
 		return components.StatusClosed
+	case d.AccessGate != "" && d.AccessGateNote == "":
+		return components.StatusUnknown
+	case d.AccessGate != "":
+		return components.StatusTokensRefused
 	case d.Everybody:
 		return components.StatusEverybody
 	}
 	return components.StatusLimited
 }
+
+// accessOffered reports whether d's list may be changed from the page: by
+// who may deploy the app, for a service with a domain (without one nothing
+// reaches it through the edge).
+func accessOffered(p AppProps, d DomainRow) bool { return p.Actions.CanDeploy && d.Host != "" }
 
 // accessText is a list as one line: "everybody", or its entries.
 func accessText(everybody bool, entries []string) string {
@@ -183,19 +196,25 @@ templ DomainsPanel(p AppProps) {
 								@accessCell(d)
 							</td>
 							<td class="cell-end">
-								@components.RowActions("domain-"+d.Service+"-menu", "Actions for "+d.Service) {
-									if d.Overridden {
-										@components.ActionItem("domain-reset-"+d.Service+"-dialog", "Reset to file…")
-									}
-									@components.ActionItem(AccessPlace(d.Service, "dialog"), "Change who may reach it…")
-									if d.Open != nil {
-										@components.ActionItem(AccessPlace(d.Service, "open-dialog"), "Open to everybody…")
-									}
-									if d.Clear != nil {
-										@components.ActionItem(AccessPlace(d.Service, "clear-dialog"), "Back to the file’s list…")
+								if d.Overridden || accessOffered(p, d) {
+									@components.RowActions("domain-"+d.Service+"-menu", "Actions for "+d.Service) {
+										if d.Overridden {
+											@components.ActionItem("domain-reset-"+d.Service+"-dialog", "Reset to file…")
+										}
+										if accessOffered(p, d) {
+											@components.ActionItem(AccessPlace(d.Service, "dialog"), "Change who may reach it…")
+											if d.Open != nil {
+												@components.ActionItem(AccessPlace(d.Service, "open-dialog"), "Open to everybody…")
+											}
+											if d.Clear != nil {
+												@components.ActionItem(AccessPlace(d.Service, "clear-dialog"), "Back to the file’s list…")
+											}
+										}
 									}
 								}
-								@accessDialogs(p, d)
+								if accessOffered(p, d) {
+									@accessDialogs(p, d)
+								}
 								if d.Overridden {
 									@components.Dialog("domain-reset-"+d.Service+"-dialog", "Reset "+d.Service+" to the file") {
 										<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/domains/reset")) } { actionPost(appPath(p.Name, "/domains/reset"), "#domains-panel")... }>
@@ -340,8 +359,13 @@ templ accessCell(d DomainRow) {
 			<div class="cell-muted cell-sub">{ "set in the dashboard; the spec file's: " + accessText(d.FileEverybody, d.FileAccess) }</div>
 		}
 	}
-	if d.AccessClosed != "" {
-		<div class="cell-sub">{ d.AccessClosed }</div>
+	if d.AccessGateNote != "" {
+		<div class="cell-sub">{ d.AccessGateNote }</div>
+	} else if d.AccessGate != "" {
+		<div class="cell-sub">Its gate refuses its tokens for a reason this page does not know: <code>sheerglass status</code> says it.</div>
+	}
+	if d.Host == "" {
+		<div class="cell-muted cell-sub">It has no domain, so nothing reaches it through the edge: give it one (Change a domain, or <code>expose.domain</code> in sheerglass.yaml) before a list means anything.</div>
 	}
 }
 
