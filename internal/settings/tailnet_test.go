@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -72,11 +73,6 @@ func TestTailnetSettings(t *testing.T) {
 			}
 		}
 	}
-	// The pair's network is its own: never over sg-edge's.
-	err := buildErr(t, vals(t, "tailnet.subnet", "10.254.254.8/29"), nil)
-	if !strings.Contains(err.Error(), "tailnet.subnet") || !strings.Contains(err.Error(), "ingress.edge_subnet") {
-		t.Errorf("over the edge subnet: %v", err)
-	}
 	// The key's value is never repeated.
 	if err := buildErr(t, vals(t, "tailnet.auth_key", 42), nil); strings.Contains(err.Error(), "42") || !strings.Contains(err.Error(), "tailnet.auth_key") {
 		t.Errorf("auth key: %v", err)
@@ -86,5 +82,47 @@ func TestTailnetSettings(t *testing.T) {
 	}
 	if h := TailnetControlHost("https://Headscale.example.net:8443/x"); h != "headscale.example.net:8443" {
 		t.Errorf("host = %q", h)
+	}
+}
+
+// The pair's network is its own, never over sg-edge's, once the tailnet is
+// configured; and the rule is a save's, never a load's: a box whose stored
+// ingress.edge_subnet covers the default tailnet.subnet (from v0.20.5,
+// before the key existed) loads its settings, with the key set too, and
+// only a save of the key, the subnet or the edge subnet is refused.
+func TestTailnetSubnetNeverStopsALoad(t *testing.T) {
+	const over = "tailnet.subnet: 10.254.253.0/29 overlaps ingress.edge_subnet 10.254.0.0/16; the tailnet pair's network needs a range of its own"
+	for _, set := range []map[string]bool{nil, {"tailnet.auth_key": true}} {
+		if _, err := Build(vals(t, "ingress.edge_subnet", "10.254.0.0/16"), set); err != nil {
+			t.Errorf("a stored edge subnet over the default tailnet subnet (key set %v): %v", set != nil, err)
+		}
+		if _, err := Build(vals(t, "tailnet.subnet", "10.254.254.8/29"), set); err != nil {
+			t.Errorf("a stored tailnet subnet over sg-edge's (key set %v): %v", set != nil, err)
+		}
+	}
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	sc := allApps(f.st, "default")
+	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "ingress.edge_subnet", "10.254.0.0/16")); err != nil {
+		t.Fatalf("an edge subnet before the tailnet is configured: %v", err)
+	}
+	if _, _, err := f.s.Load(ctx, sc); err != nil {
+		t.Fatalf("the load: %v", err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.auth_key", "tskey-auth-k3y")); err == nil || err.Error() != over {
+		t.Errorf("the key over sg-edge: %v, want %q", err, over)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.auth_key", "tskey-auth-k3y", "tailnet.subnet", "10.40.0.8/29")); err != nil {
+		t.Fatalf("the key with a subnet of its own: %v", err)
+	}
+	_, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "ingress.edge_subnet", "10.40.0.0/16"))
+	if err == nil || !strings.Contains(err.Error(), "tailnet.subnet: 10.40.0.8/29 overlaps ingress.edge_subnet 10.40.0.0/16") {
+		t.Errorf("sg-edge over the claimed subnet: %v", err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.subnet", "10.254.1.0/29")); err == nil || !strings.Contains(err.Error(), "overlaps ingress.edge_subnet") {
+		t.Errorf("the claimed subnet onto sg-edge: %v", err)
+	}
+	if _, _, err := f.s.Load(ctx, sc); err != nil {
+		t.Errorf("the load once configured: %v", err)
 	}
 }

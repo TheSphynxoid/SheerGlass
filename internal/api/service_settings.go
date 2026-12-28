@@ -277,7 +277,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		}
 		return nil
 	}
-	saved, _, err := s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
+	saved, changes, err := s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
@@ -298,6 +298,10 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	})
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
+	}
+	if err := s.auditOperatorValues(ctx, a, g, changes); err != nil {
+		// The save is committed; its own entry names the keys.
+		log.Printf("sheerglassd: api: the platform log entry of a %s settings save of %s: %v", g, a.Org, err)
 	}
 	if ran && len(res.Stops) > 0 {
 		res.Effects = append(res.Effects, stopsEffect(res.Stops))
@@ -1243,4 +1247,31 @@ func (s *Server) handleConfirmRecoveryKey(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// auditOperatorValues writes to the platform log, which only operators
+// read, the old and new values of the operator's values (OperatorValue)
+// among changes, a's save of group g: the organisation's settings.change
+// entry names those keys alone, for its members read it.
+func (s *Service) auditOperatorValues(ctx context.Context, a Actor, g settings.Group, changes []settings.Change) error {
+	var logged []map[string]any
+	for _, c := range changes {
+		if e, ok := settings.Lookup(c.Key); !ok || !e.OperatorValue || c.Secret {
+			continue
+		}
+		old, new := json.RawMessage("null"), json.RawMessage("null")
+		if c.Old != nil {
+			old = c.Old
+		}
+		if c.New != nil {
+			new = c.New
+		}
+		logged = append(logged, map[string]any{"key": c.Key, "old": old, "new": new})
+	}
+	if len(logged) == 0 {
+		return nil
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: settings.ActionChange, Target: string(g),
+		Data: map[string]any{"org": a.Org, "group": string(g), "changes": logged}})
+	return err
 }

@@ -435,8 +435,14 @@ func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string
 				return nil, fmt.Errorf("settings: save %s: %w", c.Key, err)
 			}
 		}
-		// Repository passwords in backup targets are logged masked.
+		// Repository passwords in backup targets are logged masked. An
+		// operator's value (Entry.OperatorValue) is not logged here at all:
+		// the organisation's members read this log. The caller writes it
+		// to the platform log (SaveSettings in the api package).
 		l := map[string]any{"key": c.Key, "old": jsonOrNull(Mask(c.Key, c.Old)), "new": jsonOrNull(Mask(c.Key, c.New))}
+		if e.OperatorValue {
+			l = map[string]any{"key": c.Key, "operator_value": true}
+		}
 		if c.Unread {
 			l["old_unreadable"] = true
 		}
@@ -627,6 +633,9 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		if len(unread) > 0 {
 			err = fmt.Errorf("%w (%s can't be read: save it again too, in the same save if it is of this group)", err, joinAnd(unread))
 		}
+		return nil, invalid(err)
+	}
+	if err := p.snap.saveCheck(values); err != nil {
 		return nil, invalid(err)
 	}
 	p.snap.Unread = unread

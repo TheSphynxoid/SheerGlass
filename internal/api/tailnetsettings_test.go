@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
@@ -259,6 +260,84 @@ func TestTailnetPlaceOnlyForOperators(t *testing.T) {
 		}
 		if n != 2 {
 			t.Errorf("%s: %d tailnet place settings", who, n)
+		}
+	}
+}
+
+// A box whose ingress.edge_subnet covers the default tailnet.subnet (stored
+// by v0.20.5, which had no tailnet) loads its settings after the upgrade:
+// every organisation reads them and deploys. Setting the tailnet's key is
+// refused until tailnet.subnet moves off sg-edge's range.
+func TestWideEdgeSubnetStillLoads(t *testing.T) {
+	f, acme := twoOrgs(t, true)
+	ctx := context.Background()
+	if _, _, err := f.settings.Commit(ctx, "owner", allApps(f.st, org), settingsRequest(t, map[string]any{"ingress.edge_subnet": "10.254.0.0/16"}).Values); err != nil {
+		t.Fatal(err)
+	}
+	// The holder loads it again from the store, as a restarted server does.
+	h := settings.NewHolder(org, func(ctx context.Context, o string) (*settings.Snapshot, error) {
+		snap, _, err := f.settings.Load(ctx, allApps(f.st, o))
+		return snap, err
+	})
+	for _, o := range []string{acme.ID, org} {
+		if _, err := h.For(ctx, o); err != nil {
+			t.Fatalf("the settings of %s: %v", o, err)
+		}
+	}
+	deployAs(t, f, acme.ID, "shop", netSpec("shop", "", ""), nil)
+	deployAs(t, f, org, "blog", netSpec("blog", "", ""), nil)
+	err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.auth_key": "tskey-auth-k3y"}, false)
+	wantInvalid(t, "the key over sg-edge", err, "tailnet.subnet: 10.254.253.0/29 overlaps ingress.edge_subnet 10.254.0.0/16; the tailnet pair's network needs a range of its own")
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.auth_key": "tskey-auth-k3y", "tailnet.subnet": "10.40.0.8/29"}, false); err != nil {
+		t.Errorf("the key with a subnet of its own: %v", err)
+	}
+}
+
+// Nor does the audit log tell it: a save of an operator's value (the
+// tailnet's control server and name, notify.allowed_private_hosts) names
+// the key in the organisation's settings.change entry, the default
+// organisation's too, never its value. The value goes to the platform log,
+// which only operators read.
+func TestOperatorValuesOnlyInThePlatformLog(t *testing.T) {
+	f, _ := twoOrgs(t, true)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.control_url": "https://hs.private.example.net", "tailnet.hostname": "edge-box"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.hostname": "edge-two"}, false); err != nil {
+		t.Fatal(err)
+	}
+	secret := []string{"hs.private", "edge-box", "edge-two"}
+	es, err := f.log.List(ctx, allApps(f.st, org), audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := 0
+	for _, e := range es {
+		b, _ := json.Marshal(e)
+		noneIn(t, "the default organisation's audit log", string(b), secret)
+		if e.Action == settings.ActionChange && strings.Contains(string(b), "tailnet.hostname") {
+			named++
+		}
+	}
+	if named != 2 {
+		t.Errorf("%d settings.change entries name tailnet.hostname, want 2", named)
+	}
+	opMember := OwnerActor(org, SourceCLI)
+	opMember.Operator = true
+	pl, err := svc.PlatformAudit(ctx, opMember, AuditQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for _, e := range pl {
+		b, _ := json.Marshal(e)
+		all.Write(b)
+	}
+	for _, s := range secret {
+		if !strings.Contains(all.String(), s) {
+			t.Errorf("the platform log does not have %q: %s", s, all.String())
 		}
 	}
 }

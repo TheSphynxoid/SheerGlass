@@ -293,12 +293,6 @@ func (s *Snapshot) Check() error {
 				"build one with it (xcaddy build --with github.com/caddy-dns/cloudflare) and set ingress.caddy_image to it", s.Ingress.CaddyImage))
 		}
 	}
-	if p, err := netip.ParsePrefix(s.Tailnet.Subnet); err == nil {
-		if edge, err := netip.ParsePrefix(s.Ingress.EdgeSubnet); err == nil && p.Overlaps(edge) {
-			errs = append(errs, fmt.Errorf("tailnet.subnet: %s overlaps ingress.edge_subnet %s; the tailnet pair's network needs a range of its own",
-				s.Tailnet.Subnet, s.Ingress.EdgeSubnet))
-		}
-	}
 	if s.TelemetryEnabled {
 		if s.Telemetry.Node == "" {
 			errs = append(errs, errors.New("telemetry.enabled: telemetry is on but there is no node (set telemetry.node or ingress.node)"))
@@ -356,4 +350,31 @@ func stockCaddyImage(image string) bool {
 		image = strings.TrimPrefix(image, p)
 	}
 	return image == "caddy" || image == "library/caddy"
+}
+
+// tailnetEdgeKeys are the settings whose save checks the tailnet pair's
+// network against sg-edge's (saveCheck).
+var tailnetEdgeKeys = []string{"tailnet.auth_key", "tailnet.subnet", "ingress.edge_subnet"}
+
+// saveCheck applies the rules between keys that a save of values, making
+// s, must keep, but a load never applies: a rule a release adds must not
+// stop a box from loading what an earlier release stored. Once the tailnet
+// is configured (its key set), its pair's network (tailnet.subnet) is
+// apart from sg-edge's: a save of the key, of the subnet or of the edge
+// subnet that would overlap them is refused. Before, the subnet claims
+// nothing, so a stored edge subnet that covers the default one (any IPv4
+// range of /29 or more is one) saves and loads as before.
+func (s *Snapshot) saveCheck(values map[string]json.RawMessage) error {
+	if !s.Tailnet.AuthKeySet || !slices.ContainsFunc(tailnetEdgeKeys, func(k string) bool { _, ok := values[k]; return ok }) {
+		return nil
+	}
+	p, err := netip.ParsePrefix(s.Tailnet.Subnet)
+	if err != nil {
+		return nil
+	}
+	if edge, err := netip.ParsePrefix(s.Ingress.EdgeSubnet); err == nil && p.Overlaps(edge) {
+		return fmt.Errorf("tailnet.subnet: %s overlaps ingress.edge_subnet %s; the tailnet pair's network needs a range of its own",
+			s.Tailnet.Subnet, s.Ingress.EdgeSubnet)
+	}
+	return nil
 }

@@ -90,6 +90,16 @@ release you know. The whole story of a release is in
   the key, or saving `tailnet.subnet` or `ingress.node`, is refused while an
   app's network overlaps it. Before the key is set, a pin over it deploys as
   before.
+- The tailnet's own network is never refused when settings load: a box
+  whose `ingress.edge_subnet` covers `10.254.253.0/29` (a wide range such as
+  `10.254.0.0/16`) loads and works as before, and only setting
+  `tailnet.auth_key` there is refused until `tailnet.subnet` moves off it
+  (save both at once). Once the key is set, a save of `tailnet.subnet` or
+  `ingress.edge_subnet` that makes them overlap is refused.
+- A save of an operator's value (`tailnet.control_url`, `tailnet.hostname`,
+  `notify.allowed_private_hosts`) names the key in the organisation's audit
+  log without its value; the value is in the platform log
+  (`sheerglass platform audit`).
 
 ## v0.20.5
 
