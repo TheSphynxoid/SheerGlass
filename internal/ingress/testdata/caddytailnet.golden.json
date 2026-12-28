@@ -168,7 +168,9 @@
                                             "X_forwarded_*",
                                             "X_real_ip",
                                             "True_client_ip",
-                                            "X_client_ip"
+                                            "X_client_ip",
+                                            "Sg-*",
+                                            "Sg_*"
                                           ],
                                           "set": {
                                             "X-Forwarded-For": [
@@ -840,7 +842,9 @@
                                             "X_forwarded_*",
                                             "X_real_ip",
                                             "True_client_ip",
-                                            "X_client_ip"
+                                            "X_client_ip",
+                                            "Sg-*",
+                                            "Sg_*"
                                           ],
                                           "set": {
                                             "X-Forwarded-For": [

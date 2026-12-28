@@ -404,6 +404,33 @@ func TestCaddyTailnetVerifierCall(t *testing.T) {
 	if strings.Contains(string(only), `"header": {`) {
 		t.Errorf("a tailnet entry without a token refuses a request with no token header:\n%s", only)
 	}
+	// The verifier's headers, as a client may send them, never reach the
+	// app, whether the list has a token or not.
+	var proxy map[string]any
+	var find func(any)
+	find = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if v["handler"] == "reverse_proxy" && jsonEq(v["upstreams"], []any{map[string]any{"dial": "sg-a:80"}}) {
+				proxy = v
+			}
+			for _, x := range v {
+				find(x)
+			}
+		case []any:
+			for _, x := range v {
+				find(x)
+			}
+		}
+	}
+	find(decodeCfg(t, only))
+	if proxy == nil {
+		t.Fatalf("no proxy to the app in\n%s", only)
+	}
+	del := proxy["headers"].(map[string]any)["request"].(map[string]any)["delete"].([]any)
+	if !slices.Contains(del, any("Sg-*")) || !slices.Contains(del, any("Sg_*")) {
+		t.Errorf("a tailnet list's proxy deletes %v, want every Sg- header too", del)
+	}
 	tok := tailConfig(t, []Route{{Domain: "t.example.net", Upstream: "sg-a:80", Allow: tailAllowOf(t, "t.example.net", spec.AllowEntry{Tailnet: true, Token: "T"})}})
 	if !strings.Contains(string(tok), `"Authorization": []`) {
 		t.Errorf("a token entry asks the verifier without a token:\n%s", tok)

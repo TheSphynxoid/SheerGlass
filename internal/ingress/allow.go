@@ -327,13 +327,13 @@ func spellings(h string) []string {
 }
 
 // tokenHeaderDeletes are the headers a route's proxy to its app deletes
-// when its list has token conditions (Decision 3): each token header, and
-// each header of a tailnet entry's token (StripHeaders), in every spelling,
-// and every Sg- header (and Sg_), whichever entry admitted the request.
-// Caddy deletes a name as Go keeps it (http.Header.Del), which is the form
-// spellings gives.
+// when its list has token conditions (Decision 3) or another the verifier
+// decides (a tailnet entry): each token header, and each header of a
+// tailnet entry's token (StripHeaders), in every spelling, and every Sg-
+// header (and Sg_), whichever entry admitted the request. Caddy deletes a
+// name as Go keeps it (http.Header.Del), which is the form spellings gives.
 func tokenHeaderDeletes(a *Allow) []string {
-	if a == nil || len(a.TokenHeaders) == 0 && len(a.StripHeaders) == 0 {
+	if a == nil || len(a.TokenHeaders) == 0 && len(a.StripHeaders) == 0 && !a.NeedsVerifier() {
 		return nil
 	}
 	var out []string
