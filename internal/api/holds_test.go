@@ -206,6 +206,7 @@ func TestTicketRefusesChangedRequest(t *testing.T) {
 	}
 	ticketRefusesAnotherApp(t)
 	accessTicketRefusesAnotherList(t)
+	deployTicketVoidOnceTheListChanged(t)
 }
 
 func TestTicketRechecksRoleAndGrant(t *testing.T) {
@@ -249,6 +250,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 		t.Errorf("state = %s, want approved", got.State)
 	}
 	ticketRechecksAppBinding(t)
+	routesTicketRechecksTheOperator(t)
 }
 
 func TestTicketTargetGeneration(t *testing.T) {

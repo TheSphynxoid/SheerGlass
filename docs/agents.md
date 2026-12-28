@@ -559,10 +559,28 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   `gate-closed`, naming the cause in parentheses; the node's `gate` field
   holds the same word. The same warning names a gate that refuses a token
   of one app: `token-not-admitted` or `closed-until-deploy`.
+- A deploy that changes who may reach a service or a route says so in its
+  warnings, what it closes first, then what it opens, as
+  ``app shop: `web`: everybody not in this list is cut off, live users
+  included: it admits only requests from `203.0.113.0/24` `` (a first list
+  on a service that is served), `` `web`: no longer admits ... ``,
+  `` `web`: admits ... `` or `` `web`: opens it to everybody ... ``, and
+  each route added, moved, served on another domain or taken away, with
+  its domain and the port of the ingress host. An agent's deploy that
+  changes a list or a route is held, and its approval says the same lines,
+  what is lost first. `deploy.start` in the audit log keeps them: `access`
+  (per service, or per `route`: `opens`, `closes`, and `allow`, the list
+  it leaves by each entry's kinds, its ranges as written and its token's
+  name, never a value) and `routes` (per route: `name`, `change`, one of
+  `added`, `removed`, `port` and `domain`, its `port`, and `was`, the port
+  it had, for a move).
 - `routes` are an operator's. A deploy or redeploy of an app that has them,
   and one that changes them or takes them away, by anyone else is refused
-  (403), and an agent's needs the approval of its person, who must be an
-  operator. Only the box's organisation may have
+  (403). An agent's is held for its person's approval, which names every
+  route, its domain and its port, and goes through only if that person is
+  an operator when it runs; when the person is no operator, or the app is
+  not the box's organisation's, it is refused at once and nothing is held.
+  Only the box's organisation may have
   them, and such an app is not moved out of it. A route's port is never one
   of SheerGlass's own (`listen`, `public_listen`, `ingress.verify_port`,
   `ingress.local_port`, `telemetry.vm_port`, `telemetry.vl_port`, a port

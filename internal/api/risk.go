@@ -573,6 +573,14 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if pl.next == nil {
 		return Risk{}, serviceErr(KindInvalid, "%s", pl.refused)
 	}
+	// An agent's deploy of an app with routes waits for its person's
+	// approval, who must be an operator: one no approval could let through
+	// is refused at once, with the deploy's own reason.
+	if a.IsAgent() {
+		if err := s.judgeAgentRoutes(ctx, sc, a, app, pl.next); err != nil {
+			return Risk{}, err
+		}
+	}
 	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
 	// The services that were there come before the ones that are added,
 	// however an agent names those.
@@ -613,6 +621,13 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		return Risk{}, err
 	}
 	lost = append(lost, moves...)
+	// Who may reach the app: a list that cuts somebody off, a route taken
+	// away or moved, is lost; one that opens, a route added, is new. Every
+	// route the app keeps is named too: an app with routes is deployed only
+	// with an operator's approval.
+	access, routes := deployAccess(pl.prev, next, pl.served)
+	closed, addedRoutes, opened := accessLines(access, routes)
+	opened = slices.Concat(addedRoutes, fewLines(opened, "opening"), keptRoutes(next, routes))
 
 	// What is new or changes. Code that runs and data it reaches: a job
 	// added or changed (it runs with its secrets, free of approval once
@@ -721,7 +736,8 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			jobs = append(jobs, c)
 		}
 	}
-	changed := slices.Concat(
+	lost = append(lost, closed...)
+	changed := slices.Concat(opened,
 		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
 		fewLines(ports, "changed port"), ofFew("the access log of %s starts keeping request paths", paths),
 		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), unknownSeenLine(seen, unseen), ofFew("the mounts of %s change", mounts),
@@ -735,7 +751,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		r.TargetGen = deps[0].ID
 	}
 	if !r.Risky {
-		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, exposed port, access log of paths, secret, job, job schedule, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
+		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, exposed port, access log of paths, secret, job, job schedule, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range, list of who may reach a service, route or (with secrets) env", verb, code(app))
 		return r, nil
 	}
 	summary := verb + " " + code(app)
@@ -803,6 +819,10 @@ type deployPlan struct {
 	// unread says that the spec stored last can't be read: was, jobs and prev
 	// are then empty, and what the deploy changes can't be told.
 	unread bool
+	// served says that prev is as it was served, with the overrides: false
+	// when they can't be applied to it (an access override that can't be
+	// read), so what was served can't be told.
+	served bool
 	next   *spec.App
 	ovr    []store.Override // the app's overrides now
 
@@ -833,9 +853,12 @@ func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, 
 		return pl, nil
 	}
 	pl.next, pl.ovr = next, ovr
+	pl.served = prev != nil || !unread
 	if prev != nil {
 		if eff, err := effectiveApp(prev, ovr); err == nil {
 			prev = eff
+		} else {
+			pl.served = false
 		}
 		pl.was = prev.Services
 		pl.jobs = prev.Jobs

@@ -158,9 +158,15 @@ func TestRequestTextIsCode(t *testing.T) {
 		"    placement: {node: " + spec(long) + ", arch: " + spec(long) + ", location: " + spec(long) + ", needs: [" + spec(long) + ", b, c, d, e]}\n" +
 		"jobs:\n  " + spec(long) + ": {service: " + spec(long) + ", schedule: " + spec(long) + ", command: [" + spec(long) + "]}\n" +
 		"networks:\n  " + spec(long) + ": {ipv4_subnet: " + spec(long) + "}\nresources:\n  " + spec(long) + ": {postgres: " + spec(long) + "}\n"
+	// A list's token and header are names an agent chooses too.
+	listed := "version: 2\n" + strings.Replace(loudSpec, "      domain: galerie.example.net\n",
+		"      domain: galerie.example.net\n      allow:\n        - token: ZZ_NOTHING_ELSE_CHANGES\n          header: X-Nothing-Else-Changes\n", 1)
+	if listed == "version: 2\n"+loudSpec {
+		t.Fatal("galerie's spec exposes no domain")
+	}
 	var bodies []string
 	for _, b := range []any{
-		DeployRequest{Spec: loudSpec}, DeployRequest{Spec: loudSpec, Images: map[string]string{"web": "x/" + strings.Repeat("y", 200) + ":1"}}, DeployRequest{Spec: evil}, DeployRequest{Spec: strings.ReplaceAll(evil, "nginx:1.27", "x/"+strings.Repeat("y", 200)+":1")},
+		DeployRequest{Spec: loudSpec}, DeployRequest{Spec: listed}, DeployRequest{Spec: loudSpec, Images: map[string]string{"web": "x/" + strings.Repeat("y", 200) + ":1"}}, DeployRequest{Spec: evil}, DeployRequest{Spec: strings.ReplaceAll(evil, "nginx:1.27", "x/"+strings.Repeat("y", 200)+":1")},
 		RunRequest{Service: long, Command: []string{long}, Secrets: []string{long}, Env: map[string]string{long: long}},
 		RunRequest{Service: long, Image: "x/" + strings.Repeat("y", 200) + ":1", Command: []string{long}},
 		SecretValueRequest{Value: long}, SecretValueRequest{From: "api/KEY"}, SecretValueRequest{From: long + "/" + long},

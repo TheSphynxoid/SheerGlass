@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net"
 	"net/netip"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -187,12 +186,12 @@ func hostRoutesOf(org, app string, a *spec.App, hr *hostRouting) []hostedRoute {
 }
 
 // The refusals of who deploys routes: an app with routes by anyone but an
-// operator; an agent's deploy that adds, changes or takes away routes, which
-// nothing holds for an operator's approval yet; taking an app's routes away
-// by anyone but an operator.
+// operator; an agent's deploy of one whose person is no operator, which no
+// approval of theirs could let through; taking an app's routes away by
+// anyone but an operator.
 const (
 	routesRefusedOperator = "an app with routes is deployed by an operator: a route reaches a port of the box's own host"
-	routesRefusedAgent    = "an agent's deploy that adds, changes or takes away routes is refused for now: a route reaches a port of the box's own host, and nothing yet holds such a deploy for an operator's approval; a person who is an operator deploys it"
+	routesRefusedPerson   = "; an agent's deploy of one is held for its person's approval, and its person is no operator"
 	routesRefusedRemove   = "taking an app's routes away is an operator's: it stops what they reach on the box's host"
 )
 
@@ -238,35 +237,68 @@ func readRoutesBefore(ctx context.Context, sc *store.Scoped, app string) (routes
 	return b, nil
 }
 
-// changedBy reports whether sp's routes are not the ones b had.
-func (b routesBefore) changedBy(sp *spec.App) bool {
-	if b.unknown {
-		return true
-	}
-	if len(b.routes) == 0 && len(sp.Routes) == 0 {
-		return false
-	}
-	return !reflect.DeepEqual(b.routes, sp.Routes)
-}
-
 // checkRoutes returns why sp, the app org deploys as a over the stored
 // spec's routes before, can't have its routes under snap, org's settings
 // ("" and nil when it can, or it has none and had none). A refusal of who
 // deploys is an errDeployForbidden: routes outside the default
-// organisation; an agent's deploy that adds, changes or takes them away
-// (routesRefusedAgent); taking them away by anyone but an operator; an app
-// with routes by anyone but an operator (an agent, with its routes as
-// they were, only with an approval of a person who is an operator). A port
-// of boxPorts is the returned text, naming whose it is. An ingress node
-// with no gateway to dial is an errDeployConflict. No ingress node is
-// checkExposed's to say.
+// organisation; taking them away, or an app with routes, by anyone but an
+// operator (an agent only with an approval of its person, who must be an
+// operator: such a deploy is held, deployRisk). A port of boxPorts is the
+// returned text, naming whose it is. An ingress node with no gateway to
+// dial is an errDeployConflict. No ingress node is checkExposed's to say.
 func (s *Service) checkRoutes(ctx context.Context, a Actor, org string, before routesBefore, sp *spec.App, snap *settings.Snapshot) (string, error) {
-	return s.checkRoutesIn(ctx, s.st, a, org, before, sp, snap)
+	return s.routesCheck(ctx, s.st, a, org, before, sp, snap, false)
 }
 
 // checkRoutesIn is checkRoutes reading the operator flag and the ingress
 // node through q (the store, or the deploy's transaction).
 func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, org string, before routesBefore, sp *spec.App, snap *settings.Snapshot) (string, error) {
+	return s.routesCheck(ctx, q, a, org, before, sp, snap, false)
+}
+
+// judgeRoutes is checkRoutes for an agent's deploy that is judged before it
+// is held, so that a deploy no approval could let through is refused at
+// once (TestImpossibleRequestIsNotHeld): the approval is not asked for, but
+// its person must be an operator now, in the default organisation.
+func (s *Service) judgeRoutes(ctx context.Context, a Actor, org string, before routesBefore, sp *spec.App, snap *settings.Snapshot) (string, error) {
+	return s.routesCheck(ctx, s.st, a, org, before, sp, snap, true)
+}
+
+// judgeAgentRoutes refuses at once a's deploy of next, app's spec as served,
+// that no approval could let through for its routes (judgeRoutes), with the
+// kind and the words the deploy itself refuses it with; nil when an
+// approval may. a is an agent.
+func (s *Service) judgeAgentRoutes(ctx context.Context, sc *store.Scoped, a Actor, app string, next *spec.App) error {
+	before, err := readRoutesBefore(ctx, sc, app)
+	if err != nil {
+		return err
+	}
+	snap, err := s.snapshot(ctx, a.Org)
+	if unreadable(err) {
+		return nil // held as every deploy then is; the deploy checks again
+	}
+	if err != nil {
+		return err
+	}
+	msg, err := s.judgeRoutes(ctx, a, a.Org, before, next, snap)
+	var forbidden errDeployForbidden
+	var conflict errDeployConflict
+	switch {
+	case errors.As(err, &forbidden):
+		return serviceErr(KindForbidden, "%s", forbidden.msg)
+	case errors.As(err, &conflict):
+		return serviceErr(KindConflict, "%s", conflict.msg)
+	case err != nil:
+		return err
+	case msg != "":
+		return serviceErr(KindInvalid, "%s", msg)
+	}
+	return nil
+}
+
+// routesCheck is checkRoutes through q; judging, an agent's approval is not
+// asked for (judgeRoutes).
+func (s *Service) routesCheck(ctx context.Context, q *store.Store, a Actor, org string, before routesBefore, sp *spec.App, snap *settings.Snapshot, judging bool) (string, error) {
 	if org != s.settings.DefaultOrg() {
 		if len(sp.Routes) > 0 {
 			return "", errDeployForbidden{"routes reach the box's own host: only the box's organisation may have them"}
@@ -276,16 +308,13 @@ func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, or
 	if len(sp.Routes) == 0 && !before.had {
 		return "", nil
 	}
-	if a.IsAgent() && before.changedBy(sp) {
-		return "", errDeployForbidden{routesRefusedAgent}
-	}
 	if len(sp.Routes) == 0 {
-		if err := freshOperator(ctx, q, a); err != nil {
-			return "", errDeployForbidden{routesRefusedRemove}
+		if err := s.routesOperator(ctx, q, a, judging, routesRefusedRemove); err != nil {
+			return "", err
 		}
 		return "", nil
 	}
-	if err := s.routesOperator(ctx, q, a); err != nil {
+	if err := s.routesOperator(ctx, q, a, judging, routesRefusedOperator); err != nil {
 		return "", err
 	}
 	own := boxPorts(snap, s.serverPorts())
@@ -308,23 +337,24 @@ func (s *Service) checkRoutesIn(ctx context.Context, q *store.Store, a Actor, or
 	return "", nil
 }
 
-// routesOperator refuses a's deploy of an app with routes unless a is an
-// operator, as read through q now: an agent (never an operator itself),
-// whose deploy leaves the routes as they were, only with an approval given
-// by its person, who must be an operator.
-func (s *Service) routesOperator(ctx context.Context, q *store.Store, a Actor) error {
+// routesOperator refuses a's deploy that keeps, changes or takes away
+// routes, with refusal, unless a is an operator, as read through q now: an
+// agent (never an operator itself) only with an approval given by its
+// person, who must be an operator (judging, the approval is not asked for
+// yet: the deploy is held for it).
+func (s *Service) routesOperator(ctx context.Context, q *store.Store, a Actor, judging bool, refusal string) error {
 	if !a.IsAgent() {
 		if err := freshOperator(ctx, q, a); err != nil {
-			return errDeployForbidden{routesRefusedOperator}
+			return errDeployForbidden{refusal}
 		}
 		return nil
 	}
-	if _, ok := approvalSummary(ctx); !ok || a.Account == "" {
-		return errDeployForbidden{routesRefusedOperator + "; an agent's deploy of one waits for an operator's approval"}
+	if _, ok := approvalSummary(ctx); !judging && !ok || a.Account == "" {
+		return errDeployForbidden{refusal + "; an agent's deploy of one waits for an operator's approval"}
 	}
 	acc, err := q.Account(ctx, a.Account)
 	if errors.Is(err, store.ErrNotFound) || err == nil && !acc.Operator {
-		return errDeployForbidden{routesRefusedOperator}
+		return errDeployForbidden{refusal + routesRefusedPerson}
 	}
 	return err
 }

@@ -55,12 +55,17 @@ release you know. The whole story of a release is in
   alone.
 - `routes` (a domain sent to a port of the ingress node's host) are an
   operator's, in the box's organisation alone: any deploy or redeploy of an
-  app that has them by anyone else is refused, an agent's needs an
-  operator's approval, and such an app is not moved to another
-  organisation. A route to a port of SheerGlass's own or Docker's API is
+  app that has them by anyone else is refused, an agent's is held for its
+  person's approval (refused at once when that person is no operator), and
+  such an app is not moved to another organisation. A route to a port of SheerGlass's own or Docker's API is
   refused, naming whose it is, and so is a settings save that would give a
   route's port to SheerGlass. `status` warns `route-closed` for a route
   that answers 403 to every request, naming why in parentheses.
+- A deploy that changes who may reach a service or a route says what it
+  closes, then what it opens, in its warnings, and an agent's such deploy
+  is held, its approval saying the same lines first. A first list on a
+  service that is served cuts everybody else off, live users included.
+  `deploy.start` in the audit log keeps the changes (`access`, `routes`).
 
 ## v0.20.5
 

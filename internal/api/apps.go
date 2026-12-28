@@ -441,6 +441,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	ovrBefore := ovr // what was served, before an access change this redeploy makes
 	if rd.access != nil {
 		var msg string
 		if ovr, msg = rd.access.apply(ovr); msg != "" {
@@ -483,6 +484,18 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
+	// Who may reach the app, as this deploy changes it: said to whoever
+	// deploys as an agent's approval says it, and kept in deploy.start.
+	served, known := prev, !unread
+	if prev != nil {
+		var unservable error
+		if served, unservable = effectiveApp(prev, ovrBefore); unservable != nil {
+			served, known = nil, false
+		}
+	}
+	access, routes := deployAccess(served, sp, known)
+	overrideWarnings = append(overrideWarnings, accessWarnings(app, access, routes)...)
+	auditedAccess, auditedRoutes := auditAccess(access, routes)
 	// Routes reach a port of the box's own host: an operator's, in the
 	// default organisation alone, never to a port of SheerGlass's or
 	// Docker's, and only once the ingress node reported sg-edge's gateway
@@ -1016,6 +1029,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
+		}
+		if auditedAccess != nil {
+			start["access"] = auditedAccess
+		}
+		if auditedRoutes != nil {
+			start["routes"] = auditedRoutes
 		}
 		seen.put(start)
 		if _, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start}); err != nil {

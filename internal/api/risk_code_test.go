@@ -158,12 +158,14 @@ func TestAgentDeployComparesTheEffectiveUpdateMode(t *testing.T) {
 }
 
 // An agent's deploy that moves a domain to another port of its service, that
-// starts keeping request paths in the access log, or that changes when a job
-// runs, is held, saying so.
+// starts keeping request paths in the access log, that changes when a job
+// runs, that changes who may reach a service (a list added, widened,
+// narrowed or taken away), or that adds, takes away or moves a route, is
+// held, saying so.
 func TestAgentDeployChangingExposureOrScheduleIsHeld(t *testing.T) {
 	f := newFixture(t, time.Second)
 	const job = "\njobs:\n  wipe:\n    service: api\n    command: [rake, wipe]\n    schedule: \"0 4 1 1 *\"\n"
-	base := galerieSpec(t) + job
+	base := "version: 2\n" + galerieSpec(t) + job
 	const expose = "    expose:\n      port: 80\n      domain: galerie.example.net\n"
 	if !strings.Contains(base, expose) {
 		t.Fatal("galerie spec exposes no port 80")
@@ -185,12 +187,54 @@ func TestAgentDeployChangingExposureOrScheduleIsHeld(t *testing.T) {
 		"a schedule":   {strings.Replace(base, `"0 4 1 1 *"`, `"* * * * *"`, 1), "job `wipe` changes (schedule to `* * * * *`)"},
 		"a timezone":   {strings.Replace(base, `"0 4 1 1 *"`, "\"0 4 1 1 *\"\n    timezone: Pacific/Kiritimati", 1), "job `wipe` changes (timezone)"},
 		"a timeout":    {strings.Replace(base, `"0 4 1 1 *"`, "\"0 4 1 1 *\"\n    timeout: 23h", 1), "job `wipe` changes (timeout)"},
+		"a list added": {strings.Replace(base, expose, expose+"      allow:\n        - ips: [203.0.113.0/24]\n", 1),
+			"`caddy`: everybody not in this list is cut off, live users included: it admits only requests from `203.0.113.0/24`"},
 	} {
 		r := deploy(c.spec)
 		if !r.Risky || !strings.Contains(holdSummary(r), c.says) {
 			t.Errorf("%s: %v %q, want %q", what, r.Risky, holdSummary(r), c.says)
 		}
 	}
+	// A list widened, narrowed or taken away.
+	listed := func(ranges string) string {
+		return strings.Replace(base, expose, expose+"      allow:\n        - ips: ["+ranges+"]\n", 1)
+	}
+	if _, err := f.owner.Deploy(context.Background(), "galerie", listed("203.0.113.0/24, 198.51.100.0/24"), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+	if r := deploy(listed("203.0.113.0/24, 198.51.100.0/24")); r.Risky {
+		t.Errorf("the same list: risky (%s)", r.Summary)
+	}
+	for what, c := range map[string]struct{ spec, says string }{
+		"widened":    {listed("203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24"), "`caddy`: admits requests from `192.0.2.0/24`"},
+		"narrowed":   {listed("203.0.113.0/24"), "`caddy`: no longer admits requests from `198.51.100.0/24`"},
+		"taken away": {base, "`caddy`: opens it to everybody: anyone may reach it, not only requests from `203.0.113.0/24`, `198.51.100.0/24`"},
+	} {
+		r := deploy(c.spec)
+		if !r.Risky || !strings.Contains(holdSummary(r), c.says) {
+			t.Errorf("a list %s: %v %q, want %q", what, r.Risky, holdSummary(r), c.says)
+		}
+	}
+	if _, err := f.owner.Deploy(context.Background(), "galerie", base, galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+
+	// A route added, taken away or moved, by the agent of an operator.
+	g, _, op := routeBox(t)
+	for what, c := range map[string]struct{ spec, says string }{
+		"added": {routedSpec("back.example.com", 9100) + "  admin:\n    domain: admin.example.com\n    port: 9200\n",
+			"route `admin` reaches port `9200` of the ingress host at `admin.example.com`, for everybody"},
+		"taken away": {"name: office\nservices: {}\n", "route `back` to port `9100` goes, and its domain `back.example.com`"},
+		"moved":      {routedSpec("back.example.com", 9300), "route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host"},
+	} {
+		r := assess(t, g, op, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", pathOf("app", "office"), nil, DeployRequest{Spec: c.spec}))
+		if !r.Risky || !strings.Contains(holdSummary(r), c.says) {
+			t.Errorf("a route %s: %v %q, want %q", what, r.Risky, holdSummary(r), c.says)
+		}
+	}
+
 	// Keeping fewer paths is no risk.
 	if _, err := f.owner.Deploy(context.Background(), "galerie", strings.Replace(base, expose, expose+"      log_paths: true\n", 1), galerieImages); err != nil {
 		t.Fatal(err)

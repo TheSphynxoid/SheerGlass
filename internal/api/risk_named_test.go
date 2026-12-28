@@ -24,7 +24,9 @@ type namedCase struct {
 // or the mute that the test made.
 var namedCases = map[string][]namedCase{
 	"Deploy": {{path: pathOf("app", "galerie"), body: DeployRequest{Spec: "name: galerie\nservices:\n  web:\n    image: acme/web:2\n    expose: {port: 80}\n  caddy:\n    image: caddy:2\n    expose: {port: 80}\n"},
-		want: "deploy `galerie`, which takes away"}},
+		want: "deploy `galerie`, which takes away"}, {path: pathOf("app", "galerie"), body: DeployRequest{Spec: "version: 2\nname: galerie\nservices:\n  web:\n    image: acme/web:2\n    expose: {port: 80}\n  caddy:\n    image: caddy:2\n    expose: {port: 80, domain: galerie.example.net, allow: [{ips: [203.0.113.0/24]}]}\n"},
+		// A line of its own, which a first list on a served service is.
+		want: "\n`caddy`: everybody not in this list is cut off"}},
 	"Redeploy":           nil, // judged as a deploy is (deployRisk)
 	"StartRun":           {{path: pathOf("app", "galerie"), body: RunRequest{Service: "api", Command: []string{"x"}}, want: "run a command in `galerie/api` that has not run before"}},
 	"SetEnv":             {{path: pathOf("app", "galerie", "name", "web.API_URL"), body: ValueRequest{Value: "x"}, want: "set the env variable `web.API_URL` of `galerie`"}},
@@ -164,7 +166,10 @@ func TestEverySummaryNamesWhatItChanges(t *testing.T) {
 				continue
 			}
 			got, _, _ := strings.Cut(holdSummary(r), "\n")
-			if !r.Risky || !strings.HasPrefix(got, c.want) {
+			if strings.HasPrefix(c.want, "\n") {
+				got = holdSummary(r)
+			}
+			if !r.Risky || !strings.HasPrefix(got, c.want) && !(strings.HasPrefix(c.want, "\n") && strings.Contains(got, c.want)) {
 				t.Errorf("%s: risky %v, %q\nwant %q", method, r.Risky, got, c.want)
 			}
 		}
@@ -241,6 +246,9 @@ func TestImpossibleRequestIsNotHeld(t *testing.T) {
 		{"PUT", "/v1/apps/shop/access/web", ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{"0.0.0.0/0"}}}}, "is every address"},
 		{"PUT", "/v1/apps/shop/access/web", ServiceAccessRequest{Everybody: true, Allow: []AccessEntry{{IPs: []string{"203.0.113.0/24"}}}}, "not both"},
 		{"POST", "/v1/notify/mutes", MuteRequest{Kind: "nothing"}, "unknown notification kind"},
+		// An app with routes, whose deploy no approval of a person who is no
+		// operator lets through.
+		{"POST", "/v1/apps/office/deploy", DeployRequest{Spec: routedSpec("back.example.com", 9100)}, "its person is no operator"},
 		// What no node takes, which would stop its node's whole assignment.
 		{"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: with("    env:\n", "    env:\n      NUL: \"v4lue\\0\"\n")}, "holds a NUL byte"},
 		{"PUT", "/v1/apps/shop/env/web.A", ValueRequest{Value: "v4lue\x00"}, "NUL byte"},

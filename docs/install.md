@@ -1479,7 +1479,8 @@ routes:
 `sg-caddy` dials sg-edge's gateway (as the ingress node reported it) at that
 port, never loopback, a container or another node, and checks the route's
 `allow` list as it does a service's. Only an operator deploys an app with
-`routes` (an agent's needs an operator's approval), changes its routes or
+`routes` (an agent's is held for its person's approval, and refused at once
+when that person is no operator), changes its routes or
 takes them away, only in the box's organisation, and such an app is not
 moved to another one. A route never reaches a port of SheerGlass's own
 (`listen`, `public_listen`, `ingress.verify_port`, `ingress.local_port`,
