@@ -587,7 +587,10 @@ func TestCaddyTailnetOnlyFromItsNamespace(t *testing.T) {
 			outside = append(outside, netip.AddrPortFrom(a, p).String())
 		}
 	}
-	noneMade(t, "an app's container", r.dial(r.upstream, false, dialReq{To: append(slices.Clone(outside), r.tailCaddy()+":8443")}))
+	// An app's container (the test's own: an exec in the rig's app runs
+	// the app again, its env inherited).
+	appC := r.outsider("appc", []string{r.appNet}, nil)
+	noneMade(t, "an app's container", r.dial(appC, true, dialReq{To: append(slices.Clone(outside), r.tailCaddy()+":8443")}))
 	noneMade(t, "the client on sg-edge", r.dial(r.clientName, false, dialReq{To: outside}))
 	host := r.outsider("host", []string{"host"}, nil)
 	noneMade(t, "the host", r.dial(host, true, dialReq{To: append(slices.Clone(outside), tailListen)}))

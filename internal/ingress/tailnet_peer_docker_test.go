@@ -289,6 +289,8 @@ func (r *rig) fromPeer(in string, box netip.Addr, host string, headers ...[2]str
 func TestTailnetPeerEndToEnd(t *testing.T) {
 	r := newRig(t)
 	r.pulled(settings.DefaultTailnetImage)
+	// The rig's networks first: Headscale is on its sg-edge.
+	r.apply(r.allowAssignment([]ingress.Route{r.route("open.example.test")}))
 	keys := r.startHeadscale("box", "alice")
 	a := r.realTailnetAssignment(keys[0])
 	r.apply(a)
