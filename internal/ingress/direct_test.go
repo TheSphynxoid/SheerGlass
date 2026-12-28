@@ -375,7 +375,7 @@ func TestDirectCaddyConfigGolden(t *testing.T) {
 	}
 }
 
-// With a caddy binary on the path, both generated configs validate. CI's
+// With a caddy binary on the path, every generated config validates. CI's
 // docker job puts the one of the ingress's image there, and sets
 // SG_NEED_CADDY so that this fails rather than skips without it.
 func TestCaddyValidateGeneratedConfigs(t *testing.T) {
@@ -410,8 +410,18 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// sg-caddytailnet with its internal CA (DNS-01 needs a Caddy with the
+	// Cloudflare module, which the stock image lacks), and with no route.
+	tail, err := CaddyTailnetConfig(tailRoutes(t), tailFrom, tailAt, testVerifier, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tailNone, err := CaddyTailnetConfig(nil, tailFrom, tailAt, testVerifier, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, b := range map[string][]byte{"tunnel.json": tun, "direct.json": pub, "allow.json": allow,
-		"direct-apps.json": pubApps, "allow-direct.json": allowDirect} {
+		"direct-apps.json": pubApps, "allow-direct.json": allowDirect, "tailnet.json": tail, "tailnet-none.json": tailNone} {
 		if out, err := exec.Command(bin, "validate", "--config", write(name, b)).CombinedOutput(); err != nil {
 			t.Errorf("caddy validate %s: %v\n%s", name, err, out)
 		}

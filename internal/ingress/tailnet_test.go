@@ -1,0 +1,511 @@
+package ingress
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+const (
+	tailSubnet  = "10.254.253.0/29"
+	tailKey     = "tskey-auth-kTestOnly0123456789-abcdefghijklmnop"
+	tailCFToken = "cf-tailnet-t0ken-value"
+	tailZone    = "example.net"
+)
+
+var (
+	tailFrom = netip.MustParseAddr("10.254.253.2")
+	tailAt   = netip.MustParseAddr("10.254.253.3")
+)
+
+func tailAllowOf(t *testing.T, domain string, l ...spec.AllowEntry) *Allow {
+	t.Helper()
+	a, err := NewTailnetAllow(domain, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// tailRoutes are a route for each shape a list on the tailnet has, and
+// routes the tailnet edge must not serve: one without a list, one whose
+// list has no tailnet entry, and one with its public edge's list.
+func tailRoutes(t *testing.T) []Route {
+	t.Helper()
+	r := func(domain string, l ...spec.AllowEntry) Route {
+		return Route{Domain: domain, Upstream: "sg-shop-web:8080", Allow: tailAllowOf(t, domain, l...)}
+	}
+	mixed := r("mixed.example.net",
+		spec.AllowEntry{Tailnet: true, TailnetTags: []string{"tag:ci"}},
+		spec.AllowEntry{IPs: []string{"100.64.0.0/24"}},
+		spec.AllowEntry{Token: "OPS_GATE"},
+		spec.AllowEntry{Tailnet: true, Token: "TAIL_GATE", Header: "x-tail"})
+	mixed.Fallback = "sg-shop-web-old:8080"
+	mixed.LogPaths = true
+	return []Route{
+		r("tail.example.net", spec.AllowEntry{Tailnet: true}),
+		mixed,
+		r("token.example.test", spec.AllowEntry{Tailnet: true, Token: "TAIL_GATE"}),
+		r("ips.example.net", spec.AllowEntry{Tailnet: true, IPs: []string{"100.64.0.0/24"}}),
+		{Domain: "open.example.net", Upstream: "sg-open-web:80"},
+		{Domain: "pub.example.net", Upstream: "sg-pub-web:80", Allow: allowOf(t, "pub.example.net", spec.AllowEntry{IPs: []string{"198.51.100.0/24"}})},
+		{Domain: "edge.example.net", Upstream: "sg-edge-web:80", Allow: allowOf(t, "edge.example.net", spec.AllowEntry{Tailnet: true}, spec.AllowEntry{Token: "OPS_GATE"})},
+	}
+}
+
+func tailConfig(t *testing.T, routes []Route, dns01 ...string) []byte {
+	t.Helper()
+	b, err := CaddyTailnetConfig(routes, tailFrom, tailAt, testVerifier, dns01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func tailEntry() TailnetEntry {
+	return TailnetEntry{AuthKey: tailKey, Hostname: "sheerglass-box", Image: "tailscale/tailscale:v1.104.7", Subnet: tailSubnet, Verifier: testVerifier}
+}
+
+func tailPlatform(t *testing.T, e TailnetEntry, appNets ...string) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec) {
+	t.Helper()
+	cs, ns, vs, err := TailnetPlatform("default", "d-1", e, tailRoutes(t), appNets, "caddy:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs, ns, vs
+}
+
+func TestTailnetAddresses(t *testing.T) {
+	ts, c, err := TailnetAddresses(tailSubnet)
+	if err != nil || ts != tailFrom || c != tailAt {
+		t.Errorf("TailnetAddresses = %s, %s, %v", ts, c, err)
+	}
+	for _, bad := range []string{"", "10.254.253.0/28", "10.254.253.0/30", "fd00::/125", "10.254.253.4/29", "nonsense"} {
+		if _, _, err := TailnetAddresses(bad); err == nil {
+			t.Errorf("%q is taken", bad)
+		}
+	}
+}
+
+// Serve forwards raw TCP on 443 to sg-caddytailnet with PROXY v2, and
+// nothing else: no Web handler, no Funnel, no other port.
+func TestServeConfigNeverFunnel(t *testing.T) {
+	b := ServeConfig(tailAt)
+	golden := sourcePath(t, "testdata/serve.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b, want) {
+		t.Errorf("serve config differs from %s:\n%s", golden, b)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 1 || m["TCP"] == nil {
+		t.Errorf("the serve config holds %v, want TCP alone", m)
+	}
+	for _, k := range []string{"AllowFunnel", "Web", "Services", "Foreground", "ETag"} {
+		if strings.Contains(string(b), k) {
+			t.Errorf("the serve config names %s", k)
+		}
+	}
+}
+
+func TestServeConfigForwardsOnly443(t *testing.T) {
+	var m struct {
+		TCP map[string]map[string]any `json:"TCP"`
+	}
+	if err := json.Unmarshal(ServeConfig(tailAt), &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.TCP) != 1 || m.TCP["443"] == nil {
+		t.Fatalf("ports %v, want 443 alone", m.TCP)
+	}
+	h := m.TCP["443"]
+	if len(h) != 2 || h["TCPForward"] != "10.254.253.3:8443" || h["ProxyProtocol"] != float64(2) {
+		t.Errorf("443 = %v, want a TCP forward to 10.254.253.3:8443 with PROXY v2 alone", h)
+	}
+}
+
+// The pair holds no port, capability, device or Docker socket, and
+// sg-tailnet is on its own network alone, at its pinned address, with
+// nothing in its environment that opens a listener (its netstack reaches
+// 127.0.0.1) and no log shipped to Tailscale.
+func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
+	cs, ns, vs := tailPlatform(t, tailEntry(), "sg-shop-net")
+	if len(cs) != 2 || cs[0].Name != TailnetName || cs[1].Name != CaddyTailnetName {
+		t.Fatalf("containers %v", names(cs))
+	}
+	for _, c := range cs {
+		if len(c.Ports) != 0 {
+			t.Errorf("%s publishes %v", c.Name, c.Ports)
+		}
+		if c.Health != nil {
+			t.Errorf("%s has a health check: %+v", c.Name, c.Health)
+		}
+		for _, m := range c.Mounts {
+			if m.HostPath != "" || m.Volume == "" || strings.Contains(m.ContainerPath, "docker.sock") || strings.HasPrefix(m.ContainerPath, "/dev") {
+				t.Errorf("%s mounts %+v", c.Name, m)
+			}
+			if !slices.ContainsFunc(vs, func(v model.VolumeSpec) bool { return v.Name == m.Volume }) {
+				t.Errorf("%s mounts %s, which is no volume of the pair", c.Name, m.Volume)
+			}
+		}
+		raw, _ := json.Marshal(c)
+		for _, s := range []string{"docker.sock", "/dev/net/tun", "NET_ADMIN", "privileged"} {
+			if strings.Contains(string(raw), s) {
+				t.Errorf("%s names %s", c.Name, s)
+			}
+		}
+		if c.Labels["sheerglass.managed"] != "true" || c.Labels["sheerglass.app"] != PlatformApp {
+			t.Errorf("%s labels %v", c.Name, c.Labels)
+		}
+	}
+	ts := cs[0]
+	if !slices.Equal(ts.Networks, []string{TailnetNetwork}) || ts.IPv4[TailnetNetwork] != tailFrom.String() || len(ts.IPv4) != 1 {
+		t.Errorf("sg-tailnet is on %v at %v", ts.Networks, ts.IPv4)
+	}
+	want := map[string]string{
+		"TS_USERSPACE": "true", "TS_AUTH_ONCE": "true", "TS_NO_LOGS_NO_SUPPORT": "true",
+		"TS_STATE_DIR": "/var/lib/tailscale", "TS_SOCKET": "/run/sg/" + TailnetSocket,
+		"TS_SERVE_CONFIG": TailnetServePath, "TS_HOSTNAME": "sheerglass-box",
+		// Each that would open a listener, off.
+		"TS_ENABLE_HEALTH_CHECK": "false", "TS_ENABLE_METRICS": "false", "TS_LOCAL_ADDR_PORT": "",
+		"TS_HEALTHCHECK_ADDR_PORT": "", "TS_SOCKS5_SERVER": "", "TS_OUTBOUND_HTTP_PROXY_LISTEN": "",
+		"TS_AUTHKEY": tailKey,
+	}
+	for k, v := range want {
+		if got, ok := ts.Env[k]; !ok || got != v {
+			t.Errorf("sg-tailnet's %s = %q (set %v), want %q", k, got, ok, v)
+		}
+	}
+	for k := range ts.Env {
+		if _, ok := want[k]; !ok {
+			t.Errorf("sg-tailnet's env has %s", k)
+		}
+	}
+	if _, ok := ts.Env["TS_EXTRA_ARGS"]; ok {
+		t.Error("TS_EXTRA_ARGS without a control server")
+	}
+	if !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool {
+		return m.Volume == TailnetStateVolume && m.ContainerPath == "/var/lib/tailscale"
+	}) || !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool { return m.Volume == TailnetRunVolume && m.ContainerPath == "/run/sg" }) {
+		t.Errorf("sg-tailnet mounts %+v", ts.Mounts)
+	}
+	if len(ts.Files) != 1 || ts.Files[0].Path != TailnetServePath || !ts.Files[0].Reload || !bytes.Equal(ts.Files[0].Content, ServeConfig(tailAt)) {
+		t.Errorf("sg-tailnet's files %+v", ts.Files)
+	}
+	ct := cs[1]
+	if !slices.Equal(ct.Networks, []string{TailnetNetwork, EdgeNetwork, "sg-shop-net"}) || len(ct.IPv4) != 1 || ct.IPv4[TailnetNetwork] != tailAt.String() {
+		t.Errorf("sg-caddytailnet is on %v at %v", ct.Networks, ct.IPv4)
+	}
+	if ct.Image != "caddy:2" || len(ct.Env) != 0 {
+		t.Errorf("sg-caddytailnet runs %s with %v", ct.Image, ct.Env)
+	}
+	if len(ns) != 1 || ns[0].Name != TailnetNetwork || ns[0].IPv4Subnet != tailSubnet || ns[0].IPv4Range != "10.254.253.4/30" {
+		t.Errorf("networks %+v", ns)
+	}
+	// With a control server, it alone is added.
+	e := tailEntry()
+	e.ControlURL = "https://hs.example.net"
+	cs2, _, _ := tailPlatform(t, e)
+	if got := cs2[0].Env["TS_EXTRA_ARGS"]; got != "--login-server=https://hs.example.net" {
+		t.Errorf("TS_EXTRA_ARGS = %q", got)
+	}
+}
+
+func names(cs []model.Container) []string {
+	var out []string
+	for _, c := range cs {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+// The auth key is in sg-tailnet's env alone, marked secret (so sealed to a
+// keyed node and outside the hash), and the Cloudflare token in
+// sg-caddytailnet's alike; neither is in a file, a label, the other
+// container or an error.
+func TestTailnetKeyOnlyInEnv(t *testing.T) {
+	e := tailEntry()
+	e.DNS01, e.CFToken, e.DNS01Zone = true, tailCFToken, tailZone
+	cs, ns, vs := tailPlatform(t, e)
+	if !slices.Equal(cs[0].SecretEnv, []string{"TS_AUTHKEY"}) || cs[0].Env["TS_AUTHKEY"] != tailKey {
+		t.Errorf("sg-tailnet SecretEnv %v", cs[0].SecretEnv)
+	}
+	if !slices.Equal(cs[1].SecretEnv, []string{CFTokenEnv}) || cs[1].Env[CFTokenEnv] != tailCFToken {
+		t.Errorf("sg-caddytailnet SecretEnv %v", cs[1].SecretEnv)
+	}
+	for _, secret := range []string{tailKey, tailCFToken} {
+		raw, _ := json.Marshal(struct {
+			C []model.Container
+			N []model.NetworkSpec
+			V []model.VolumeSpec
+		}{cs, ns, vs})
+		if n := strings.Count(string(raw), secret); n != 1 {
+			t.Errorf("a secret is in the pair %d times, want once (its env)", n)
+		}
+		for _, c := range cs {
+			for _, f := range c.Files {
+				if bytes.Contains(f.Content, []byte(secret)) {
+					t.Errorf("%s's file %s holds a secret", c.Name, f.Path)
+				}
+			}
+		}
+	}
+	// A change of either changes its container's hash, and nothing else's.
+	e2 := e
+	e2.AuthKey = tailKey + "x"
+	cs2, _, _ := tailPlatform(t, e2)
+	if cs2[0].ConfigHash == cs[0].ConfigHash || cs2[1].ConfigHash != cs[1].ConfigHash {
+		t.Error("a new key does not recreate sg-tailnet alone")
+	}
+	// Refusals never quote the key, or the control server.
+	bad := []TailnetEntry{
+		{AuthKey: tailKey, Hostname: "Not A Label", Image: "i", Subnet: tailSubnet},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: "10.0.0.0/8"},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, ControlURL: "https://hs.example.net --advertise-exit-node " + tailKey},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, ControlURL: "http://hs.example.net"},
+		{AuthKey: tailKey, Hostname: "h", Image: "", Subnet: tailSubnet},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, DNS01: true},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, DNS01: true, CFToken: tailCFToken},
+		{AuthKey: "", Hostname: "h", Image: "i", Subnet: tailSubnet},
+	}
+	for i, b := range bad {
+		_, _, _, err := TailnetPlatform("default", "d-1", b, tailRoutes(t), nil, "caddy:2")
+		if err == nil {
+			t.Errorf("entry %d is taken", i)
+			continue
+		}
+		if strings.Contains(err.Error(), tailKey) || strings.Contains(err.Error(), "hs.example.net") || strings.Contains(err.Error(), tailCFToken) {
+			t.Errorf("entry %d: %v", i, err)
+		}
+	}
+}
+
+// sg-caddytailnet serves the routes whose list has a tailnet entry, and no
+// other: not a route without a list, nor one whose list has none, nor the
+// public edge's list of a route (which never holds a tailnet entry).
+func TestCaddyTailnetServesOnlyTailnetRoutes(t *testing.T) {
+	b := tailConfig(t, tailRoutes(t))
+	for _, s := range []string{"open.example.net", "sg-open-web", "pub.example.net", "sg-pub-web", "edge.example.net", "sg-edge-web"} {
+		if strings.Contains(string(b), s) {
+			t.Errorf("sg-caddytailnet serves %s:\n%s", s, b)
+		}
+	}
+	srv := tailServer(t, b)
+	want := []string{"tail.example.net", "mixed.example.net", "token.example.test", "ips.example.net"}
+	if got := srv["tls_connection_policies"].([]any)[0].(map[string]any)["match"].(map[string]any)["sni"]; !jsonEq(got, want) {
+		t.Errorf("sni %v, want %v", got, want)
+	}
+	// NewTailnetAllow makes no list of one that has no tailnet entry.
+	if a, err := NewTailnetAllow("pub.example.net", []spec.AllowEntry{{IPs: []string{"198.51.100.0/24"}}}); a != nil || err != nil {
+		t.Errorf("a list without tailnet = %+v, %v", a, err)
+	}
+	if a, err := NewTailnetAllow("x.example.net", nil); a != nil || err != nil {
+		t.Errorf("no list = %+v, %v", a, err)
+	}
+	// A closed route, or one whose list needs a verifier there is none of,
+	// is the fixed 403 alone.
+	rs := []Route{{Domain: "tail.example.net", Upstream: "sg-a:80", Allow: tailAllowOf(t, "tail.example.net", spec.AllowEntry{Tailnet: true}), Closed: true}}
+	c, err := CaddyTailnetConfig(rs, tailFrom, tailAt, "", nil)
+	if err != nil || strings.Contains(string(c), "sg-a:80") || !strings.Contains(string(c), `"Forbidden\n"`) {
+		t.Errorf("a closed route: %v\n%s", err, c)
+	}
+	rs[0].Closed = false
+	if c, err = CaddyTailnetConfig(rs, tailFrom, tailAt, "", nil); err != nil || strings.Contains(string(c), "sg-a:80") {
+		t.Errorf("a tailnet list without a verifier: %v\n%s", err, c)
+	}
+	// Nothing to serve is a config that serves nothing.
+	if c, err = CaddyTailnetConfig(nil, tailFrom, tailAt, testVerifier, nil); err != nil || strings.Contains(string(c), "reverse_proxy") {
+		t.Errorf("no route: %v\n%s", err, c)
+	}
+}
+
+func tailServer(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	srvs := decodeCfg(t, b)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
+	if len(srvs) != 1 {
+		t.Fatalf("%d servers", len(srvs))
+	}
+	return srvs[tailnetServer].(map[string]any)
+}
+
+// The listener is the pinned address alone (never every network Caddy
+// joins), its PROXY wrapper takes a header from sg-tailnet only and comes
+// before TLS, and a request whose peer is no tailnet address is refused
+// before any route: the wrapper lets a connection without a header
+// through under its own address.
+func TestCaddyTailnetListener(t *testing.T) {
+	srv := tailServer(t, tailConfig(t, tailRoutes(t)))
+	if got := srv["listen"]; !jsonEq(got, []string{"10.254.253.3:8443"}) {
+		t.Errorf("listen %v", got)
+	}
+	wantWrap := []any{
+		map[string]any{"wrapper": "proxy_protocol", "timeout": "5s", "allow": []string{"10.254.253.2/32"}, "fallback_policy": "reject"},
+		map[string]any{"wrapper": "tls"},
+	}
+	if got := srv["listener_wrappers"]; !jsonEq(got, wantWrap) {
+		t.Errorf("listener_wrappers %v", got)
+	}
+	if got := srv["protocols"]; !jsonEq(got, []string{"h1", "h2"}) {
+		t.Errorf("protocols %v", got)
+	}
+	if srv["trusted_proxies"] != nil || srv["client_ip_headers"] != nil {
+		t.Error("sg-caddytailnet trusts a proxy")
+	}
+	if got := srv["automatic_https"]; !jsonEq(got, map[string]any{"disable_redirects": true}) {
+		t.Errorf("automatic_https %v: a redirect server would listen on :80", got)
+	}
+	routes := srv["routes"].([]any)
+	guard := routes[0].(map[string]any)
+	wantGuard := map[string]any{
+		"match":    []any{map[string]any{"not": []any{map[string]any{"remote_ip": map[string]any{"ranges": tailnetRanges}}}}},
+		"handle":   []any{forbidden()},
+		"terminal": true,
+	}
+	if !jsonEq(guard, wantGuard) {
+		t.Errorf("the first route is %v, want the guard", guard)
+	}
+	// Then every Cloudflare header goes: no Cloudflare stands in front.
+	if del := routes[1].(map[string]any)["handle"].([]any)[0].(map[string]any)["request"].(map[string]any)["delete"]; !jsonEq(del, append([]string{"CF-Connecting-IP"}, cloudflareHeaders...)) {
+		t.Errorf("the second route deletes %v", del)
+	}
+}
+
+// The verifier hears of the peer (Sg-Peer), the request came through the
+// entry whatever it says (Sg-Via), and a tailnet entry without a token is
+// asked of it even without a token header.
+func TestCaddyTailnetVerifierCall(t *testing.T) {
+	b := string(tailConfig(t, tailRoutes(t)))
+	for _, s := range []string{`"Sg-Peer": [`, `"{http.request.remote.host}"`, `"sg_via": "entry"`, `"Sg-Token-X-Tail": [`, `"Sg-Token-Authorization": [`} {
+		if !strings.Contains(b, s) {
+			t.Errorf("no %s in\n%s", s, b)
+		}
+	}
+	if strings.Contains(b, `"sg_via": "other"`) {
+		t.Error("a request on the tailnet is told it came from no entry")
+	}
+	only := tailConfig(t, []Route{{Domain: "tail.example.net", Upstream: "sg-a:80", Allow: tailAllowOf(t, "tail.example.net", spec.AllowEntry{Tailnet: true})}})
+	if strings.Contains(string(only), `"header": {`) {
+		t.Errorf("a tailnet entry without a token refuses a request with no token header:\n%s", only)
+	}
+	tok := tailConfig(t, []Route{{Domain: "t.example.net", Upstream: "sg-a:80", Allow: tailAllowOf(t, "t.example.net", spec.AllowEntry{Tailnet: true, Token: "T"})}})
+	if !strings.Contains(string(tok), `"Authorization": []`) {
+		t.Errorf("a token entry asks the verifier without a token:\n%s", tok)
+	}
+}
+
+// The public edge never checks a tailnet entry: sg-caddy (tunnel and
+// direct mode, through which sg-caddypublic hands app domains) answers a
+// list of tailnet entries alone with the fixed 403, and a list built for
+// the tailnet edge, given to it by mistake, closes its route.
+func TestTailnetOnlyListIs403OnTheEdge(t *testing.T) {
+	only := []spec.AllowEntry{{Tailnet: true}, {Tailnet: true, IPs: []string{"203.0.113.0/24"}, Token: "T"}}
+	direct := allowOptions()
+	_, direct.DirectProxy, _ = ProxyAddresses(direct.EdgeSubnet)
+	for name, o := range map[string]CaddyOptions{"tunnel": allowOptions(), "direct": direct} {
+		for kind, a := range map[string]*Allow{"public": allowOf(t, "a.example.net", only...), "tailnet": tailAllowOf(t, "a.example.net", only...)} {
+			b, err := CaddyConfig([]Route{{Domain: "a.example.net", Upstream: "sg-a:80", Allow: a}}, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "sg-a:80") || !strings.Contains(string(b), `"Forbidden\n"`) || strings.Contains(string(b), "203.0.113.0") {
+				t.Errorf("%s, %s list: served\n%s", name, kind, b)
+			}
+		}
+	}
+	// A tailnet entry is never read back from sg-caddy's stored config.
+	if _, err := (allowDecl{Entries: []declEntry{{Slot: -1, Tailnet: true}}}).allow("a.example.net"); err == nil {
+		t.Error("sg-caddy's stored list reads back a tailnet entry")
+	}
+}
+
+func TestCaddyTailnetGolden(t *testing.T) {
+	got := tailConfig(t, tailRoutes(t), "tail.example.net", "mixed.example.net")
+	golden := sourcePath(t, "testdata/caddytailnet.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("caddy config differs from %s (run with -update after checking):\n%s", golden, got)
+	}
+}
+
+// DNS-01 is for the served domains of the token's zone alone; the others
+// take Caddy's internal issuer, and nothing takes a public ACME challenge
+// (no port 80 or 443 reaches sg-caddytailnet from the internet).
+func TestCaddyTailnetIssuers(t *testing.T) {
+	pols := func(b []byte) []any {
+		return decodeCfg(t, b)["apps"].(map[string]any)["tls"].(map[string]any)["automation"].(map[string]any)["policies"].([]any)
+	}
+	all := []string{"tail.example.net", "mixed.example.net", "token.example.test", "ips.example.net"}
+	internal := pols(tailConfig(t, tailRoutes(t)))
+	if len(internal) != 1 || !jsonEq(internal[0], map[string]any{"subjects": all, "issuers": []any{map[string]any{"module": "internal"}}}) {
+		t.Errorf("without DNS-01: %v", internal)
+	}
+	e := tailEntry()
+	e.DNS01, e.CFToken, e.DNS01Zone = true, tailCFToken, tailZone
+	cs, _, _ := tailPlatform(t, e)
+	p := pols(cs[1].Files[0].Content)
+	if len(p) != 2 {
+		t.Fatalf("with DNS-01: %v", p)
+	}
+	dns := p[0].(map[string]any)
+	if !jsonEq(dns["subjects"], []string{"tail.example.net", "mixed.example.net", "ips.example.net"}) ||
+		!strings.Contains(string(cs[1].Files[0].Content), `"api_token": "{env.CF_API_TOKEN}"`) {
+		t.Errorf("DNS-01 policy %v", dns)
+	}
+	if !jsonEq(p[1], map[string]any{"subjects": []string{"token.example.test"}, "issuers": []any{map[string]any{"module": "internal"}}}) {
+		t.Errorf("internal policy %v", p[1])
+	}
+}
+
+// The same input makes the same pair, whatever the order of the app
+// networks; a route change is in the Reload file alone.
+func TestTailnetPlatformDeterministic(t *testing.T) {
+	a, an, av := tailPlatform(t, tailEntry(), "sg-b-net", "sg-a-net", "sg-b-net")
+	b, bn, bv := tailPlatform(t, tailEntry(), "sg-a-net", "sg-b-net")
+	ja, _ := json.Marshal([]any{a, an, av})
+	jb, _ := json.Marshal([]any{b, bn, bv})
+	if !bytes.Equal(ja, jb) {
+		t.Errorf("two makes differ:\n%s\n%s", ja, jb)
+	}
+	for i := range a {
+		if a[i].ConfigHash == "" || a[i].ConfigHash != b[i].ConfigHash {
+			t.Errorf("%s: hashes %q and %q", a[i].Name, a[i].ConfigHash, b[i].ConfigHash)
+		}
+	}
+	fewer, _, _, err := TailnetPlatform("default", "d-1", tailEntry(), tailRoutes(t)[:1], []string{"sg-a-net", "sg-b-net"}, "caddy:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range a {
+		if fewer[i].ConfigHash != a[i].ConfigHash {
+			t.Errorf("%s: a route change changes its hash", a[i].Name)
+		}
+	}
+	if bytes.Equal(fewer[1].Files[0].Content, a[1].Files[0].Content) {
+		t.Error("a route change changes no config")
+	}
+}

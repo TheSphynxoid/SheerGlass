@@ -69,6 +69,10 @@ type AllowRule struct {
 	// never written into Caddy's config, so a rule read back from it
 	// (StoredRoutes) has none.
 	Token string
+	// Tailnet: the request must come from a device of the box's tailnet,
+	// as the verifier tells by WhoIs on sg-tailnet (Sg-Peer). Only a list
+	// of the tailnet edge (NewTailnetAllow, sg-caddytailnet) holds one.
+	Tailnet bool
 }
 
 // NewAllow is the list l of the route routeID as the public edge (sg-caddy,
@@ -81,6 +85,23 @@ type AllowRule struct {
 // entries alone is a list of no entry, which CaddyConfig closes (the fixed
 // 403).
 func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
+	return newAllow(routeID, l, false)
+}
+
+// NewTailnetAllow is the list l of the route routeID as the tailnet edge
+// (sg-caddytailnet) checks it: every entry, a tailnet entry marked Tailnet
+// (with its ranges and its token: the verifier decides it whole). nil when
+// l holds no tailnet entry: the route is not served on the tailnet.
+func NewTailnetAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
+	if !slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return e.Tailnet }) {
+		return nil, nil
+	}
+	return newAllow(routeID, l, true)
+}
+
+// newAllow is l as the public edge (tailnet false: its tailnet entries
+// left out) or the tailnet edge (tailnet true: every entry) checks it.
+func newAllow(routeID string, l []spec.AllowEntry, tailnet bool) (*Allow, error) {
 	if l == nil {
 		return nil, nil
 	}
@@ -99,7 +120,7 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 		}
 		return spec.CanonicalHeader(e.Header)
 	}
-	if slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return !e.Tailnet && e.Token != "" && e.Header == "" }) {
+	if slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return (tailnet || !e.Tailnet) && e.Token != "" && e.Header == "" }) {
 		a.TokenHeaders = []string{"Authorization"}
 	}
 	prefixes, tokens := 0, 0
@@ -107,10 +128,10 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 		// The spec's own rules for each entry were checked above, on what it
 		// would print. A part is named by its place, never its value (a
 		// token's value written as its name is not repeated).
-		if e.Tailnet {
+		if e.Tailnet && !tailnet {
 			continue
 		}
-		rule := AllowRule{Slot: -1}
+		rule := AllowRule{Slot: -1, Tailnet: e.Tailnet}
 		for _, s := range e.IPs {
 			p, err := netip.ParsePrefix(s)
 			if err != nil || p.String() != s {
@@ -131,7 +152,7 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 		a.Entries = append(a.Entries, rule)
 	}
 	for _, e := range l {
-		if h := header(e); e.Tailnet && e.Token != "" && !slices.Contains(a.TokenHeaders, h) && !slices.Contains(a.StripHeaders, h) {
+		if h := header(e); !tailnet && e.Tailnet && e.Token != "" && !slices.Contains(a.TokenHeaders, h) && !slices.Contains(a.StripHeaders, h) {
 			a.StripHeaders = append(a.StripHeaders, h)
 		}
 	}
@@ -145,9 +166,22 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 }
 
 // NeedsVerifier reports whether some entry of a is decided by the verifier:
-// one with a token.
+// one with a token or tailnet.
 func (a *Allow) NeedsVerifier() bool {
-	return a != nil && slices.ContainsFunc(a.Entries, func(r AllowRule) bool { return r.Slot >= 0 })
+	return a != nil && slices.ContainsFunc(a.Entries, func(r AllowRule) bool { return r.Slot >= 0 || r.Tailnet })
+}
+
+// HasTailnet reports whether some entry of a is a tailnet entry: a is a
+// list of the tailnet edge (NewTailnetAllow).
+func (a *Allow) HasTailnet() bool {
+	return a != nil && slices.ContainsFunc(a.Entries, func(r AllowRule) bool { return r.Tailnet })
+}
+
+// tokenFree reports whether some entry the verifier decides holds without
+// a token (a tailnet entry without one): the verifier is then asked of a
+// request that carries no token header too.
+func (a *Allow) tokenFree() bool {
+	return slices.ContainsFunc(a.Entries, func(r AllowRule) bool { return r.Tailnet && r.Slot < 0 })
 }
 
 // check reports why a is not a list CaddyConfig writes for domain, nil when
@@ -185,7 +219,7 @@ func (a *Allow) check(domain string) error {
 	}
 	prefixes := 0
 	for i, r := range a.Entries {
-		if len(r.Prefixes) == 0 && r.Slot < 0 {
+		if len(r.Prefixes) == 0 && r.Slot < 0 && !r.Tailnet {
 			return fmt.Errorf("entry %d of its list holds no condition", i)
 		}
 		if r.Slot < -1 || r.Slot >= len(a.TokenHeaders) {
@@ -218,14 +252,15 @@ type allowDecl struct {
 }
 
 type declEntry struct {
-	IPs  []string `json:"ips,omitempty"`
-	Slot int      `json:"slot"`
+	IPs     []string `json:"ips,omitempty"`
+	Slot    int      `json:"slot"`
+	Tailnet bool     `json:"tailnet,omitempty"`
 }
 
 func (a *Allow) decl() allowDecl {
 	d := allowDecl{Headers: slices.Clone(a.TokenHeaders)}
 	for _, r := range a.Entries {
-		e := declEntry{Slot: r.Slot}
+		e := declEntry{Slot: r.Slot, Tailnet: r.Tailnet}
 		for _, p := range r.Prefixes {
 			e.IPs = append(e.IPs, p.String())
 		}
@@ -234,13 +269,17 @@ func (a *Allow) decl() allowDecl {
 	return d
 }
 
-// allow is the list d declares for routeID.
+// allow is the list d declares for routeID, as sg-caddy's stored config
+// holds it: never a tailnet entry, which the public edge does not check.
 func (d allowDecl) allow(routeID string) (*Allow, error) {
 	a := &Allow{RouteID: routeID}
 	if len(d.Headers) > 0 {
 		a.TokenHeaders = slices.Clone(d.Headers)
 	}
 	for _, e := range d.Entries {
+		if e.Tailnet {
+			return nil, errors.New("its list has a tailnet entry, which the public edge never checks")
+		}
 		r := AllowRule{Slot: e.Slot}
 		for _, s := range e.IPs {
 			p, err := netip.ParsePrefix(s)
@@ -363,48 +402,6 @@ func listRoutes(r Route, proxy map[string]any, trust edgeTrust, verifier string)
 		})
 	}
 	if a.NeedsVerifier() {
-		set := map[string]any{
-			"Sg-Route":  []string{a.RouteID},
-			"Sg-Via":    []string{"{http.vars." + viaVar + "}"},
-			"Sg-Client": []string{"{http.vars.client_ip}"},
-			// Present and empty: Go's client then sends no User-Agent of
-			// its own.
-			"User-Agent": []string{""},
-		}
-		// By the header's name, not its place: the verifier reads a token
-		// as the header it came in whichever config (an old one, during an
-		// apply) sent it.
-		for _, h := range a.TokenHeaders {
-			set["Sg-Token-"+h] = []string{"{http.request.header." + h + "}"}
-		}
-		check := map[string]any{
-			"handler":   "reverse_proxy",
-			"upstreams": []any{map[string]any{"dial": verifier}},
-			// GET: Caddy sends no body upstream, and the app's proxy reads
-			// it whole afterwards. The ? is an empty query: without one
-			// Caddy keeps the client's (a token in it, say).
-			"rewrite": map[string]any{"method": "GET", "uri": VerifierPath + "?"},
-			// "*" is deleted before the set: every header of the client's
-			// and Caddy's own X-Forwarded-* go, the listed ones come.
-			"headers": map[string]any{"request": map[string]any{
-				"delete": []string{"*"},
-				"set":    set,
-			}},
-			"transport": map[string]any{
-				"protocol":                "http",
-				"dial_timeout":            verifyDialTimeout,
-				"response_header_timeout": verifyHeaderTimeout,
-				"compression":             false, // no Accept-Encoding either
-			},
-			"load_balancing": map[string]any{"try_duration": verifyTryDuration, "try_interval": verifyTryInterval},
-			"handle_response": []any{
-				map[string]any{
-					"match":  map[string]any{"status_code": []int{200}},
-					"routes": []any{map[string]any{"handle": []any{map[string]any{"handler": "vars", verifyVar: "0"}, proxy}}},
-				},
-				map[string]any{"routes": []any{map[string]any{"handle": []any{forbidden()}}}},
-			},
-		}
 		out = append(out, map[string]any{
 			"match": []any{map[string]any{"host": []string{r.Domain}}},
 			"handle": []any{map[string]any{"handler": "subroute", "routes": []any{
@@ -414,12 +411,65 @@ func listRoutes(r Route, proxy map[string]any, trust edgeTrust, verifier string)
 					"handle": []any{map[string]any{"handler": "vars", viaVar: "entry"}},
 				},
 				noTokenRoute(a),
-				map[string]any{"handle": []any{check}},
+				map[string]any{"handle": []any{verifierCheck(a, proxy, verifier, false)}},
 			}}},
 			"terminal": true,
 		})
 	}
 	return append(out, closedRoute(r.Domain))
+}
+
+// verifierCheck is the subrequest that asks the verifier at verifier of
+// a request to a's route, then proxies it to the app (proxy) on a 200 and
+// answers anything else with the fixed 403. With peer (the tailnet edge)
+// it tells the verifier the peer's address too (Sg-Peer), the address of
+// the tailnet device that sent the request.
+func verifierCheck(a *Allow, proxy map[string]any, verifier string, peer bool) map[string]any {
+	set := map[string]any{
+		"Sg-Route":  []string{a.RouteID},
+		"Sg-Via":    []string{"{http.vars." + viaVar + "}"},
+		"Sg-Client": []string{"{http.vars.client_ip}"},
+		// Present and empty: Go's client then sends no User-Agent of
+		// its own.
+		"User-Agent": []string{""},
+	}
+	// By the header's name, not its place: the verifier reads a token
+	// as the header it came in whichever config (an old one, during an
+	// apply) sent it.
+	for _, h := range a.TokenHeaders {
+		set["Sg-Token-"+h] = []string{"{http.request.header." + h + "}"}
+	}
+	if peer {
+		set["Sg-Peer"] = []string{"{http.request.remote.host}"}
+	}
+	return map[string]any{
+		"handler":   "reverse_proxy",
+		"upstreams": []any{map[string]any{"dial": verifier}},
+		// GET: Caddy sends no body upstream, and the app's proxy reads
+		// it whole afterwards. The ? is an empty query: without one
+		// Caddy keeps the client's (a token in it, say).
+		"rewrite": map[string]any{"method": "GET", "uri": VerifierPath + "?"},
+		// "*" is deleted before the set: every header of the client's
+		// and Caddy's own X-Forwarded-* go, the listed ones come.
+		"headers": map[string]any{"request": map[string]any{
+			"delete": []string{"*"},
+			"set":    set,
+		}},
+		"transport": map[string]any{
+			"protocol":                "http",
+			"dial_timeout":            verifyDialTimeout,
+			"response_header_timeout": verifyHeaderTimeout,
+			"compression":             false, // no Accept-Encoding either
+		},
+		"load_balancing": map[string]any{"try_duration": verifyTryDuration, "try_interval": verifyTryInterval},
+		"handle_response": []any{
+			map[string]any{
+				"match":  map[string]any{"status_code": []int{200}},
+				"routes": []any{map[string]any{"handle": []any{map[string]any{"handler": "vars", verifyVar: "0"}, proxy}}},
+			},
+			map[string]any{"routes": []any{map[string]any{"handle": []any{forbidden()}}}},
+		},
+	}
 }
 
 // notInside is an ips matcher's not: a client address that is an entry
@@ -473,6 +523,9 @@ func closedRoute(domain string) map[string]any {
 func (a *Allow) buildable(domain, verifier string) error {
 	if err := a.check(domain); err != nil {
 		return err
+	}
+	if a.HasTailnet() {
+		return errors.New("its list has a tailnet entry, which only sg-caddytailnet checks")
 	}
 	if a.NeedsVerifier() && verifier == "" {
 		return errors.New("its list has a token, and there is no verifier to check it")

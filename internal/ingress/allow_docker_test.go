@@ -226,6 +226,10 @@ type fakeEntry struct {
 	Header   string   `json:"header"`
 	Bearer   bool     `json:"bearer,omitempty"`
 	Token    string   `json:"token,omitempty"`
+	// Tailnet: the peer (Sg-Peer, through the entry) is one of Peers, the
+	// tailnet's devices as WhoIs would tell them.
+	Tailnet bool     `json:"tailnet,omitempty"`
+	Peers   []string `json:"peers,omitempty"`
 }
 
 // verifierSaw is what the fake verifier records of a check.
@@ -330,6 +334,9 @@ func serveFakeVerifier(raw string) {
 }
 
 func fakeHolds(e fakeEntry, h http.Header) bool {
+	if e.Tailnet && (h.Get("Sg-Via") != "entry" || len(h.Values("Sg-Peer")) != 1 || !slices.Contains(e.Peers, h.Get("Sg-Peer"))) {
+		return false
+	}
 	if len(e.Prefixes) > 0 {
 		c, err := netip.ParseAddr(h.Get("Sg-Client"))
 		if err != nil || h.Get("Sg-Via") != "entry" || !slices.ContainsFunc(e.Prefixes, func(p string) bool {
