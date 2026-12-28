@@ -996,16 +996,32 @@ sheerglass access clear galerie web --yes             # back to the list in shee
 - `access.set` and `access.clear` in the audit log record each change, by
   entry and condition kind, its ranges as written and its token's name,
   never a value, followed by the redeploy's `deploy.start`.
+- **Why a service's tokens are refused** is its own `gate` word, in `GET
+  /v1/apps/{app}/access` and the app's `exposed[].access`, a fixed word:
+  the ingress node's (`agent-too-old`, `no-node-key`, `verifier-key-missing`,
+  `verifier-key-unreadable`, `verify-port-clash`, `gateway-unknown`,
+  `gateway-refused`) on every service whose list names a token, and its whole
+  host answers the fixed 403; or the app's own, with which only its tokens
+  are refused and its entries without one still admit: `closed-until-deploy`
+  on every such service, `token-not-admitted` only on a service one of whose
+  own tokens is refused. A service of addresses alone has none.
+- **A token that names no secret of the app** is refused by its entry's
+  place, `the token of entry 2 of service web names no secret of app
+  galerie`, never by what was written there, which may be a value pasted
+  for a name; so is one that a member who may not read secrets adds.
 - **In the web UI**, the app's Domains section shows each exposed service's
   list beside its domain: `Everybody`, `Limited` with its entries, `Closed`
-  with the `gate-closed` warning (its word in parentheses) when the gate of
-  its tokens is closed, or `Unknown` for `access-unreadable`. "Change who may reach it" takes the
-  entries one per line, in the `--entry` form and checked by the same rules;
-  its preview shows the list now and after and what the change closes and
-  opens, before the change is confirmed. "Open to everybody" and "Back to
-  the file's list" are confirmed on their own, each with its plan. Every
-  change is made only from the list the page showed, and a refusal is shown
-  in its dialog, in the server's words.
+  when the ingress node's gate word closes its whole host, `Tokens refused`
+  for the app's own word on the services it touches (each with the word in
+  parentheses and what to do), or `Unknown` for `access-unreadable`. Who may
+  deploy the app is offered "Change who may reach it" for a service with a
+  domain (one without says it has none): it takes the entries one per line,
+  in the `--entry` form and checked by the same rules, and its preview shows
+  the list now and after and what the change closes and opens, before the
+  change is confirmed. "Open to everybody" and "Back to the file's list" are
+  confirmed on their own, each with its plan. Every change is made only from
+  the list the page showed, and a refusal is shown in its dialog, in the
+  server's words. Who may not deploy it sees the lists and no change.
 - The API: `GET /v1/apps/{app}/access`, `PUT /v1/apps/{app}/access/{service}`
   (`{"allow": [{"ips": [...], "token": "...", "header": "..."}]}` or
   `{"everybody": true}`) and `DELETE /v1/apps/{app}/access/{service}`, each
