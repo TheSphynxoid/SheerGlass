@@ -17,12 +17,12 @@ import (
 func TestUpgradedSchemaIsTheMadeOne(t *testing.T) {
 	ctx := context.Background()
 	made := map[string]string{}
-	for _, release := range []string{"v0_15_3", "v0_17_4", "v0_18_0"} { // in use
+	for _, release := range []string{"v0_15_3", "v0_17_4", "v0_18_0", "v0_20_5", "v0_20_5_direct"} { // in use
 		made[release] = fixtureCopy(t, release)
 	}
 	// New ones, each made by that release's own code and driver.
 	files, err := filepath.Glob("testdata/releases/*.db.gz")
-	if err != nil || len(files) < 7 {
+	if err != nil || len(files) < 8 {
 		t.Fatalf("%d databases of releases, %v", len(files), err)
 	}
 	for _, f := range files {

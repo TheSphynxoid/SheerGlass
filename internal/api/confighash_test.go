@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -322,9 +323,9 @@ var releases = []string{"v0_15_3", "v0_17_4", "v0_18_0"}
 
 // The upgrade, unchanged redeploys, agents that learn to roll and to rename
 // after it, and an app renamed: no container is made again, and every one keeps
-// the label it had.
+// the label it had. From v0.20.5 too, in tunnel mode and in direct mode.
 func TestKeyedHashRecreatesNothing(t *testing.T) {
-	for _, version := range releases {
+	for _, version := range append(slices.Clone(releases), "v0_20_5", "v0_20_5_direct") {
 		t.Run(version, func(t *testing.T) {
 			b := newReleaseBox(t, version)
 			ctx := context.Background()
@@ -353,6 +354,15 @@ func TestKeyedHashRecreatesNothing(t *testing.T) {
 			for n, s := range b.sims {
 				a := s.stored()
 				if a.Generation == before[n] || version == "v0_15_3" && n == "box" { // its sg-otel
+					continue
+				}
+				if version == "v0_20_5_direct" {
+					// In direct mode, sg-caddy trusts sg-caddypublic as an
+					// entry: the Reload files of the two Caddys alone move.
+					was, is, moved := reloadOnly(t, stored[n], a)
+					if was != is || slices.ContainsFunc(moved, func(c string) bool { return c != ingress.CaddyName && c != ingress.CaddyPublicName }) {
+						t.Errorf("the start raised %s's generation from %d to %d, changing %v", n, before[n], a.Generation, moved)
+					}
 					continue
 				}
 				// v0.20.2's fixes of caddy.json, a Reload file, raise the

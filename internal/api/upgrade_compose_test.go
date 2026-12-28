@@ -60,6 +60,18 @@ func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *se
 	return openRelease(t, "v0_15_3", opt)
 }
 
+// releaseOptions sets in o what the server of a release's fixture ran with
+// beyond its database: v0.20.5's fixtures were made with a public listener
+// (public_listen), and v0_20_5_direct's with Cloudflare off.
+func releaseOptions(version string, o *Options) {
+	switch version {
+	case "v0_20_5":
+		o.PublicListen = publicListen
+	case "v0_20_5_direct":
+		o.PublicListen, o.Cloudflare = publicListen, nil
+	}
+}
+
 // openRelease is openV0153With for the fixture of another release.
 func openRelease(t *testing.T, version string, opt func(*Options)) (*store.Store, *Server, *secrets.Vault) {
 	t.Helper()
@@ -82,10 +94,17 @@ func openRelease(t *testing.T, version string, opt func(*Options)) (*store.Store
 	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	opts := Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: time.Second,
 		Settings: holder, SettingsStore: ss, Cloudflare: newFakeCloudflare()}
+	releaseOptions(version, &opts)
 	if opt != nil {
 		opt(&opts)
 	}
-	return st, New(opts), vault
+	srv := New(opts)
+	if version == "v0_20_5_direct" {
+		// The direct watch's lookups and certificate checks never leave the
+		// test: no name resolves but the public hostname, to the box.
+		srv.Service().directLookup, srv.Service().directCert = newFakeDNS().lookup, (&fakeCerts{}).check
+	}
+	return st, srv, vault
 }
 
 // storedNodes is every node's stored assignment, by node id, with its
@@ -316,6 +335,15 @@ func sameContainers(t *testing.T, what string, before, a *model.Assignment, exce
 	}
 }
 
+// The upgrade recreates nothing: from v0.15.3 (upgradeFromV0153), and from
+// v0.20.5 in tunnel mode and in direct mode with app domains and
+// Cloudflare off (upgradeFromV0205).
+func TestUpgradeRecreatesNothing(t *testing.T) {
+	t.Run("from v0.15.3", upgradeFromV0153)
+	t.Run("from v0.20.5 in tunnel mode", func(t *testing.T) { upgradeFromV0205(t, "v0_20_5") })
+	t.Run("from v0.20.5 in direct mode", func(t *testing.T) { upgradeFromV0205(t, "v0_20_5_direct") })
+}
+
 // The upgrade to A2b touches nothing running but sg-otel: migration 0021
 // over a v0.15.3 database, then the first composition of every node, gives
 // every node the assignment it had (the same containers, hashes, networks,
@@ -323,7 +351,7 @@ func sameContainers(t *testing.T, what string, before, a *model.Assignment, exce
 // receives each app network's OTLP on that network), and raises no
 // generation but the telemetry node's, once; and a deploy of an unchanged
 // app afterwards recreates and renames nothing.
-func TestUpgradeRecreatesNothing(t *testing.T) {
+func upgradeFromV0153(t *testing.T) {
 	st, svc, vault := openV0153(t)
 	ctx := context.Background()
 	before, gens := storedNodes(t, st)
@@ -659,4 +687,184 @@ func TestUpgradeOverviewShowsTheSameContainers(t *testing.T) {
 			t.Errorf("the owner's containers %v lack the platform's %s", after, n)
 		}
 	}
+}
+
+// testdata/v0_20_5 and testdata/v0_20_5_direct are v0.20.5 databases (tag
+// v0.20.5), each made once by a throwaway test of that release's code, never
+// edited, with fixtureMaster for their master key. Both hold the default
+// organisation (galerie with its postgres and volume, web exposed on
+// galerie.example.net; shop exposed on shop.example.test, nginx:1.27; both
+// on box) and blog on far, and acme's shop on box, which is granted to
+// acme; telemetry on box, an off-box backup target in each organisation,
+// and public.hostname sheerglass.example.net with the public listener
+// 10.254.254.1:7701. box is keyed; both agents roll, rename and measure
+// (stats), and each reported its assignment's containers running at its
+// generation.
+//   - v0_20_5 is in tunnel mode: Cloudflare on (a test Cloudflare's tunnel,
+//     sg-cloudflared), acme's shop exposed on shop.acme.test, a host
+//     assigned to acme.
+//   - v0_20_5_direct is in direct mode with Cloudflare off: sg-caddypublic
+//     serves the public hostname alone, the app domains are in sg-caddy
+//     with no tunnel to reach them, and acme's shop has no domain.
+
+// reloadOnly is a and b as JSON with the content of every Reload file and
+// every deployment label left out, and the names of the containers whose
+// Reload files differ between a and b: Caddy reloads such a file, and the
+// container is kept; a deploy labels what it sends with its deployment,
+// which no hash covers.
+func reloadOnly(t *testing.T, a, b *model.Assignment) (string, string, []string) {
+	t.Helper()
+	strip := func(x *model.Assignment) (model.Assignment, map[string]string) {
+		v := plainView(x)
+		v.Generation = 0
+		files := map[string]string{}
+		v.Networks = slices.Clone(v.Networks)
+		for i := range v.Networks {
+			v.Networks[i].Labels = maps.Clone(v.Networks[i].Labels)
+			delete(v.Networks[i].Labels, resolve.LabelDeployment)
+		}
+		v.Containers = slices.Clone(v.Containers)
+		for i := range v.Containers {
+			c := &v.Containers[i]
+			c.AppID = ""
+			c.Labels = maps.Clone(c.Labels)
+			delete(c.Labels, resolve.LabelDeployment)
+			c.Files = slices.Clone(c.Files)
+			for k := range c.Files {
+				if c.Files[k].Reload {
+					files[c.Name] += c.Files[k].Path + "\x00" + string(c.Files[k].Content) + "\x00"
+					c.Files[k].Content = nil
+				}
+			}
+		}
+		return v, files
+	}
+	sa, fa := strip(a)
+	sb, fb := strip(b)
+	ja, _ := json.Marshal(sa)
+	jb, _ := json.Marshal(sb)
+	var moved []string
+	for _, n := range slices.Sorted(maps.Keys(fb)) {
+		if fa[n] != fb[n] {
+			moved = append(moved, n)
+		}
+	}
+	return string(ja), string(jb), moved
+}
+
+// upgradeFromV0205 takes a v0.20.5 fixture through the upgrade: the first
+// start, the nodes' first reports (sg-edge's gateway) and, in direct mode,
+// the direct watch that finds the app domains' records on the box. Every
+// node keeps the assignment it had: the same containers with the same
+// config hashes, no verifier table (no list asks for one), and the same
+// sg-caddypublic, whose Reload file alone gains the app domains in direct
+// mode (as sg-caddy's gains its trust of sg-caddypublic). Applied on nodes
+// that decide by the labels as the Docker driver does, nothing is made
+// again; nor by an unchanged redeploy of every app afterwards.
+func upgradeFromV0205(t *testing.T, version string) {
+	ctx := context.Background()
+	direct := version == "v0_20_5_direct"
+	b := newReleaseBox(t, version)
+	before, gens := storedNodes(t, b.st)
+	box, far := b.sims["box"], b.sims["far"]
+	if box == nil || far == nil || len(b.sims) != 2 {
+		t.Fatalf("fixture nodes %v", slices.Sorted(maps.Keys(b.sims)))
+	}
+	// The fixture is what it says.
+	_, cfd := container(before[box.id], ingress.CloudflaredName)
+	pub0, pub := container(before[box.id], ingress.CaddyPublicName)
+	if cfd == direct || pub != direct {
+		t.Fatalf("fixture: sg-cloudflared %v, sg-caddypublic %v on box", cfd, pub)
+	}
+	if _, ok := container(before[box.id], telemetry.OtelName); !ok {
+		t.Fatal("fixture: no sg-otel on box")
+	}
+	_, conf := caddyOf(t, before[box.id])
+	hosts := []string{"galerie.example.net", "shop.example.test"}
+	if !direct {
+		hosts = append(hosts, "shop.acme.test")
+	}
+	for _, h := range hosts {
+		if !strings.Contains(conf, `"`+h+`"`) {
+			t.Fatalf("fixture: sg-caddy does not route %s", h)
+		}
+	}
+	if direct && len(ingress.DirectServed(pub0)) != 0 {
+		t.Fatalf("fixture: v0.20.5's sg-caddypublic serves app domains: %v", ingress.DirectServed(pub0))
+	}
+	var dns *fakeDNS
+	if direct {
+		dns = newFakeDNS()
+		b.svc.directLookup, b.svc.directCert = dns.lookup, (&fakeCerts{}).check
+	}
+
+	// check compares every node's stored assignment with the fixture's:
+	// only the Reload files of the two Caddys may differ, and only in
+	// direct mode, and sg-caddypublic serves served. In tunnel mode no
+	// generation is raised but by a deploy.
+	redeployed := false
+	check := func(what string, served []string) {
+		t.Helper()
+		now, gensNow := storedNodes(t, b.st)
+		for id, a := range now {
+			o, n := plainView(before[id]), plainView(a)
+			if n.Verify != nil {
+				t.Errorf("%s: %s is sent a verifier table", what, id)
+			}
+			sameContainers(t, what+" on "+id, &o, &n, nil)
+			was, is, moved := reloadOnly(t, before[id], a)
+			if was != is {
+				t.Errorf("%s: %s's assignment changed beyond its Reload files:\nwas %s\nnow %s", what, id, was, is)
+			}
+			allowed := []string{}
+			if direct && id == box.id {
+				allowed = []string{ingress.CaddyName, ingress.CaddyPublicName}
+			}
+			for _, m := range moved {
+				if !slices.Contains(allowed, m) {
+					t.Errorf("%s: %s's Reload file changed on %s", what, m, id)
+				}
+			}
+			if !redeployed && !direct && gensNow[id] != gens[id] {
+				t.Errorf("%s: %s's generation raised from %d to %d", what, id, gens[id], gensNow[id])
+			}
+		}
+		c, ok := container(now[box.id], ingress.CaddyPublicName)
+		if ok != direct {
+			t.Fatalf("%s: sg-caddypublic on box %v, want %v", what, ok, direct)
+		}
+		if got := ingress.DirectServed(c); direct && !slices.Equal(got, served) {
+			t.Errorf("%s: sg-caddypublic serves %v, want %v", what, got, served)
+		}
+	}
+	b.start(t)
+	check("the first start", nil)
+	for _, s := range b.sims {
+		b.svc.noteEdgeGateway(ctx, s.id, gateEdge)
+	}
+	check("the first reports", nil)
+	var served []string
+	if direct {
+		for _, h := range hosts {
+			dns.set(h, boxAddr)
+		}
+		if err := b.svc.watchDirect(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		served = slices.Sorted(slices.Values(hosts))
+		check("the direct watch", served)
+		_, conf := caddyOf(t, box.stored())
+		if !strings.Contains(conf, directProxyRange(t)) {
+			t.Errorf("sg-caddy does not trust sg-caddypublic once it hands the app domains on:\n%s", conf)
+		}
+	}
+	b.applyAll(t, "upgrade")
+	for _, a := range b.apps {
+		if _, err := b.svc.Redeploy(ctx, OwnerActor(a.org, SourceCLI), a.app, RedeployRequest{}); err != nil {
+			t.Fatalf("redeploy %s: %v", a.app, err)
+		}
+		b.applyAll(t, "redeploy of "+a.app)
+	}
+	redeployed = true
+	check("unchanged redeploys", served)
 }
