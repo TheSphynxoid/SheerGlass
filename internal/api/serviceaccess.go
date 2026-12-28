@@ -322,13 +322,24 @@ func jsonKeyShown(k string) string {
 	return fmt.Sprintf("%q", k)
 }
 
+// AccessEntryOf is e on the wire: every condition of it, so that no copy
+// of a list drops one.
+func AccessEntryOf(e spec.AllowEntry) AccessEntry {
+	return AccessEntry{IPs: slices.Clone(e.IPs), Token: e.Token, Header: e.Header, Tailnet: e.Tailnet, TailnetTags: slices.Clone(e.TailnetTags)}
+}
+
+// AllowEntry is e as the spec holds it, every condition of it.
+func (e AccessEntry) AllowEntry() spec.AllowEntry {
+	return spec.AllowEntry{IPs: slices.Clone(e.IPs), Token: e.Token, Header: e.Header, Tailnet: e.Tailnet, TailnetTags: slices.Clone(e.TailnetTags)}
+}
+
 func toAccessEntries(l []spec.AllowEntry) []AccessEntry {
 	if l == nil {
 		return nil
 	}
 	out := make([]AccessEntry, len(l))
 	for i, e := range l {
-		out[i] = AccessEntry{IPs: slices.Clone(e.IPs), Token: e.Token, Header: e.Header}
+		out[i] = AccessEntryOf(e)
 	}
 	return out
 }
@@ -339,7 +350,7 @@ func toAllowEntries(l []AccessEntry) []spec.AllowEntry {
 	}
 	out := make([]spec.AllowEntry, len(l))
 	for i, e := range l {
-		out[i] = spec.AllowEntry{IPs: slices.Clone(e.IPs), Token: e.Token, Header: e.Header}
+		out[i] = e.AllowEntry()
 	}
 	return out
 }
@@ -557,6 +568,14 @@ func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, 
 	if err != nil {
 		return ch, serviceErr(KindConflict, "%s", err.Error())
 	}
+	// The box's tailnet is the default organisation's alone, whoever asks;
+	// and a public record of its address only for an all-tailnet list.
+	if a.Org != s.settings.DefaultOrg() && eff.UsesTailnet() {
+		return ch, serviceErr(KindForbidden, "%s", tailnetRefusedOutsideBoxOrg)
+	}
+	if msg := tailnetDNSRefusal(eff); msg != "" {
+		return ch, serviceErr(KindInvalid, "%s", msg)
+	}
 	// Who may not read the app's secrets names none as a token the app
 	// does not use yet: the gate would tell them whether a guess is its
 	// value (addedSecretsRefusal, for a deploy). The file's references are
@@ -665,6 +684,9 @@ func auditList(l []spec.AllowEntry) any {
 		}
 		if e.Header != "" {
 			m["header"] = e.Header
+		}
+		if len(e.TailnetTags) > 0 {
+			m["tailnet_tags"] = slices.Clone(e.TailnetTags)
 		}
 		out[i] = m
 	}

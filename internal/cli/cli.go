@@ -65,7 +65,7 @@ commands:
   access show <app> [<service>] [--json]
                                  (who may reach each exposed service: its entries, and whether the list is the file's or the dashboard's)
   access set <app> <service> (--entry <conditions>)... | --everybody [--yes] [--no-wait]
-                                 (override who may reach a service and redeploy its current images; an entry is ips=<range>[+<range>...], token=<SECRET>, header=<Header>)
+                                 (override who may reach a service and redeploy its current images; an entry is ips=<range>[+<range>...], token=<SECRET>, header=<Header>, tailnet, tailnet_tags=<tag>[+<tag>...])
   access clear <app> <service> [--yes] [--no-wait]
                                  (go back to the list in sheerglass.yaml)
   dns list [--json]              (the DNS records and tunnel routes SheerGlass created)

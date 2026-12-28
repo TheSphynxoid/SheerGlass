@@ -115,7 +115,7 @@ func entryLines(everybody bool, l []api.AccessEntry) []string {
 	}
 	out := make([]string, len(l))
 	for i, e := range l {
-		out[i] = spec.AllowEntry{IPs: e.IPs, Token: e.Token, Header: e.Header}.String()
+		out[i] = e.AllowEntry().String()
 	}
 	return out
 }
@@ -140,7 +140,7 @@ func (c *CLI) accessChange(ctx context.Context, name, usage string, args []strin
 	var entries entryFlags
 	everybody := new(bool)
 	if set {
-		f.Var(&entries, "entry", "one entry of the list: ips=<range>[+<range>...], token=<SECRET>, header=<Header>, joined by commas (repeatable; any one entry admits a request)")
+		f.Var(&entries, "entry", "one entry of the list: ips=<range>[+<range>...], token=<SECRET>, header=<Header>, tailnet, tailnet_tags=<tag>[+<tag>...], joined by commas (repeatable; any one entry admits a request)")
 		everybody = f.Bool("everybody", false, "let anyone reach the service, whatever the spec file says")
 	}
 	yes := f.Bool("yes", false, "apply without asking")
@@ -170,7 +170,7 @@ func (c *CLI) accessChange(ctx context.Context, name, usage string, args []strin
 			}
 			req = &api.ServiceAccessRequest{Allow: make([]api.AccessEntry, len(l))}
 			for i, e := range l {
-				req.Allow[i] = api.AccessEntry{IPs: e.IPs, Token: e.Token, Header: e.Header}
+				req.Allow[i] = api.AccessEntryOf(e)
 			}
 		}
 	}

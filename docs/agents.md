@@ -967,13 +967,19 @@ sheerglass access set galerie web --everybody --yes   # anyone, whatever the fil
 sheerglass access clear galerie web --yes             # back to the list in sheerglass.yaml
 ```
 
-- **An entry** is written `ips=<range>[+<range>...]`, `token=<SECRET>` and
-  `header=<Header>`, joined by commas, one `--entry` each; any one entry
+- **An entry** is written `ips=<range>[+<range>...]`, `token=<SECRET>`,
+  `header=<Header>`, `tailnet` and `tailnet_tags=<tag>[+<tag>...]`, joined
+  by commas, one `--entry` each; any one entry
   admits a request, and an entry admits only a request that meets all its
   conditions. `token=` names a secret of the app, never its value: set the
   value with `sheerglass secret set` first (at least 32 bytes). The client
   sends it as `Authorization: Bearer <value>`, or as the whole value of the
-  header `header=` names. `sheerglass app <app>` lists the same entries,
+  header `header=` names. `tailnet` (a bare word) admits only devices of
+  the box's own tailnet, its `ips=` then matched against the device's
+  tailnet address; a tagged device passes only with one of its
+  `tailnet_tags=`. Only the default organisation's apps may have a
+  `tailnet` entry: another organisation's list with one is refused.
+  `sheerglass app <app>` lists the same entries,
   one line each, under ACCESS, and `everybody` for a service without a list.
 - **The list is checked before anything is sent**, by the rules a file's
   list is checked by, and refused in the server's own words, such as

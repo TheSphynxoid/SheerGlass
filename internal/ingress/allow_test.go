@@ -995,3 +995,32 @@ func TestHeldGroupFallsBackToTheNewConfig(t *testing.T) {
 		}
 	}
 }
+
+// A tailnet entry never holds for a request through the public edge
+// (cloudflared, sg-caddypublic): sg-caddy drops it, with its ranges and its
+// token, and a list of tailnet entries alone has no entry there, which
+// closes its route with the fixed 403.
+func TestPublicEdgeDropsTailnetEntries(t *testing.T) {
+	a := allowOf(t, "a.example.net",
+		spec.AllowEntry{Tailnet: true, IPs: []string{"192.0.2.0/24"}},
+		spec.AllowEntry{Tailnet: true, Token: "A"},
+		spec.AllowEntry{IPs: []string{"198.51.100.0/24"}})
+	want := &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, Slot: -1}}}
+	if !reflect.DeepEqual(a, want) || a.NeedsVerifier() {
+		t.Errorf("NewAllow = %+v, want %+v", a, want)
+	}
+	only, err := NewAllow("a.example.net", []spec.AllowEntry{{Tailnet: true}, {Tailnet: true, Token: "A", TailnetTags: []string{"tag:ci"}}})
+	if err != nil || only == nil || len(only.Entries) != 0 {
+		t.Fatalf("an all-tailnet list = %+v, %v; want a list of no entry", only, err)
+	}
+	b, err := CaddyConfig([]Route{{Domain: "a.example.net", Upstream: "sg-a:80", Allow: only}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), ForbiddenBody[:len(ForbiddenBody)-1]) || strings.Contains(string(b), "sg-a:80") {
+		t.Errorf("an all-tailnet list is served:\n%s", b)
+	}
+	if _, err := NewAllow("a.example.net", []spec.AllowEntry{{Tailnet: true, TailnetTags: []string{"ci"}}}); err == nil {
+		t.Error("a tailnet entry the spec refuses is taken")
+	}
+}

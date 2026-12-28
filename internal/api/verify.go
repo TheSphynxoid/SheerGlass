@@ -294,7 +294,9 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 	out := map[string][]model.VerifyEntry{}
 	for _, e := range ingress.ExposedDomains(a) {
 		for i, en := range e.List(a) {
-			if en.Token == "" {
+			// A tailnet entry is never the public edge's: its token admits
+			// only on the tailnet, which the verifier does not check yet.
+			if en.Token == "" || en.Tailnet {
 				continue
 			}
 			v, err := s.vault.Resolve(ctx, sc, app, en.Token)
@@ -375,6 +377,9 @@ func (s *Service) gateKeyChanged(ctx context.Context, tx *store.Store, nodeID st
 // to, a verifier port that is another listener's). A list of addresses
 // alone needs none of it.
 func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.Scoped, a *spec.App, ingID string) (string, error) {
+	if msg := tailnetDNSRefusal(a); msg != "" {
+		return msg, nil
+	}
 	toks := gateTokens(a)
 	if len(toks) == 0 || ingID == "" {
 		return "", nil
@@ -697,7 +702,7 @@ func gatedLists(ctx context.Context, sc *store.Scoped, app string, f *model.Assi
 	for _, e := range ingress.ExposedDomains(sp) {
 		g, named := gatedList{owner: ownerOf(e)}, false
 		for _, en := range e.List(sp) {
-			if en.Token == "" {
+			if en.Token == "" || en.Tailnet { // a tailnet entry has no entry there (gateEntries)
 				continue
 			}
 			named = true

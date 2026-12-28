@@ -66,15 +66,26 @@ type AllowRule struct {
 	Token string
 }
 
-// NewAllow is the list l of the route routeID as the edge checks it; nil
-// for no list. l was validated with the spec; a list Validate refuses is an
-// error here, never a list that admits more.
+// NewAllow is the list l of the route routeID as the public edge (sg-caddy,
+// through cloudflared or sg-caddypublic) checks it; nil for no list. l was
+// validated with the spec; a list Validate refuses is an error here, never
+// a list that admits more.
+//
+// A tailnet entry never holds for a request through the public edge, so it
+// is left out here, its ranges and its token with it: a list of tailnet
+// entries alone is a list of no entry, which CaddyConfig closes (the fixed
+// 403).
 func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 	if l == nil {
 		return nil, nil
 	}
 	if len(l) == 0 {
 		return nil, fmt.Errorf("ingress: %s: the allow list is empty", routeID)
+	}
+	for i, e := range l {
+		if _, err := spec.ParseAllowEntry(e.String()); err != nil {
+			return nil, fmt.Errorf("ingress: %s: allow[%d]: %w", routeID, i, err)
+		}
 	}
 	a := &Allow{RouteID: routeID}
 	header := func(e spec.AllowEntry) string {
@@ -83,16 +94,16 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 		}
 		return spec.CanonicalHeader(e.Header)
 	}
-	if slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return e.Token != "" && e.Header == "" }) {
+	if slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return !e.Tailnet && e.Token != "" && e.Header == "" }) {
 		a.TokenHeaders = []string{"Authorization"}
 	}
 	prefixes, tokens := 0, 0
 	for i, e := range l {
-		// The spec's own rules for one entry, on what it would print. A part
-		// is named by its place, never its value (a token's value written
-		// as its name is not repeated).
-		if _, err := spec.ParseAllowEntry(e.String()); err != nil {
-			return nil, fmt.Errorf("ingress: %s: allow[%d]: %w", routeID, i, err)
+		// The spec's own rules for each entry were checked above, on what it
+		// would print. A part is named by its place, never its value (a
+		// token's value written as its name is not repeated).
+		if e.Tailnet {
+			continue
 		}
 		rule := AllowRule{Slot: -1}
 		for _, s := range e.IPs {

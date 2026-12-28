@@ -220,7 +220,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 			}
 			for _, e := range ingress.ExposedDomains(sp) {
 				for i, en := range e.List(sp) {
-					if en.Token == "" {
+					if en.Token == "" || en.Tailnet { // as gateEntries
 						continue
 					}
 					v, err := s.vault.Resolve(ctx, sc, r.app, en.Token)

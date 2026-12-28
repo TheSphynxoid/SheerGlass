@@ -247,7 +247,7 @@ func gateNote(word string) (string, bool) {
 func accessLines(l []api.AccessEntry) []string {
 	out := make([]string, 0, len(l))
 	for _, e := range l {
-		out = append(out, spec.AllowEntry{IPs: e.IPs, Token: e.Token, Header: e.Header}.String())
+		out = append(out, e.AllowEntry().String())
 	}
 	return out
 }
@@ -321,7 +321,7 @@ func accessEntries(r *http.Request) ([]api.AccessEntry, []string, error) {
 	}
 	allow, shown := make([]api.AccessEntry, len(l)), make([]string, len(l))
 	for i, e := range l {
-		allow[i], shown[i] = api.AccessEntry{IPs: e.IPs, Token: e.Token, Header: e.Header}, e.String()
+		allow[i], shown[i] = api.AccessEntryOf(e), e.String()
 	}
 	return allow, shown, nil
 }

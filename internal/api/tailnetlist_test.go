@@ -1,0 +1,133 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"testing"
+)
+
+// tailnetListSpec is app name exposed at domain behind the list allow
+// (YAML, indented under allow:).
+func tailnetListSpec(name, domain, allow string) string {
+	return `version: 2
+name: ` + name + `
+services:
+  web:
+    image: nginx:1.27
+    expose:
+      port: 8080
+      domain: ` + domain + `
+      allow:
+` + allow
+}
+
+// Only the default organisation names the box's tailnet: another's deploy,
+// its override and its agent's request with a tailnet entry are refused, in
+// one text whoever asks (its owner, an operator who is a member, an agent),
+// and nothing is stored or held.
+func TestTailnetOnlyInTheDefaultOrg(t *testing.T) {
+	f, _, acme := assignedBox(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	y := tailnetListSpec("perline", perlineHost, "        - tailnet: true\n")
+	op := putMember(t, f.st, acme.ID, "otto", RoleOwner, true)
+	opActor := Actor{Org: acme.ID, Name: "otto", Account: op.ID, Source: SourceCLI, Access: testAccess(acme.ID, op.ID, RoleOwner), Operator: true}
+	for what, a := range map[string]Actor{"its owner": OwnerActor(acme.ID, SourceCLI), "an operator of it": opActor} {
+		_, err := svc.Deploy(ctx, a, "perline", DeployRequest{Spec: y})
+		wantRouteRefused(t, what+"'s deploy", err, KindForbidden, tailnetRefusedOutsideBoxOrg)
+	}
+	if deps, _ := allApps(f.st, acme.ID).Deployments(ctx, "perline"); len(deps) != 0 {
+		t.Fatalf("a refused deploy stored %d deployments", len(deps))
+	}
+	agent := agentActor()
+	agent.Org, agent.Account, agent.Access = acme.ID, op.ID, testAccess(acme.ID, op.ID, RoleOwner, "read", "deploy", "write", "secrets")
+	_, err := svc.assessRisk(ctx, agent, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", pathOf("app", "perline"), nil, DeployRequest{Spec: y}))
+	wantRouteRefused(t, "an agent's deploy", err, KindForbidden, tailnetRefusedOutsideBoxOrg)
+
+	// The override: the app deploys without the entry, and the list that
+	// would add it is refused, planned or made.
+	deployAs(t, f, acme.ID, "perline", tailnetListSpec("perline", perlineHost, "        - ips: [203.0.113.0/24]\n"), nil)
+	req := ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}, {IPs: []string{"203.0.113.0/24"}}}}
+	_, err = svc.PlanAccessChange(ctx, OwnerActor(acme.ID, SourceCLI), "perline", "web", &req, "")
+	wantRouteRefused(t, "the plan of an override", err, KindForbidden, tailnetRefusedOutsideBoxOrg)
+	_, err = svc.SetAccess(ctx, opActor, "perline", "web", req)
+	wantRouteRefused(t, "an operator's override", err, KindForbidden, tailnetRefusedOutsideBoxOrg)
+	_, err = svc.assessRisk(ctx, agent, "SetAccess", held(t, "PUT", "PUT /v1/apps/{app}/access/{service}", pathOf("app", "perline", "service", "web"), nil, req))
+	wantRouteRefused(t, "an agent's override", err, KindForbidden, tailnetRefusedOutsideBoxOrg)
+	if o, _ := allApps(f.st, acme.ID).Overrides(ctx, "perline"); len(o) != 0 {
+		t.Errorf("a refused override stored %+v", o)
+	}
+
+	// The default organisation's own deploy of one is no refusal.
+	if _, err := svc.Deploy(ctx, operatorOf(org), "office", DeployRequest{Spec: tailnetListSpec("office", "office.example.net", "        - tailnet: true\n")}); err != nil {
+		t.Errorf("the default organisation's tailnet list: %v", err)
+	}
+}
+
+// Until the tailnet edge serves them, a tailnet entry is never served by the
+// public edge: sg-caddy drops it, an all-tailnet list answers the fixed 403,
+// and the verifier gets no hash of a tailnet entry's token, so that a token
+// meant for the tailnet alone never admits from the internet. The other
+// entries of the list are served as they are.
+func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test", "        - tailnet: true\n"), nil)
+	if r := ingressRoutes(t, f)["gate.example.test"]; !r.Closed {
+		t.Errorf("an all-tailnet list on sg-caddy: %+v", r)
+	}
+	deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test",
+		"        - {tailnet: true, ips: [203.0.113.0/24]}\n        - {tailnet: true, token: GATE}\n        - ips: [198.51.100.0/24]\n"), nil)
+	if r := ingressRoutes(t, f)["gate.example.test"]; !servesOnly(r, "198.51.100.0/24") {
+		t.Errorf("a mixed list on sg-caddy: %+v", r.Allow)
+	}
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(a.Verify.Routes["gate.example.test"]) != 0 {
+		t.Errorf("the verifier holds a tailnet entry's token: %+v", a.Verify.Routes["gate.example.test"])
+	}
+	if fr := storedFragment(t, f, "gate"); fr.Verify != nil && len(fr.Verify.Routes["gate.example.test"]) != 0 {
+		t.Errorf("the app's fragment keeps a tailnet entry's hash: %+v", fr.Verify.Routes["gate.example.test"])
+	}
+}
+
+// A list with a tailnet entry is held and approved like any other: the
+// approval says what the tailnet, its ranges and its tags open and close,
+// and a ticket for one list is none for another.
+func TestTailnetListIsHeldLikeAnyOther(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	h.keyNode(t)
+	announceVerifier(t, h.fixture)
+	if _, err := h.owner.Deploy(ctx, "office", exposedSpec("office", "office.example.test"), nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "office")
+	const path = "/v1/apps/office/access/web"
+	const first = `{"allow":[{"tailnet":true}]}`
+	id, sum := heldAccess(t, h, "PUT", path, first)
+	if want := "change who may reach `office/web`\neverybody not in this list is cut off, live users included: it admits only requests from the tailnet"; sum != want {
+		t.Errorf("summary = %q, want %q", sum, want)
+	}
+	h.approve(t, id)
+	const tagged = `{"allow":[{"tailnet":true,"tailnet_tags":["tag:ci"]}]}`
+	if code, _, out := h.call(t, h.agent.Token, "PUT", path, tagged, map[string]string{"Approval": id}); code == http.StatusOK {
+		t.Fatalf("the ticket of one list let another through: %s", out)
+	}
+	if code, _, out := h.call(t, h.agent.Token, "PUT", path, first, map[string]string{"Approval": id}); code != http.StatusOK {
+		t.Fatalf("the approved change = %d %s", code, out)
+	}
+	_, sum = heldAccess(t, h, "PUT", path, tagged)
+	if want := "change who may reach `office/web`\nno longer admits requests from the tailnet\nadmits requests from the tailnet, and its devices tagged `tag:ci`"; sum != want {
+		t.Errorf("summary = %q, want %q", sum, want)
+	}
+	got, err := h.srv.Service().AppAccess(ctx, OwnerActor(org, SourceCLI), "office")
+	if err != nil || len(got) != 1 || len(got[0].Allow) != 1 || !got[0].Allow[0].Tailnet {
+		t.Errorf("access = %+v, %v", got, err)
+	}
+	// tailnet_dns: public needs every entry of the list served to hold
+	// tailnet, whichever of the file and the override sets the list.
+	pub := tailnetListSpec("office", "office.example.test", "        - tailnet: true\n") + "      tailnet_dns: public\n"
+	if _, err := h.srv.Service().Deploy(ctx, operatorOf(org), "office", DeployRequest{Spec: pub}); err != nil {
+		t.Fatalf("an all-tailnet file with tailnet_dns: %v", err)
+	}
+	_, err = h.srv.Service().SetAccess(ctx, operatorOf(org), "office", "web", ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}, {IPs: []string{"203.0.113.0/24"}}}})
+	wantRouteRefused(t, "a mixed override under tailnet_dns", err, KindInvalid, "tailnet_dns: public needs every entry of allow to hold tailnet")
+}

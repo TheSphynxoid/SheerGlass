@@ -303,6 +303,9 @@ func (s *Service) routesCheck(ctx context.Context, q *store.Store, a Actor, org 
 		if len(sp.Routes) > 0 {
 			return "", errDeployForbidden{"routes reach the box's own host: only the box's organisation may have them"}
 		}
+		if sp.UsesTailnet() {
+			return "", errDeployForbidden{tailnetRefusedOutsideBoxOrg}
+		}
 		return "", nil
 	}
 	if len(sp.Routes) == 0 && !before.had {

@@ -50,12 +50,21 @@
         "type": "object"
       },
       "AccessEntry": {
-        "description": "AccessEntry is one entry of who may reach a service: a request passes it when every condition it holds holds. IPs are address ranges as SheerGlass writes them (203.0.113.0/24); Token names a secret of the app, never its value, sent as a Bearer token or in the header Header names.",
+        "description": "AccessEntry is one entry of who may reach a service: a request passes it when every condition it holds holds. IPs are address ranges as SheerGlass writes them (203.0.113.0/24); Token names a secret of the app, never its value, sent as a Bearer token or in the header Header names. Tailnet (true, or left out) asks for a device of the box's own tailnet, whose tailnet address IPs then match; TailnetTags are the tags whose tagged devices it lets in too. Only the default organisation's apps may have a tailnet entry.",
         "properties": {
           "header": {
             "type": "string"
           },
           "ips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tailnet": {
+            "type": "boolean"
+          },
+          "tailnet_tags": {
             "items": {
               "type": "string"
             },

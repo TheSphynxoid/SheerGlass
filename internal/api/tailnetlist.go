@@ -1,0 +1,36 @@
+package api
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+)
+
+// A list's tailnet entries (spec.AllowEntry.Tailnet) let in devices of the
+// box's own tailnet, through the ingress node's tailnet pair. The tailnet
+// is the box's, as its host is (routes): only the default organisation's
+// apps may name it, and any other organisation's deploy, override or
+// agent's request that does is refused in one text, whoever asks.
+
+// tailnetRefusedOutsideBoxOrg is that refusal. It names no organisation and
+// tells nothing of the box's tailnet.
+const tailnetRefusedOutsideBoxOrg = "an allow entry with tailnet lets in devices of the box's own tailnet: only the box's organisation may have one; remove tailnet from the list"
+
+// tailnetDNSRefusal is why a's services, with the lists they are served
+// with (the file's, or an override's), can't have their tailnet_dns: public
+// needs every entry of the list to hold tailnet (spec.TailnetDNSRefusal).
+// "" when each can.
+func tailnetDNSRefusal(a *spec.App) string {
+	if a == nil {
+		return ""
+	}
+	for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
+		if e := a.Services[sn].Expose; e != nil {
+			if msg := spec.TailnetDNSRefusal(sn, e, e.Allow); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
+}

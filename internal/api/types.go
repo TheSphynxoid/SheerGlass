@@ -94,10 +94,16 @@ type DomainChangeResponse struct {
 // when every condition it holds holds. IPs are address ranges as
 // SheerGlass writes them (203.0.113.0/24); Token names a secret of the app,
 // never its value, sent as a Bearer token or in the header Header names.
+// Tailnet (true, or left out) asks for a device of the box's own tailnet,
+// whose tailnet address IPs then match; TailnetTags are the tags whose
+// tagged devices it lets in too. Only the default organisation's apps may
+// have a tailnet entry.
 type AccessEntry struct {
-	IPs    []string `json:"ips,omitempty"`
-	Token  string   `json:"token,omitempty"`
-	Header string   `json:"header,omitempty"`
+	IPs         []string `json:"ips,omitempty"`
+	Token       string   `json:"token,omitempty"`
+	Header      string   `json:"header,omitempty"`
+	Tailnet     bool     `json:"tailnet,omitempty"`
+	TailnetTags []string `json:"tailnet_tags,omitempty"`
 }
 
 // ServiceAccessRequest is the body of PUT /v1/apps/{app}/access/{service}: the
