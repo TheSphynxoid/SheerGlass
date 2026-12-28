@@ -17,7 +17,7 @@ func (c *CLI) db(ctx context.Context, args []string) error {
 		return unknownSub(args, errors.New("usage: sheerglass "+dbQueryUsage))
 	}
 	f := c.newFlags("db query", dbQueryUsage)
-	write := f.Bool("write", false, "let the SQL write: without it every transaction is read-only")
+	write := f.Bool("write", false, "let the SQL write, as the database's owner (needs secrets.read): without it the query runs as its read-only role (db.read)")
 	timeout := f.String("timeout", "", "stop the query after this long (default 1h, at most 24h)")
 	detach := f.Bool("detach", false, "print the run id and leave it running")
 	pos, sql, dashed, err := f.parseRun(args[1:])

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -32,21 +34,39 @@ type DBQueryRequest struct {
 // maxQuerySQL bounds a query's text.
 const maxQuerySQL = 64 << 10
 
-// readOnlyOptions is the PGOPTIONS of a query without Write: every
+// readOnlyOptions is in the PGOPTIONS of a query without Write: every
 // transaction it begins is read-only. It keeps a mistake from writing; SQL
-// that sets it back can still write, so an agent's query is held whatever it
-// says (dbQueryRule).
+// that sets it back can still write as the owner (postgres 13 and older, for
+// whoever holds secrets.read), so an agent's query is held whatever it says
+// (dbQueryRule). On postgres 14 and newer such a query runs as the
+// database's read-only role (readerSetup), which reads and nothing more.
 const readOnlyOptions = "-c default_transaction_read_only=on"
+
+// readerMinPostgres is the oldest postgres a query runs as the read-only
+// role in: an older one's query needs secrets.read and runs as the owner.
+const readerMinPostgres = 14
 
 // quietOptions keep a query's session out of the database's own log, which
 // logs.read opens: no statement is logged (log_statement), none beside its
 // error (log_min_error_statement) or its duration
 // (log_min_duration_statement), and no message of the session at all
-// (log_min_messages), as an error's text can quote the SQL's values. The
-// query runs as the database's owner, a superuser, who may set them. What
-// another session or the server itself logs (a deadlock's report, a crashed
-// process's statement) is not covered: docs/install.md says so.
+// (log_min_messages), as an error's text can quote the SQL's values. Only a
+// superuser may set them: a session of the owner's sets them itself, the
+// read-only role has them set on it (readerSetup). What another session or
+// the server itself logs (a deadlock's report, a crashed process's
+// statement) is not covered: docs/install.md says so.
 const quietOptions = "-c log_statement=none -c log_min_error_statement=panic -c log_min_messages=panic -c log_min_duration_statement=-1"
+
+// pgMajor is the major version of a resource's postgres version ("17.2":
+// 17), 0 for one that can't be read.
+func pgMajor(version string) int {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return 0
+	}
+	return n
+}
 
 // queryOptions is the PGOPTIONS of a query: quietOptions, read-only unless
 // write, and its statements bounded by the run's timeout, so that the server
@@ -57,18 +77,30 @@ const quietOptions = "-c log_statement=none -c log_min_error_statement=panic -c 
 // that a stopped run cancels its statement. A commit that went through
 // before stays.
 func queryOptions(write bool, timeout time.Duration, version string) string {
-	margin := min(timeout/10, 30*time.Second)
-	ms := max((timeout - margin).Milliseconds(), 1)
-	opts := quietOptions + fmt.Sprintf(" -c statement_timeout=%d -c idle_in_transaction_session_timeout=%d", ms, ms)
-	if major, _, _ := strings.Cut(version, "."); len(major) > 0 {
-		if n, err := strconv.Atoi(major); err == nil && n >= 14 {
-			opts += " -c client_connection_check_interval=1000"
-		}
-	}
+	opts := quietOptions + " " + timeOptions(timeout, version)
 	if !write {
 		opts += " " + readOnlyOptions
 	}
 	return opts
+}
+
+// timeOptions bound a session's statements by the run's timeout
+// (queryOptions); a role that is no superuser may set them.
+func timeOptions(timeout time.Duration, version string) string {
+	margin := min(timeout/10, 30*time.Second)
+	ms := max((timeout - margin).Milliseconds(), 1)
+	opts := fmt.Sprintf("-c statement_timeout=%d -c idle_in_transaction_session_timeout=%d", ms, ms)
+	if pgMajor(version) >= 14 {
+		opts += " -c client_connection_check_interval=1000"
+	}
+	return opts
+}
+
+// readerOptions is the PGOPTIONS of the read-only role's session: its time,
+// and read-only transactions (the role has that set on it too). The log
+// settings are on the role, set by the owner (readerSetup).
+func readerOptions(timeout time.Duration, version string) string {
+	return timeOptions(timeout, version) + " " + readOnlyOptions
 }
 
 // hashAuditSQL is what a db.query entry's sql_fp is of.
@@ -76,6 +108,136 @@ const hashAuditSQL = "audit-sql"
 
 // querySQLEnv is the variable a query's run gets its SQL in.
 const querySQLEnv = "SG_QUERY_SQL"
+
+// The variables of a read-only query's run beside the SQL: the read-only
+// role's password, the owner's name, its session's options, and the setup
+// the owner runs first (readerSetup). They wait sealed with the run's env
+// until the node fetches it, as the SQL does. A query run whose env names
+// queryReaderEnv ran as the read-only role (readerQuery).
+const (
+	queryReaderEnv       = "SG_QUERY_READER_PASSWORD"
+	queryOwnerEnv        = "SG_QUERY_OWNER"
+	queryOwnerOptionsEnv = "SG_QUERY_OWNER_OPTIONS"
+	querySetupEnv        = "SG_QUERY_SETUP"
+)
+
+// readerQuery reports whether r is a database query that ran as the
+// read-only role: what db.read may read. Any other query (one that may
+// write, one from before v0.20.6, one of postgres 13 and older) ran as the
+// owner: what secrets.read may read.
+func readerQuery(r store.Run) bool {
+	return r.QueryFP != "" && slices.Contains(r.EnvNames, queryReaderEnv)
+}
+
+// queryPerm is what reading query run r's output, command and fingerprint
+// needs on its app.
+func queryPerm(r store.Run) authz.Permission {
+	if readerQuery(r) {
+		return authz.DBRead
+	}
+	return authz.SecretsRead
+}
+
+// The markers the setup raises, and what the run says for each in their
+// place: the server's error text is not shown.
+const (
+	setupOldMarker    = "sheerglass-old-postgres"
+	setupCreateMarker = "sheerglass-create-rights"
+	setupOld          = "sheerglass: this database's postgres is older than 14: a query with only db.read needs postgres 14 or newer; nothing of the query ran"
+	setupCreate       = "sheerglass: a role that is not the owner may create objects in this database (postgres 14 lets every role create in schema public), " +
+		"so the read-only role could write there; nothing of the query ran. Take that right away as the owner first: " +
+		"sheerglass db query <app> --write -- 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'"
+	setupFailed = "sheerglass: the database's read-only role could not be made ready; nothing of the query ran"
+)
+
+// plainRole matches the names readerSetup takes (names.DBReader's).
+var plainRole = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+// readerSetup is the SQL the database's owner runs before each read-only
+// query: it makes the read-only role role when it is not there, and sets it
+// back to what it must be whatever was done to it since: a login with
+// verifier as its password, no superuser, no CREATEDB, CREATEROLE,
+// REPLICATION or BYPASSRLS, a small connection limit, a member of no role,
+// read-only transactions and the quiet log settings (quietOptions) as its
+// only settings, and SELECT on every table, view and sequence in every schema
+// that is not postgres's own (its catalogs, pg_authid among them, keep
+// their own grants; a foreign table is not given: its rows are another
+// server's). It refuses (setupCreateMarker) a database where the role could
+// create anything, and postgres older than 14 (setupOldMarker). The
+// password is never in it: postgres keeps the verifier, and so it is set.
+func readerSetup(role, verifier string) (string, error) {
+	if !plainRole.MatchString(role) {
+		return "", fmt.Errorf("db query: role %q is not a plain name", role)
+	}
+	if !strings.HasPrefix(verifier, "SCRAM-SHA-256$") || strings.ContainsAny(verifier, "'\\\n") {
+		return "", errors.New("db query: the role's verifier is not one")
+	}
+	r := `"` + role + `"`
+	user := `n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%'`
+	return `DO $sheerglass$
+DECLARE
+  r oid;
+  x record;
+BEGIN
+  IF current_setting('server_version_num')::int < 140000 THEN
+    RAISE EXCEPTION '` + setupOldMarker + `';
+  END IF;
+  BEGIN
+    CREATE ROLE ` + r + `;
+  EXCEPTION WHEN duplicate_object THEN NULL;
+  END;
+  ALTER ROLE ` + r + ` WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3
+    VALID UNTIL 'infinity' PASSWORD '` + verifier + `';
+  SELECT oid INTO r FROM pg_roles WHERE rolname = '` + role + `';
+  FOR x IN SELECT g.rolname AS granted, w.rolname AS grantor FROM pg_auth_members m
+      JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles w ON w.oid = m.grantor WHERE m.member = r LOOP
+    EXECUTE format('REVOKE %I FROM ` + r + ` GRANTED BY %I', x.granted, x.grantor);
+  END LOOP;
+  FOR x IN SELECT d.datname FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE s.setrole = r LOOP
+    EXECUTE format('ALTER ROLE ` + r + ` IN DATABASE %I RESET ALL', x.datname);
+  END LOOP;
+  ALTER ROLE ` + r + ` RESET ALL;
+  ALTER ROLE ` + r + ` SET default_transaction_read_only = on;
+  ALTER ROLE ` + r + ` SET log_statement = 'none';
+  ALTER ROLE ` + r + ` SET log_min_error_statement = 'panic';
+  ALTER ROLE ` + r + ` SET log_min_messages = 'panic';
+  ALTER ROLE ` + r + ` SET log_min_duration_statement = -1;
+  IF has_database_privilege(r, current_database(), 'CREATE')
+     OR EXISTS (SELECT FROM pg_namespace n WHERE has_schema_privilege(r, n.oid, 'CREATE')) THEN
+    RAISE EXCEPTION '` + setupCreateMarker + `';
+  END IF;
+  FOR x IN SELECT n.nspname FROM pg_namespace n WHERE ` + user + ` AND NOT has_schema_privilege(r, n.oid, 'USAGE') LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO ` + r + `', x.nspname);
+  END LOOP;
+  FOR x IN SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE ` + user + ` AND c.relkind IN ('r', 'p', 'v', 'm', 'S') AND NOT has_table_privilege(r, c.oid, 'SELECT') LOOP
+    EXECUTE format('GRANT SELECT ON %s TO ` + r + `', x.oid::regclass);
+  END LOOP;
+END
+$sheerglass$`, nil
+}
+
+// readerScript is the command of a read-only query's run: the owner runs
+// the setup (readerSetup) in a quiet session of its own, whose output is
+// never shown (one of SheerGlass's sentences stands for a failure), then psql
+// runs the SQL as the read-only role, with neither the owner's password
+// (ownerSecret, the run's secret) nor the setup in its environment.
+func readerScript(ownerSecret string) string {
+	return `set -u
+if ! out=$(PGUSER="$` + queryOwnerEnv + `" PGPASSWORD="$` + ownerSecret + `" PGOPTIONS="$` + queryOwnerOptionsEnv + `" psql -X -q -v ON_ERROR_STOP=1 -c "$` + querySetupEnv + `" 2>&1); then
+	case "$out" in
+	*` + setupOldMarker + `*) echo "` + setupOld + `" ;;
+	*` + setupCreateMarker + `*) echo "` + setupCreate + `" ;;
+	*) echo "` + setupFailed + `" ;;
+	esac >&2
+	exit 3
+fi
+unset out ` + ownerSecret + ` ` + querySetupEnv + ` ` + queryOwnerOptionsEnv + ` ` + queryOwnerEnv + `
+PGPASSWORD="$` + queryReaderEnv + `"
+export PGPASSWORD
+unset ` + queryReaderEnv + `
+exec psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `"`
+}
 
 // refToResource finds a service's references to resources in its env.
 var refToResource = regexp.MustCompile(`\$\{resources\.([^.}]+)`)
@@ -183,31 +345,41 @@ func (s *Service) sqlFingerprint(ctx context.Context, org, appID, sql string) (s
 
 // DBQuery runs SQL in one of the app's postgres resources: psql in a run
 // (StartRun's machinery) of the resource's own postgres image, beside a
-// service that uses it, with the resource's user and database and its
-// password as a secret of the run, never in its command or recorded env
-// names. Without Write every transaction is read-only by default
-// (readOnlyOptions), which SQL run as the app's role can turn off. The
-// session logs nothing of its SQL, and its statements end before the run's
-// timeout (queryOptions). It needs
-// secrets.read and deploy on the app, and from a web session a recent proof
-// of its person (needProof). The SQL waits sealed in the run's pending env
-// (querySQLEnv) until the node fetches it; the run (query_fp) and the audit
-// entry db.query (sql_fp) keep its keyed fingerprint, never its text.
+// service that uses it, on its networks and with nothing else of it: none
+// of its env, none of its mounts. A query without Write needs db.read on
+// the app and, on postgres 14 and newer, runs as the database's read-only
+// role (readerSetup, readerScript), which the owner makes ready first in the
+// same run: the role's password is SheerGlass's, kept in the vault's
+// pseudo-app (readerPassword). On older postgres it needs secrets.read too
+// and runs as the owner, read-only by default (readOnlyOptions), which SQL
+// can lift. A query with Write needs secrets.read and deploy too and runs as
+// the owner. The passwords come as variables of the run, never in its
+// command or recorded env names; the session logs nothing of its SQL, and
+// its statements end before the run's timeout (queryOptions). From a web
+// session it needs a recent proof of its person (needProof). The SQL waits
+// sealed in the run's pending env (querySQLEnv) until the node fetches it;
+// the run (query_fp) and the audit entry db.query (sql_fp) keep its keyed
+// fingerprint, never its text.
 func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryRequest) (RunInfo, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "DBQuery"); err != nil {
 		return RunInfo{}, err
 	}
-	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
+	if err := s.can(ctx, a, authz.DBRead, app); err != nil {
 		return RunInfo{}, err
 	}
-	if err := s.canRun(ctx, a, app); err != nil {
-		return RunInfo{}, err
+	if req.Write {
+		if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
+			return RunInfo{}, err
+		}
+		if err := s.canRun(ctx, a, app); err != nil {
+			return RunInfo{}, err
+		}
 	}
 	if err := checkApp(app); err != nil {
 		return RunInfo{}, err
 	}
-	sc, err := s.scope(ctx, a, authz.Deploy)
+	sc, err := s.scope(ctx, a, authz.DBRead)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -228,6 +400,12 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 	rn, service, res, err := queryResource(app, sp, req.Resource)
 	if err != nil {
 		return RunInfo{}, err
+	}
+	reader := !req.Write && pgMajor(res.Postgres) >= readerMinPostgres
+	if !req.Write && !reader {
+		if err := s.oldPostgresQuery(ctx, a, app, res.Postgres); err != nil {
+			return RunInfo{}, err
+		}
 	}
 	id, err := sc.AppData(ctx, app)
 	if err != nil {
@@ -253,20 +431,61 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 	}
 	env := map[string]string{"PGHOST": rn, "PGPORT": postgres.Port, "PGUSER": id.Name, "PGDATABASE": id.Name, "PGAPPNAME": "sheerglass db query",
 		querySQLEnv: req.SQL, "PGOPTIONS": queryOptions(req.Write, timeout, res.Postgres)}
-	run := RunRequest{Service: service, Image: postgres.Image(res.Postgres), Env: env, Secrets: []string{pw}, Timeout: req.Timeout,
-		// The password comes as the secret's own variable; psql reads
-		// PGPASSWORD. The SQL comes as a variable too, never part of the
-		// script.
-		Command: []string{"sh", "-c", `PGPASSWORD="$` + pw + `" exec psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `"`}}
+	// The password comes as the secret's own variable; psql reads
+	// PGPASSWORD. The SQL comes as a variable too, never part of the script.
+	command := []string{"sh", "-c", `PGPASSWORD="$` + pw + `" exec psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `"`}
+	if reader {
+		role := names.DBReader(id.Org, id.Name)
+		rpw, err := s.readerPassword(ctx, a.Org, id, rn)
+		if err != nil {
+			return RunInfo{}, err
+		}
+		verifier, err := postgres.SCRAMVerifier(rpw)
+		if err != nil {
+			return RunInfo{}, err
+		}
+		setup, err := readerSetup(role, verifier)
+		if err != nil {
+			return RunInfo{}, err
+		}
+		env["PGUSER"], env["PGOPTIONS"] = role, readerOptions(timeout, res.Postgres)
+		env[queryOwnerEnv], env[queryOwnerOptionsEnv] = id.Name, quietOptions+" "+timeOptions(timeout, res.Postgres)
+		env[querySetupEnv], env[queryReaderEnv] = setup, rpw
+		command = []string{"sh", "-c", readerScript(pw)}
+	}
+	run := RunRequest{Service: service, Image: postgres.Image(res.Postgres), Env: env, Secrets: []string{pw}, Timeout: req.Timeout, Command: command}
 	fp, err := s.sqlFingerprint(ctx, a.Org, appID, req.SQL)
 	if err != nil {
 		return RunInfo{}, err
 	}
-	return s.startRun(ctx, a, app, run, runOpts{trigger: store.TriggerManual, queryFP: fp, inTx: func(tx *store.Store) error {
+	return s.startRun(ctx, a, app, run, runOpts{trigger: store.TriggerManual, queryFP: fp, query: true, inTx: func(tx *store.Store) error {
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "db.query", Target: app + "/" + rn, App: app,
 			Data: map[string]any{"app": app, "resource": rn, "write": req.Write, "sql_fp": fp}})
 		return err
 	}})
+}
+
+// oldPostgresQuery refuses a's read-only query of app, whose postgres is
+// version (older than readerMinPostgres): such a query runs as the owner, so
+// it needs secrets.read, and db.read alone is told why.
+func (s *Service) oldPostgresQuery(ctx context.Context, a Actor, app, version string) error {
+	err := s.can(ctx, a, authz.SecretsRead, app)
+	if se := (*ServiceError)(nil); errors.As(err, &se) && se.Kind == KindForbidden {
+		return serviceErr(KindForbidden, "this database runs postgres %s; a query with only db.read needs postgres %d or newer", version, readerMinPostgres)
+	}
+	return err
+}
+
+// readerPassword is the password of the read-only role of resource rn of
+// the app whose data identity is id, made the first time. It is kept in
+// org's vault, in the pseudo-app postgres.ReaderApp, which only an
+// all-apps handle reaches: the caller was checked on the app already.
+func (s *Service) readerPassword(ctx context.Context, org string, id store.DataIdentity, rn string) (string, error) {
+	pw, err := s.vault.Generate(ctx, s.systemScope(org), postgres.ReaderApp, postgres.ReaderSecret(id, rn), postgres.ReaderPasswordBytes)
+	if err != nil {
+		return "", fmt.Errorf("db query: the read-only role's password: %w", err)
+	}
+	return pw, nil
 }
 
 // handleDBQuery answers POST /v1/apps/{app}/db/query (Service.DBQuery) with
@@ -286,9 +505,13 @@ func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request, p princip
 
 // dbQueryRule holds every query of an agent's, read-only or not: the
 // summary shows the SQL as code (cut, as summaries are; the approval page
-// shows the request whole) and whether it may write. The audit log gets
-// the SQL's fingerprint in its place (auditedSummary).
-func dbQueryRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+// shows the request whole) and how it runs: as the read-only role, as the
+// owner read-only by default (postgres 13 and older), or as the owner and
+// able to write. The audit log gets the SQL's fingerprint in its place
+// (auditedSummary). What could never go through is refused at once, with
+// DBQuery's own reason: a query that may write without secrets.read and
+// deploy, a read-only one of postgres 13 and older without secrets.read.
+func dbQueryRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body DBQueryRequest
 	if !decodeBody(req, &body) {
 		return Risk{}, nil
@@ -300,14 +523,58 @@ func dbQueryRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk,
 	if err := checkQuery(body); err != nil {
 		return Risk{}, err
 	}
-	return Risk{Risky: true, Summary: querySummary(app, body, codeUpTo(body.SQL, maxCodeImage))}, nil
+	if body.Write {
+		if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
+			return Risk{}, err
+		}
+		if err := s.canRun(ctx, a, app); err != nil {
+			return Risk{}, err
+		}
+	}
+	reader := false
+	if !body.Write {
+		if version, ok := s.queryVersion(ctx, a, app, body.Resource); ok {
+			if reader = pgMajor(version) >= readerMinPostgres; !reader {
+				if err := s.oldPostgresQuery(ctx, a, app, version); err != nil {
+					return Risk{}, err
+				}
+			}
+		}
+	}
+	return Risk{Risky: true, Summary: querySummary(app, body, reader, codeUpTo(body.SQL, maxCodeImage))}, nil
 }
 
-// querySummary is what an agent's query does, with sql as it is shown.
-func querySummary(app string, body DBQueryRequest, sql string) string {
+// queryVersion is the postgres version of the resource a's query of app
+// names, as a reads the app's spec; false when it can't be told (DBQuery
+// then says why).
+func (s *Service) queryVersion(ctx context.Context, a Actor, app, resource string) (string, bool) {
+	sc, err := s.scope(ctx, a, authz.DBRead)
+	if err != nil {
+		return "", false
+	}
+	sp, err := storedApp(ctx, sc, app)
+	if err != nil || sp == nil {
+		return "", false
+	}
+	_, _, res, err := queryResource(app, sp, resource)
+	if err != nil {
+		return "", false
+	}
+	return res.Postgres, true
+}
+
+// readerWords is how a summary says a query runs as the read-only role.
+const readerWords = "read-only, as a role that can only read,"
+
+// querySummary is what an agent's query does, with sql as it is shown;
+// reader is whether it runs as the read-only role.
+func querySummary(app string, body DBQueryRequest, reader bool, sql string) string {
 	what := "read-only by default (SQL can lift this)"
-	if body.Write {
+	switch {
+	case body.Write:
 		what = "that may write"
+	case reader:
+		what = readerWords
 	}
 	where := code(app)
 	if body.Resource != "" {

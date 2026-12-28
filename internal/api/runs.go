@@ -112,10 +112,11 @@ func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) er
 		return runRecordErr(err)
 	}
 	if r.QueryFP != "" {
-		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
+		need := queryPerm(r)
+		if err := s.can(ctx, a, need, r.App); err != nil {
 			var se *ServiceError
 			if errors.As(err, &se) && se.Kind == KindForbidden {
-				return serviceErr(KindForbidden, "this run's output is a database's content: reading it needs the %s permission", authz.SecretsRead)
+				return serviceErr(KindForbidden, "this run's output is a database's content: reading it needs the %s permission", need)
 			}
 			return runRecordErr(err)
 		}
@@ -173,6 +174,10 @@ type runOpts struct {
 	inTx func(*store.Store) error
 	// queryFP marks a database query (DBQuery): its SQL's fingerprint.
 	queryFP string
+	// query is a database query's run (DBQuery), which checked its caller
+	// itself (db.read, and secrets.read and deploy for one that may write)
+	// and carries nothing of its service but its networks (prepareRun).
+	query bool
 }
 
 // runInputs is what resolving a service of an app needs, read from the
@@ -406,7 +411,7 @@ func checkRun(app string, sp *spec.App, req RunRequest) (time.Duration, error) {
 
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
 	ctx = a.with(ctx)
-	if o.trigger != store.TriggerSchedule { // the scheduler acts for the spec's author
+	if o.trigger != store.TriggerSchedule && !o.query { // the scheduler acts for the spec's author; DBQuery checked its caller
 		if err := s.canRun(ctx, a, app); err != nil {
 			return RunInfo{}, err
 		}
@@ -423,8 +428,12 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if o.trigger == store.TriggerSchedule {
 		sc = s.systemScope(a.Org) // the scheduler, for the spec's author
 	} else {
+		perm := authz.Deploy
+		if o.query {
+			perm = authz.DBRead
+		}
 		var err error
-		if sc, err = s.scope(ctx, a, authz.Deploy); err != nil {
+		if sc, err = s.scope(ctx, a, perm); err != nil {
 			return RunInfo{}, err
 		}
 	}
@@ -435,9 +444,9 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err != nil {
 		return RunInfo{}, err
 	}
-	if len(req.Secrets) > 0 && o.trigger == store.TriggerManual {
+	if len(req.Secrets) > 0 && o.trigger == store.TriggerManual && !o.query {
 		// A command given secrets can print them: from a web session, as
-		// showing one does (needProof).
+		// showing one does (needProof). DBQuery asked for it already.
 		if err := s.needProof(ctx, a); err != nil {
 			return RunInfo{}, err
 		}
@@ -488,8 +497,9 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	// A run starts with its service's env, secrets included, and a command
 	// (and image) its caller chose: so a run of a service that holds
 	// secrets needs secrets.read, as asking for secrets does. A job's
-	// command and image are its spec's.
-	if o.trigger == store.TriggerManual && len(setup.Container.SecretEnv) > 0 {
+	// command and image are its spec's. A query's run carries none of its
+	// service's env (prepareRun).
+	if o.trigger == store.TriggerManual && !o.query && len(setup.Container.SecretEnv) > 0 {
 		if err := s.canRunWithSecrets(ctx, a, app); err != nil {
 			var se *ServiceError
 			if errors.As(err, &se) && se.Kind == KindForbidden {
@@ -602,21 +612,26 @@ func timePtr(t time.Time) *time.Time {
 
 // runInfo is r as the owner sees it: never its pending env.
 func runInfo(r store.Run) RunInfo {
-	return RunInfo{
+	info := RunInfo{
 		ID: r.ID, App: r.App, Service: r.Service, Job: r.Job, Trigger: r.Trigger, Actor: r.Actor, Image: r.Image,
 		Command: nonNil(r.Command), EnvNames: nonNil(r.EnvNames), SecretNames: nonNil(r.SecretNames),
 		State: r.State, ExitCode: r.ExitCode, Error: r.Error,
 		CreatedAt: timePtr(r.CreatedAt), StartedAt: timePtr(r.StartedAt), FinishedAt: timePtr(r.FinishedAt),
 		OutputLen: r.OutputLen, Query: r.QueryFP != "", QueryFingerprint: r.QueryFP,
 	}
+	if r.QueryFP != "" {
+		info.QueryNeeds = string(queryPerm(r))
+	}
+	return info
 }
 
 // shownRunInfo is r as a reads it: a database query's command, fingerprint
-// and output length only for whoever holds secrets.read on its app; anyone
-// else sees that it exists and its state.
+// and output length only for whoever may read its output's kind on its app
+// (queryPerm: db.read for one run as the read-only role, secrets.read for
+// any other); anyone else sees that it exists and its state.
 func (s *Service) shownRunInfo(ctx context.Context, a Actor, r store.Run) RunInfo {
 	info := runInfo(r)
-	if r.QueryFP != "" && s.can(ctx, a, authz.SecretsRead, r.App) != nil {
+	if r.QueryFP != "" && s.can(ctx, a, queryPerm(r), r.App) != nil {
 		info.Command, info.EnvNames, info.SecretNames = []string{}, []string{}, []string{}
 		info.QueryFingerprint, info.OutputLen, info.Error = "", 0, ""
 	}
@@ -1107,7 +1122,15 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 		return NodeRun{}, "could not prepare the run: the app's placement changed since its last deploy; redeploy first", nil
 	}
 	c := setup.Container
+	// A database query (QueryFP) runs psql beside its service on the
+	// service's networks, with nothing else of it: none of its env (its
+	// secrets among it), none of its mounts. Any other run starts from its
+	// service's container.
 	env := maps.Clone(c.Env)
+	mounts, volumes, secretEnv := c.Mounts, setup.Volumes, c.SecretEnv
+	if r.QueryFP != "" {
+		env, mounts, volumes, secretEnv = nil, nil, nil, nil
+	}
 	if env == nil {
 		env = map[string]string{}
 	}
@@ -1127,7 +1150,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 		Name:     runContainerName(ri.in.Names, r.ID),
 		Image:    c.Image,
 		Env:      env,
-		Mounts:   c.Mounts,
+		Mounts:   mounts,
 		Networks: c.Networks,
 		Labels: map[string]string{
 			resolve.LabelManaged: "true", resolve.LabelOrg: r.Org, resolve.LabelApp: r.App,
@@ -1140,7 +1163,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	// Everything a run is given by name is sealed for a keyed node: the
 	// service's secrets, the run's own secrets and its --env values (not
 	// declared secret, but not for the wire in the clear either).
-	run.SecretEnv = slices.Sorted(maps.Keys(secretNames(c.SecretEnv, r.SecretNames, r.PendingEnv)))
+	run.SecretEnv = slices.Sorted(maps.Keys(secretNames(secretEnv, r.SecretNames, r.PendingEnv)))
 	pub, keyed, err := nodePublicKey(ctx, s.st, r.NodeID)
 	if err != nil {
 		return NodeRun{}, "", err
@@ -1150,7 +1173,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 			return NodeRun{}, "", err
 		}
 	}
-	return NodeRun{ID: r.ID, Container: run, Networks: setup.Networks, Volumes: setup.Volumes, Deadline: deadline.UTC()}, "", nil
+	return NodeRun{ID: r.ID, Container: run, Networks: setup.Networks, Volumes: volumes, Deadline: deadline.UTC()}, "", nil
 }
 
 // handleRunStarted answers POST /v1/nodes/{id}/runs/{run}/started

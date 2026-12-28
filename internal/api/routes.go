@@ -175,8 +175,9 @@ var routeTable = []route{
 	// Runs.
 	{pattern: "POST /v1/apps/{app}/runs", access: needsApp(authz.Deploy), class: ClassPublic, method: "StartRun", h: (*Server).handleStartRun,
 		doc: routeDoc{Summary: "Run a one-off command in an app's service.", In: RunRequest{}, Out: []any{RunInfo{}}}},
-	{pattern: "POST /v1/apps/{app}/db/query", access: needsApp(authz.SecretsRead, authz.Deploy), class: ClassPublic, method: "DBQuery", h: (*Server).handleDBQuery,
-		doc: routeDoc{Summary: "Run SQL in one of the app's postgres resources, read-only unless write (a run of psql).", In: DBQueryRequest{}, Out: []any{RunInfo{}}}},
+	{pattern: "POST /v1/apps/{app}/db/query", access: needsApp(authz.DBRead), class: ClassPublic, method: "DBQuery", h: (*Server).handleDBQuery,
+		doc: routeDoc{Summary: "Run SQL in one of the app's postgres resources, read-only unless write (a run of psql).", In: DBQueryRequest{}, Out: []any{RunInfo{}},
+			Note: "Read-only needs db.read and runs as the database's read-only role (postgres 14 and newer; older needs secrets.read and runs as its owner). With write it needs secrets.read and deploy too and runs as the owner."}},
 	{pattern: "POST /v1/apps/{app}/jobs/{job}/run", access: needsApp(authz.Deploy), class: ClassPublic, method: "RunJob", h: (*Server).handleRunJob,
 		doc: routeDoc{Summary: "Run an app's job now.", Out: []any{RunInfo{}}}},
 	{pattern: "GET /v1/apps/{app}/runs", access: needsApp(authz.AppRead), class: ClassPublic, method: "Runs", h: (*Server).handleRuns,

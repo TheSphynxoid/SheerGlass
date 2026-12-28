@@ -8,6 +8,8 @@
 package names
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -51,6 +53,22 @@ func Run(prefix, app, runID string) string {
 		return "sg-" + app + "_run_" + hex
 	}
 	return "sg-" + prefix + "-" + app + "_run_" + hex
+}
+
+// DBReader is the name of the role a postgres resource's read-only queries
+// run as (db.read): "sg_read_<data>_<hash>", data being the app's data name
+// with its hyphens as underscores (cut to fit postgres's 63 bytes) and hash
+// a short digest of the data identity (dataOrg, dataName). It is read from
+// the data identity, never the app's name, so a rename or a move keeps the
+// role; it can't be the owner's role, which is the data name itself.
+func DBReader(dataOrg, dataName string) string {
+	sum := sha256.Sum256([]byte(dataOrg + "\x00" + dataName))
+	data := strings.ReplaceAll(dataName, "-", "_")
+	const fixed = len("sg_read_") + 1 + 16
+	if len(data) > 63-fixed {
+		data = data[:63-fixed]
+	}
+	return "sg_read_" + data + "_" + hex.EncodeToString(sum[:8])
 }
 
 // Recorded is one object's recorded name. Ref is the name the app's spec

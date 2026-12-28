@@ -5,6 +5,12 @@ package postgres
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -193,6 +199,56 @@ func (d *Driver) password(ctx context.Context, org, app, name string) (string, e
 // resource name.
 func PasswordSecret(name string) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_PASSWORD"
+}
+
+// ReaderApp is the vault's pseudo-app that keeps the passwords of the
+// read-only roles (names.DBReader) that queries with db.read run as. They
+// are SheerGlass's, not the app's: no secrets route reaches a pseudo-app, so
+// a member never lists, reveals, exports, pipes or deletes one.
+const ReaderApp = "_dbread"
+
+// ReaderSecret is the vault name, in ReaderApp, of the read-only role's
+// password of resource name of the app whose data identity is id. It is no
+// secret's name (lower case, a dot), so no secrets route takes it either.
+func ReaderSecret(id store.DataIdentity, name string) string {
+	sum := sha256.Sum256([]byte(id.Org + "\x00" + id.Name + "\x00" + name))
+	return "reader." + hex.EncodeToString(sum[:16])
+}
+
+// ReaderPasswordBytes is the random length of a read-only role's password.
+const ReaderPasswordBytes = passwordBytes
+
+// scramIterations is the iteration count of a verifier, postgres's own.
+const scramIterations = 4096
+
+// SCRAMVerifier is password in the form postgres keeps it
+// (SCRAM-SHA-256$<iterations>:<salt>$<stored key>:<server key>), with a
+// fresh salt: a role's password is set with it, so the password itself
+// never reaches the server's statements.
+func SCRAMVerifier(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	return scramVerifier(password, salt, scramIterations), nil
+}
+
+// scramVerifier is RFC 5802's derivation: the salted password, its client
+// key's hash (the stored key) and its server key. The password is ASCII
+// (the vault's generated values), which SASLprep leaves as it is.
+func scramVerifier(password string, salt []byte, iter int) string {
+	salted, err := pbkdf2.Key(sha256.New, password, salt, iter, sha256.Size)
+	if err != nil {
+		panic(err) // only for a length or count out of range, fixed here
+	}
+	mac := func(key []byte, msg string) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(msg))
+		return h.Sum(nil)
+	}
+	stored := sha256.Sum256(mac(salted, "Client Key"))
+	b64 := base64.StdEncoding.EncodeToString
+	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", iter, b64(salt), b64(stored[:]), b64(mac(salted, "Server Key")))
 }
 
 // VolumeRef is what the data volume of resource name is recorded under.

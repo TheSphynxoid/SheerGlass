@@ -213,7 +213,7 @@ var methodTable = map[string]methodDecl{
 	// is the agent's route, which only ever holds.
 	"RevealSecret":  {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
 	"ExportSecrets": {check: appCheck(authz.SecretsRead), risk: exportRule, member: true},
-	"DBQuery":       {check: appCheck(authz.SecretsRead), risk: dbQueryRule, member: true},
+	"DBQuery":       {check: appCheck(authz.DBRead), risk: dbQueryRule, member: true},           // and secrets.read and deploy for one that may write
 	"CopyOut":       {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
 	"SetSecret":     {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	// What a secret's deletion does, and the deletion, which names that plan.

@@ -160,8 +160,10 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
-		row.PendingEnv["PGDATABASE"] != "galerie" || row.PendingEnv[querySQLEnv] != sql {
+	// Read-only, on postgres 17: as the read-only role, which the owner
+	// makes ready first (TestDBReadQueryRunsAsTheReader).
+	if !strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGHOST"] != "db" || !strings.HasPrefix(row.PendingEnv["PGUSER"], "sg_read_galerie_") ||
+		row.PendingEnv[queryOwnerEnv] != "galerie" || row.PendingEnv["PGDATABASE"] != "galerie" || row.PendingEnv[querySQLEnv] != sql {
 		t.Errorf("env %v", row.PendingEnv)
 	}
 	e, ok := findEntry(f.auditActions(t), "db.query")
@@ -188,8 +190,8 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row, _ := allApps(f.st, org).Run(ctx, info.ID); strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) {
-		t.Errorf("a query that may write is read-only: %v", row.PendingEnv)
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGUSER"] != "galerie" {
+		t.Errorf("a query that may write is read-only, or not the owner's: %v", row.PendingEnv)
 	}
 	for _, c := range []struct {
 		req    DBQueryRequest
@@ -207,24 +209,25 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	}
 }
 
-// Querying needs secrets.read on the app, beside what a run needs.
-func TestDBQueryNeedsSecretsRead(t *testing.T) {
+// A query that may write needs secrets.read on the app, beside db.read and
+// what a run needs; a read-only one needs db.read alone (TestDBReadQueryRunsAsTheReader).
+func TestDBQueryWriteNeedsSecretsRead(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	dep := putMember(t, f.st, org, "dep", RoleDeployer, false)
 	a := Actor{Org: org, Name: "dep", Account: dep.ID, Access: testAccess(org, dep.ID, RoleDeployer)}
-	if _, err := f.srv.Service().DBQuery(ctx, a, "galerie", DBQueryRequest{SQL: "select 1"}); err == nil || !strings.Contains(err.Error(), "secrets.read") {
-		t.Errorf("a deployer's query = %v, want secrets.read asked for", err)
+	if _, err := f.srv.Service().DBQuery(ctx, a, "galerie", DBQueryRequest{SQL: "select 1", Write: true}); err == nil || !strings.Contains(err.Error(), "secrets.read") {
+		t.Errorf("a deployer's query that may write = %v, want secrets.read asked for", err)
 	}
 	if _, err := f.srv.Service().ExportSecrets(ctx, a, "galerie"); err == nil || !strings.Contains(err.Error(), "secrets.read") {
 		t.Errorf("a deployer's export = %v, want secrets.read asked for", err)
 	}
 }
 
-// A query's output is the database's content: a deployer without
-// secrets.read sees that the run exists and its state, not its output,
-// command or fingerprint; whoever holds secrets.read sees the fingerprint,
-// never the SQL.
+// A query's output is the database's content: of one that may write, run
+// as the owner, a deployer without secrets.read sees that the run exists and
+// its state, not its output, command or fingerprint; whoever holds
+// secrets.read sees the fingerprint, never the SQL.
 func TestDBQueryOutputNeedsSecretsRead(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
@@ -232,7 +235,7 @@ func TestDBQueryOutputNeedsSecretsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	const sql = "select secret_column from t -- marker-sql-72"
-	info, err := f.owner.DBQuery(ctx, "galerie", DBQueryRequest{SQL: sql})
+	info, err := f.owner.DBQuery(ctx, "galerie", DBQueryRequest{SQL: sql, Write: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,11 +431,22 @@ func TestDBQuerySessionOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts := row.PendingEnv["PGOPTIONS"]
-		for _, w := range append(c.want, "-c log_statement=none", "-c log_min_error_statement=panic", "-c log_min_messages=panic",
-			"-c log_min_duration_statement=-1", "-c client_connection_check_interval=1000") {
+		// A read-only query runs as the read-only role, which may not set
+		// the log settings: the owner's session that makes it ready sets
+		// them on itself, and on the role.
+		opts, quiet := row.PendingEnv["PGOPTIONS"], row.PendingEnv["PGOPTIONS"]
+		if !c.req.Write {
+			quiet = row.PendingEnv[queryOwnerOptionsEnv]
+		}
+		for _, w := range append(c.want, "-c client_connection_check_interval=1000") {
 			if !strings.Contains(opts, w) {
 				t.Errorf("%+v: PGOPTIONS %q lack %q", c.req, opts, w)
+			}
+		}
+		for _, w := range []string{"-c log_statement=none", "-c log_min_error_statement=panic", "-c log_min_messages=panic",
+			"-c log_min_duration_statement=-1", "-c statement_timeout="} {
+			if !strings.Contains(quiet, w) {
+				t.Errorf("%+v: the owner's PGOPTIONS %q lack %q", c.req, quiet, w)
 			}
 		}
 		for _, n := range c.not {

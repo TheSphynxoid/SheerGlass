@@ -1151,9 +1151,12 @@ type RunInfo struct {
 	// Query marks a run of `db query`: its output is the database's
 	// content. QueryFingerprint is the keyed fingerprint of its SQL (the
 	// audit's sql_fp), never the SQL; it, the command and the output's
-	// length are shown only to whoever holds secrets.read on the app.
+	// length are shown only to whoever holds QueryNeeds on the app: db.read
+	// for a query that ran as the database's read-only role, secrets.read
+	// for any other.
 	Query            bool   `json:"query,omitempty"`
 	QueryFingerprint string `json:"query_fingerprint,omitempty"`
+	QueryNeeds       string `json:"query_needs,omitempty"`
 }
 
 // RunsResponse answers GET /v1/apps/{app}/runs, newest first.
