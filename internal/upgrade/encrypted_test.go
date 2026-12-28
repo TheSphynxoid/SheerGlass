@@ -784,7 +784,7 @@ func TestStoppedAtEachStep(t *testing.T) {
 				} else if rows(t, b.paths.StateDB) != before {
 					t.Fatal("the old release would start with another database")
 				}
-				u := b.upgrader(true, false)
+				u := b.unhurried()
 				if kind != "rollback" {
 					must(t, u.Run(context.Background()))
 					if !b.runsNew() {
@@ -844,7 +844,7 @@ func TestStoppedAtEachStepFromEachRelease(t *testing.T) {
 							}
 						}
 					}
-					u := b.upgrader(true, false)
+					u := b.unhurried()
 					if kind == "upgrade" {
 						must(t, u.Run(context.Background()))
 						if !b.runsNew() {
@@ -861,7 +861,7 @@ func TestStoppedAtEachStepFromEachRelease(t *testing.T) {
 						b.oldHasNoKey(t)
 						// And forward again: a new log, whose first seal names
 						// what was put aside.
-						must(t, b.upgrader(true, false).Run(context.Background()))
+						must(t, b.unhurried().Run(context.Background()))
 						b.checkedOnACleanMachine(t)
 					}
 					b.noLeftovers(t)
@@ -869,6 +869,21 @@ func TestStoppedAtEachStepFromEachRelease(t *testing.T) {
 			}
 		}
 	}
+}
+
+// unhurried is upgrader(true, false) for the tests of a stop at each step,
+// whose rehearsal may take as long as the machine makes it. The pause it
+// estimates is right for the build that rehearses (pauseOf), and refusing
+// one over Options.MaxPause is right on a box; but under the race detector,
+// beside the other parallel subtests, a rehearsal of these databases took 30
+// to 45 s, and the estimate passed the box's 2 minutes. These tests are about
+// the stops: their limit is one no machine's speed reaches, so that what
+// they check never depends on time passing (the limit itself is tested with
+// a write speed and a MaxPause of its own).
+func (b *box) unhurried() *Upgrader {
+	u := b.upgrader(true, false)
+	u.Opts.MaxPause = time.Hour
+	return u
 }
 
 // oldHasNoKey: beside a database of a release that signs nothing there is no
@@ -944,7 +959,7 @@ func killedRun(t *testing.T) {
 			return nil
 		}
 	}
-	u := b.upgrader(true, false)
+	u := b.unhurried()
 	u.Systemd, u.at = stopAfter{b.sd, stop}, stop
 	t.Fatal("not stopped: ", u.Run(context.Background()))
 }
