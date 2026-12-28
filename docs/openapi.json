@@ -5315,6 +5315,10 @@
             },
             "type": "array"
           },
+          "public": {
+            "description": "Public is set on an entry of a list the public edge serves (one without tailnet), in an app's fragment: only such an entry is ever given to the public edge's verifier, whatever its route's list says. The server leaves it out of the table it sends a node.",
+            "type": "boolean"
+          },
           "secret": {
             "description": "Secret is the name of the token's secret, kept with the app's fragment so that setting or deleting it rewrites the entry at once. The server leaves it out of the table it sends a node.",
             "type": "string"
@@ -5350,6 +5354,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "public_marked": {
+            "description": "PublicMarked is set in an app's fragment by v0.21.0 and later: each entry's Public says whether it may be given to the public edge. A fragment's table without it was made before any list could hold a tailnet entry, and every entry of it is public. A node's table has neither.",
+            "type": "boolean"
           },
           "routes": {
             "additionalProperties": {

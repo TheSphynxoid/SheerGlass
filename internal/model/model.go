@@ -65,6 +65,12 @@ type VerifyTable struct {
 	// Proxies are the addresses on sg-edge of the entry proxies that are
 	// no peers (cloudflared's slots): never a client's address.
 	Proxies []string `json:"proxies,omitempty"`
+	// PublicMarked is set in an app's fragment by v0.21.0 and later: each
+	// entry's Public says whether it may be given to the public edge. A
+	// fragment's table without it was made before any list could hold a
+	// tailnet entry, and every entry of it is public. A node's table has
+	// neither.
+	PublicMarked bool `json:"public_marked,omitempty"`
 }
 
 // VerifyEntry is one entry of a list as the verifier decides it: each of
@@ -88,6 +94,11 @@ type VerifyEntry struct {
 	// fragment so that setting or deleting it rewrites the entry at once.
 	// The server leaves it out of the table it sends a node.
 	Secret string `json:"secret,omitempty"`
+	// Public is set on an entry of a list the public edge serves (one
+	// without tailnet), in an app's fragment: only such an entry is ever
+	// given to the public edge's verifier, whatever its route's list says.
+	// The server leaves it out of the table it sends a node.
+	Public bool `json:"public,omitempty"`
 }
 
 // VerifyMAC is the MAC of a token that comes in header for the route

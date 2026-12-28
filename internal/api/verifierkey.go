@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,7 +142,7 @@ func (s *Service) ReplaceVerifierKey(ctx context.Context, a Actor, node string) 
 				if n != nodeID || f.Verify == nil {
 					return false, nil
 				}
-				f.Verify = &model.VerifyTable{Routes: w.routes}
+				f.Verify = &model.VerifyTable{Routes: w.routes, PublicMarked: true}
 				return true, nil
 			}); err != nil {
 				return err
@@ -220,7 +219,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 			}
 			for _, e := range ingress.ExposedDomains(sp) {
 				for i, en := range e.List(sp) {
-					if en.Token == "" || en.Tailnet { // as gateEntries
+					if en.Token == "" || en.Tailnet { // publicGateEntry makes none
 						continue
 					}
 					v, err := s.vault.Resolve(ctx, sc, r.app, en.Token)
@@ -231,11 +230,9 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 					if err != nil {
 						return nil, 0, fmt.Errorf("%s of app %s: %w", ownerOf(e).entryText(i), r.app, err)
 					}
-					h := gateHeader(en)
-					w.routes[e.Route.Domain] = append(w.routes[e.Route.Domain], model.VerifyEntry{
-						Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
-						MAC: hex.EncodeToString(model.VerifyMAC(key, e.Route.Domain, h, v)), Secret: en.Token,
-					})
+					if ve, ok := publicGateEntry(e.Route.Domain, en, key, v); ok {
+						w.routes[e.Route.Domain] = append(w.routes[e.Route.Domain], ve)
+					}
 				}
 			}
 			work = append(work, w)

@@ -3,7 +3,11 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // tailnetListSpec is app name exposed at domain behind the list allow
@@ -71,7 +75,9 @@ func TestTailnetOnlyInTheDefaultOrg(t *testing.T) {
 // entries of the list are served as they are.
 func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
 	f, _ := gateBox(t, nil)
-	deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test", "        - tailnet: true\n"), nil)
+	// An entry of the tailnet and a range: the range alone would be served
+	// to the internet if the entry were not dropped whole.
+	deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test", "        - {tailnet: true, ips: [203.0.113.0/24]}\n"), nil)
 	if r := ingressRoutes(t, f)["gate.example.test"]; !r.Closed {
 		t.Errorf("an all-tailnet list on sg-caddy: %+v", r)
 	}
@@ -131,3 +137,95 @@ func TestTailnetListIsHeldLikeAnyOther(t *testing.T) {
 	_, err = h.srv.Service().SetAccess(ctx, operatorOf(org), "office", "web", ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}, {IPs: []string{"203.0.113.0/24"}}}})
 	wantRouteRefused(t, "a mixed override under tailnet_dns", err, KindInvalid, "tailnet_dns: public needs every entry of allow to hold tailnet")
 }
+
+// No hash of a tailnet entry's token reaches the public edge's verifier, on
+// any path: not the deploy's, not a secret set's regate, and not a route
+// carried while its spec or its access override can't be read, whose list
+// read back from sg-caddy names no token. A hash of it that some path wrote
+// all the same (the fragment is changed by hand here, as such a path would)
+// is not one the public edge keeps: only an entry marked public is.
+func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
+	const domain = "gate.example.test"
+	const next = "tailnet-0nly-t0ken-0123456789abcdef0123"
+	list := "        - {tailnet: true, token: GATE}\n        - token: OPS\n"
+	for _, unread := range []string{"spec", "override"} {
+		t.Run(unread, func(t *testing.T) {
+			f, k := gateBox(t, nil)
+			ctx := context.Background()
+			svc := f.srv.Service()
+			if unread == "spec" {
+				deployAs(t, f, org, "gate", tailnetListSpec("gate", domain, list), nil)
+			} else {
+				deployAs(t, f, org, "gate", ipsSpec("gate", domain), nil)
+				if _, err := svc.SetAccess(ctx, operatorOf(org), "gate", "web", ServiceAccessRequest{
+					Allow: []AccessEntry{{Tailnet: true, Token: "GATE"}, {Token: "OPS"}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, _ := nodeAssignment(t, f, f.nodeID)
+			key := openVerifyKey(t, k, a.Verify)
+			admits := func(what, value string) {
+				t.Helper()
+				a, _ := nodeAssignment(t, f, f.nodeID)
+				if a.Verify == nil {
+					t.Fatalf("%s: no verifier table", what)
+				}
+				if !slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", opsValue) }) {
+					t.Errorf("%s: OPS no longer admits: %+v", what, a.Verify.Routes[domain])
+				}
+				if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", value) }) {
+					t.Errorf("%s: the tailnet entry's token admits on the public edge", what)
+				}
+			}
+			admits("deployed", gateValue)
+			if _, err := svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
+				t.Fatal(err)
+			}
+			if fr := storedFragment(t, f, "gate"); fr.Verify == nil || slices.ContainsFunc(fr.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Secret == "GATE" }) {
+				t.Errorf("after secret set GATE, the fragment's entries are %+v", fr.Verify)
+			}
+			admits("after secret set", next)
+			// A hash of it written all the same.
+			if err := f.st.Tx(ctx, func(tx *store.Store) error {
+				return rewriteFragmentsOn(ctx, allApps(tx, org), "gate", func(n string, fr *model.Assignment) (bool, error) {
+					if n != f.nodeID || fr.Verify == nil {
+						return false, nil
+					}
+					fr.Verify.Routes[domain] = append(fr.Verify.Routes[domain], model.VerifyEntry{
+						Header: "Authorization", Bearer: true, MAC: macOf(key, domain, "Authorization", next), Secret: "GATE"})
+					return true, nil
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if unread == "spec" {
+				damageSpecOf(t, f, org, "gate")
+			} else {
+				damageOverride(t, f, accessPath("web"))
+			}
+			deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+			if r := ingressRoutes(t, f)[domain]; r.Closed || r.Allow == nil {
+				t.Fatalf("the carried route is %+v", r)
+			}
+			admits("carried", next)
+		})
+	}
+}
+
+// A tailnet entry's token is a gate token like any: one shorter than 32
+// bytes, or no whole header value, is refused at the deploy, though the
+// public edge never checks it.
+func TestTailnetTokenValueChecked(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	y := tailnetListSpec("gate", "gate.example.test", "        - {tailnet: true, token: GATE}\n")
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "gate", "GATE", "sh0rt-gate-value", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	wantGateRefused(t, f, "gate", y,
+		"service \"web\": expose.allow names the secret GATE, which is 16 bytes; a gate token needs 32 or more (`openssl rand -base64 32`)")
+	if err := f.vault.Set(context.Background(), allApps(f.st, org), "gate", "GATE", " 0123456789abcdef0123456789abcdef", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	wantGateRefused(t, f, "gate", y, "expose.allow names the secret GATE, whose value has a comma")
+}
+

@@ -766,16 +766,28 @@ func TestMatchEntriesByTokenName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	es := []model.VerifyEntry{{Header: "Authorization", Bearer: true, MAC: "aa", Secret: "A"}, {Header: "Authorization", Bearer: true, MAC: "bb", Secret: "B"}}
+	es := []model.VerifyEntry{{Header: "Authorization", Bearer: true, MAC: "aa", Secret: "A", Public: true}, {Header: "Authorization", Bearer: true, MAC: "bb", Secret: "B", Public: true},
+		{Header: "Authorization", Bearer: true, MAC: "cc", Secret: "C"}}
 	got := matchEntries(l, es)
-	if len(got) != 1 || got[0].MAC != "bb" || got[0].Secret != "" {
-		t.Errorf("matched %+v, want B's entry alone, without its name", got)
+	if len(got) != 1 || got[0].MAC != "bb" || got[0].Secret != "" || got[0].Public {
+		t.Errorf("matched %+v, want B's entry alone, without its name or mark", got)
 	}
 	// A route whose list is read back from sg-caddy (its spec can't be
-	// read) has no names: matched by its header and ranges.
+	// read) has no names: matched by its header and ranges, and only an
+	// entry marked public.
 	l.Entries[1].Token = ""
-	if got := matchEntries(l, es); len(got) != 2 {
+	if got := matchEntries(l, es); len(got) != 2 || slices.ContainsFunc(got, func(e model.VerifyEntry) bool { return e.MAC == "cc" }) {
 		t.Errorf("without names matched %+v", got)
+	}
+	// A fragment's table from before the mark: each of its entries is public.
+	old := &model.VerifyTable{Routes: map[string][]model.VerifyEntry{"r": {{Header: "Authorization", Bearer: true, MAC: "dd"}}}}
+	markPublic(old)
+	if !old.PublicMarked || !old.Routes["r"][0].Public {
+		t.Errorf("an older table marked: %+v", old)
+	}
+	marked := &model.VerifyTable{PublicMarked: true, Routes: map[string][]model.VerifyEntry{"r": {{Header: "Authorization", Bearer: true, MAC: "ee"}}}}
+	if markPublic(marked); marked.Routes["r"][0].Public {
+		t.Error("a marked table's unmarked entry was made public")
 	}
 }
 

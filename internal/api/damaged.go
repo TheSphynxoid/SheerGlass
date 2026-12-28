@@ -224,9 +224,15 @@ func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragm
 					continue
 				}
 				if out.Verify == nil {
-					out.Verify = &model.VerifyTable{Routes: map[string][]model.VerifyEntry{}}
+					out.Verify = &model.VerifyTable{Routes: map[string][]model.VerifyEntry{}, PublicMarked: true}
 				}
-				out.Verify.Routes[rt.Domain] = slices.Clone(es)
+				// The node's table is the public edge's alone: each entry of
+				// it is public.
+				kept := slices.Clone(es)
+				for i := range kept {
+					kept[i].Public = true
+				}
+				out.Verify.Routes[rt.Domain] = kept
 			}
 		}
 	}

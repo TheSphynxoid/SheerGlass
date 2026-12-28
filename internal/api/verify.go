@@ -294,11 +294,11 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 	out := map[string][]model.VerifyEntry{}
 	for _, e := range ingress.ExposedDomains(a) {
 		for i, en := range e.List(a) {
-			// A tailnet entry is never the public edge's: its token admits
-			// only on the tailnet, which the verifier does not check yet.
-			if en.Token == "" || en.Tailnet {
+			if en.Token == "" {
 				continue
 			}
+			// A tailnet entry's token is checked as any (publicGateEntry
+			// makes it no entry of the public edge's).
 			v, err := s.vault.Resolve(ctx, sc, app, en.Token)
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, errDeployInvalid{missingTokenRefusal(ownerOf(e), i, app)}
@@ -309,14 +309,43 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 			if msg := tokenValueRefusal(ownerOf(e).place(), en.Token, v); msg != "" {
 				return nil, errDeployInvalid{msg}
 			}
-			h := gateHeader(en)
-			out[e.Route.Domain] = append(out[e.Route.Domain], model.VerifyEntry{
-				Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
-				MAC: hex.EncodeToString(model.VerifyMAC(key, e.Route.Domain, h, v)), Secret: en.Token,
-			})
+			if ve, ok := publicGateEntry(e.Route.Domain, en, key, v); ok {
+				out[e.Route.Domain] = append(out[e.Route.Domain], ve)
+			}
 		}
 	}
 	return out, nil
+}
+
+// publicGateEntry is the public edge's verifier entry of en, a token entry
+// of route's list, whose token's value is v, under key: marked Public, and
+// named by its secret. It is the only maker of an app's entries (a deploy's,
+// a token's set or deletion, a key's replacement). An entry with tailnet,
+// or with no token, makes none: a tailnet entry's token admits only on the
+// tailnet, whose edge has no verifier entries yet (it closes the list).
+func publicGateEntry(route string, en spec.AllowEntry, key []byte, v string) (model.VerifyEntry, bool) {
+	if en.Token == "" || en.Tailnet {
+		return model.VerifyEntry{}, false
+	}
+	h := gateHeader(en)
+	return model.VerifyEntry{
+		Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
+		MAC: hex.EncodeToString(model.VerifyMAC(key, route, h, v)), Secret: en.Token, Public: true,
+	}, true
+}
+
+// markPublic marks every entry of t Public when t was made before entries
+// were marked (PublicMarked unset): no list could hold a tailnet entry then.
+func markPublic(t *model.VerifyTable) {
+	if t == nil || t.PublicMarked {
+		return
+	}
+	for _, es := range t.Routes {
+		for i := range es {
+			es[i].Public = true
+		}
+	}
+	t.PublicMarked = true
 }
 
 // putGateEntries gives frags[ingID], the app's fragment on the ingress
@@ -352,7 +381,7 @@ func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app stri
 	if err != nil {
 		return nil, err
 	}
-	f.Verify = &model.VerifyTable{Routes: routes}
+	f.Verify = &model.VerifyTable{Routes: routes, PublicMarked: true}
 	sum := sha256.Sum256(key)
 	return sum[:], nil
 }
@@ -504,6 +533,7 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		if f == nil || f.Verify == nil {
 			continue
 		}
+		markPublic(f.Verify)
 		if es := matchEntries(h.route.Allow, f.Verify.Routes[h.route.Domain]); len(es) > 0 {
 			t.Routes[h.route.Domain] = es
 		}
@@ -822,17 +852,19 @@ func (s *Service) gatePendingWarnings(ctx context.Context, sc *store.Scoped, nod
 	return out, nil
 }
 
-// matchEntries are those of es (an app's stored entries for a route) that
-// an entry of l, the route's list as Caddy is given it, has: the same
-// token's name (unless l was read back from Caddy's config, which holds
-// none), the same header and the same address ranges. One the list no
-// longer has (a list changed since the hashes were made) is left out: the
-// verifier never admits more than the list says. The token's name stays
-// with the fragment: the node is given none.
+// matchEntries are those of es (an app's stored entries for a route,
+// marked: markPublic) that are Public and that an entry of l, the route's
+// list as Caddy is given it, has: the same token's name (unless l was read
+// back from Caddy's config, which holds none), the same header and the same
+// address ranges. One the list no longer has (a list changed since the
+// hashes were made) is left out: the verifier never admits more than the
+// list says. One not marked Public (a tailnet entry's) is left out whatever
+// the list: a list read back holds no names to tell it by. The token's name
+// and the mark stay with the fragment: the node is given neither.
 func matchEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry {
 	var out []model.VerifyEntry
 	for _, e := range es {
-		if e.Bearer != (e.Header == "Authorization") {
+		if !e.Public || e.Bearer != (e.Header == "Authorization") {
 			continue
 		}
 		if slices.ContainsFunc(l.Entries, func(r ingress.AllowRule) bool {
@@ -1054,6 +1086,7 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 				return o, err
 			}
 		}
+		markPublic(f.Verify) // saved only with a change of its own
 		before, _ := json.Marshal(f.Verify)
 		for domain, es := range f.Verify.Routes {
 			kept := slices.DeleteFunc(slices.Clone(es), func(e model.VerifyEntry) bool { return e.Secret == name })
@@ -1073,12 +1106,10 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 						if en.Token != name {
 							continue
 						}
-						h := gateHeader(en)
-						f.Verify.Routes[e.Route.Domain] = append(f.Verify.Routes[e.Route.Domain], model.VerifyEntry{
-							Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
-							MAC: hex.EncodeToString(model.VerifyMAC(key, e.Route.Domain, h, *value)), Secret: name,
-						})
-						o.admitted++
+						if ve, ok := publicGateEntry(e.Route.Domain, en, key, *value); ok {
+							f.Verify.Routes[e.Route.Domain] = append(f.Verify.Routes[e.Route.Domain], ve)
+							o.admitted++
+						}
 					}
 				}
 			}
