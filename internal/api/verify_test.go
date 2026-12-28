@@ -586,15 +586,15 @@ func TestShortTokenRefused(t *testing.T) {
 	}
 }
 
-// A token the app's vault lacks is refused by its name, with the command
-// that sets it.
+// A token the app's vault lacks is refused by its entry's place, never by
+// what was written there, with the command that sets a secret.
 func TestMissingTokenRefused(t *testing.T) {
 	f, _ := gateBox(t, nil)
 	if _, err := f.vault.Delete(context.Background(), allApps(f.st, org), "gate", "OPS", "owner"); err != nil {
 		t.Fatal(err)
 	}
 	wantGateRefused(t, f, "gate", gatedSpec("gate", "gate.example.test"),
-		"service \"web\": expose.allow names the secret OPS, which app gate does not have: `sheerglass secret set gate OPS`")
+		"the token of entry 3 of service web names no secret of app gate: set the secret it means first (`sheerglass secret set gate <NAME>`)")
 }
 
 // gateMAC is the MAC the verifier holds for route's Bearer token.

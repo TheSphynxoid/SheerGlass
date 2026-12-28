@@ -182,7 +182,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 				continue
 			}
 			for _, e := range ingress.ExposedDomains(sp) {
-				for _, en := range e.List(sp) {
+				for i, en := range e.List(sp) {
 					if en.Token == "" {
 						continue
 					}
@@ -192,7 +192,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 						continue
 					}
 					if err != nil {
-						return nil, 0, fmt.Errorf("the gate token %s of %s: %w", en.Token, r.app, err)
+						return nil, 0, fmt.Errorf("%s of app %s: %w", ownerOf(e).entryText(i), r.app, err)
 					}
 					h := gateHeader(en)
 					w.routes[e.Route.Domain] = append(w.routes[e.Route.Domain], model.VerifyEntry{

@@ -257,12 +257,17 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 			return AppDetail{}, err
 		}
 		dom := domainOverrides(ovr)
+		gates, err := s.serviceGates(ctx, sc, app)
+		if err != nil {
+			return AppDetail{}, err
+		}
 		for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
 			e := a.Services[sn].Expose
 			if e == nil {
 				continue
 			}
 			x := ExposedDomain{Service: sn, Domain: e.Domain, FileDomain: e.Domain, Access: accessOf(app, sn, a.Services[sn], ovr).ServiceAccess}
+			x.Access.Gate = gates[sn]
 			if o, ok := dom[sn]; ok {
 				x.Domain, x.Overridden = o.Value, true // "" for one that can't be read
 			}

@@ -244,11 +244,19 @@ func gateHeader(e spec.AllowEntry) string {
 	return spec.CanonicalHeader(e.Header)
 }
 
-// missingTokenRefusal is the refusal of a list (at place, gateOwner.place)
-// that names a secret the app does not have.
-func missingTokenRefusal(place, name, app string) string {
-	return fmt.Sprintf("%s names the secret %s, which app %s does not have: `sheerglass secret set %s %s`",
-		place, name, app, app, name)
+// entryText names the token of entry i (from 0) of g's list by its place
+// alone: "the token of entry 2 of service web". What was written there is
+// never said, as it may be a value pasted where a name goes.
+func (g gateOwner) entryText(i int) string {
+	return fmt.Sprintf("the token of entry %d of %s", i+1, g.what())
+}
+
+// missingTokenRefusal is the refusal of the token of entry i of g's list,
+// one of app's, when it names no secret the app has. It names the entry by
+// its place, never by what was written (entryText).
+func missingTokenRefusal(g gateOwner, i int, app string) string {
+	return fmt.Sprintf("%s names no secret of app %s: set the secret it means first (`sheerglass secret set %s <NAME>`), "+
+		"or correct the entry; a token names a secret, never its value", g.entryText(i), app, app)
 }
 
 // tokenValueRefusal is why v can't be a gate token, "" when it can: at
@@ -285,16 +293,16 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 	}
 	out := map[string][]model.VerifyEntry{}
 	for _, e := range ingress.ExposedDomains(a) {
-		for _, en := range e.List(a) {
+		for i, en := range e.List(a) {
 			if en.Token == "" {
 				continue
 			}
 			v, err := s.vault.Resolve(ctx, sc, app, en.Token)
 			if errors.Is(err, store.ErrNotFound) {
-				return nil, errDeployInvalid{missingTokenRefusal(ownerOf(e).place(), en.Token, app)}
+				return nil, errDeployInvalid{missingTokenRefusal(ownerOf(e), i, app)}
 			}
 			if err != nil {
-				return nil, fmt.Errorf("the gate token %s of %s: %w", en.Token, ownerOf(e).what(), err)
+				return nil, fmt.Errorf("%s: %w", ownerOf(e).entryText(i), err)
 			}
 			if msg := tokenValueRefusal(ownerOf(e).place(), en.Token, v); msg != "" {
 				return nil, errDeployInvalid{msg}
@@ -377,7 +385,7 @@ func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.S
 	}
 	for _, t := range toks {
 		if !slices.ContainsFunc(held, func(m secrets.Masked) bool { return m.Name == t.name }) {
-			return missingTokenRefusal(t.place(), t.name, a.Name), nil
+			return missingTokenRefusal(t.gateOwner, t.entry, a.Name), nil
 		}
 	}
 	first := toks[0].place()
@@ -580,8 +588,12 @@ var appGateWords = map[string]string{
 	GateTokenNotAdmitted:  "a token its list names is not admitted: its secret was deleted, or set to a value that can be no token, or set while the verifier key couldn't be read; set it again (`sheerglass secret set`)",
 }
 
-// appGate is one app's gate word (gateClosed).
-type appGate struct{ app, word string }
+// appGate is one app's gate word (gateClosed), and its fragment on the
+// ingress node (nil for a gate the server closed).
+type appGate struct {
+	app, word string
+	f         *model.Assignment
+}
 
 // gateClosed is, for the apps of sc whose fragment on the box's ingress
 // node holds a verifier table (their lists have a token) or whose gate
@@ -640,11 +652,11 @@ func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) 
 	for _, g := range gs {
 		switch {
 		case g.closed:
-			closed = append(closed, appGate{g.app, GateClosedUntilDeploy})
+			closed = append(closed, appGate{g.app, GateClosedUntilDeploy, nil})
 		case node != "":
-			closed = append(closed, appGate{g.app, node})
+			closed = append(closed, appGate{g.app, node, g.f})
 		case tokenNotAdmitted(ctx, sc, g.app, g.f):
-			closed = append(closed, appGate{g.app, GateTokenNotAdmitted})
+			closed = append(closed, appGate{g.app, GateTokenNotAdmitted, g.f})
 		}
 	}
 	return ingID, closed, nil
@@ -654,28 +666,72 @@ func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) 
 // has no entry in f, its fragment on the ingress node. A spec that can't
 // be read tells nothing.
 func tokenNotAdmitted(ctx context.Context, sc *store.Scoped, app string, f *model.Assignment) bool {
+	return slices.ContainsFunc(gatedLists(ctx, sc, app, f), func(g gatedList) bool { return g.missing })
+}
+
+// gatedList is an exposed list of an app's deployed spec that names a
+// token: its owner, and whether one of its tokens has no entry in the
+// app's fragment on the ingress node.
+type gatedList struct {
+	owner   gateOwner
+	missing bool
+}
+
+// gatedLists are the lists of app's deployed spec (its effective lists)
+// that name a token, each with whether f, its fragment on the ingress node,
+// lacks an entry for one of them (nil f: none is looked for). A spec that
+// can't be read tells nothing.
+func gatedLists(ctx context.Context, sc *store.Scoped, app string, f *model.Assignment) []gatedList {
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if err != nil {
-		return false
+		return nil
 	}
 	sp, err := effectiveSpec(ctx, sc, app, raw)
 	if err != nil {
-		return false
+		return nil
 	}
+	var out []gatedList
 	for _, e := range ingress.ExposedDomains(sp) {
+		g, named := gatedList{owner: ownerOf(e)}, false
 		for _, en := range e.List(sp) {
 			if en.Token == "" {
 				continue
 			}
+			named = true
 			h := gateHeader(en)
-			if !slices.ContainsFunc(f.Verify.Routes[e.Route.Domain], func(v model.VerifyEntry) bool {
+			if f != nil && f.Verify != nil && !slices.ContainsFunc(f.Verify.Routes[e.Route.Domain], func(v model.VerifyEntry) bool {
 				return v.Secret == en.Token && v.Header == h
 			}) {
-				return true
+				g.missing = true
 			}
 		}
+		if named {
+			out = append(out, g)
+		}
 	}
-	return false
+	return out
+}
+
+// serviceGates are the gate words of app's exposed services, read through
+// sc, by service (ServiceAccess.Gate): for each service whose deployed list
+// names a token and whose gate refuses them, the ingress node's word when
+// it can't check tokens (the whole host answers the fixed 403), or
+// closed-until-deploy when the server closed the app's gate, on every such
+// service; token-not-admitted only on a service one of whose own tokens has
+// no entry. A service of addresses alone has none.
+func (s *Service) serviceGates(ctx context.Context, sc *store.Scoped, app string) (map[string]string, error) {
+	_, closed, err := s.gateClosed(ctx, sc, app)
+	if err != nil || len(closed) == 0 {
+		return nil, err
+	}
+	g := closed[0]
+	out := map[string]string{}
+	for _, l := range gatedLists(ctx, sc, app, g.f) {
+		if l.owner.service != "" && (g.word != GateTokenNotAdmitted || l.missing) {
+			out[l.owner.service] = g.word
+		}
+	}
+	return out, nil
 }
 
 // gateClosedWarnings are the WarnGateClosed warnings of sc's apps (only

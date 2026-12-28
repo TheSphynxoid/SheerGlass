@@ -452,10 +452,16 @@ func (s *Service) AppAccess(ctx context.Context, a Actor, app string) ([]Service
 	if err != nil {
 		return nil, err
 	}
+	gates, err := s.serviceGates(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
 	out := []ServiceAccess{}
 	for _, sn := range slices.Sorted(maps.Keys(sp.Services)) {
 		if sv := sp.Services[sn]; sv.Expose != nil {
-			out = append(out, accessOf(app, sn, sv, ovr).ServiceAccess)
+			x := accessOf(app, sn, sv, ovr).ServiceAccess
+			x.Gate = gates[sn]
+			out = append(out, x)
 		}
 	}
 	return out, nil
@@ -561,15 +567,17 @@ func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, 
 		if cur, err := effectiveApp(sp, ovr); err == nil {
 			maps.Copy(had, secretRefs(cur))
 		}
+		// The new tokens are named by their entries' places, never by what
+		// was written: it may be a value pasted for a name.
 		var added []string
-		for n := range secretRefs(eff) {
-			if !had[n] {
-				added = append(added, n)
+		owner := gateOwner{service: service}
+		for i, e := range v.allow {
+			if e.Token != "" && !had[e.Token] {
+				added = append(added, owner.entryText(i))
 			}
 		}
 		if len(added) > 0 {
-			slices.Sort(added)
-			return ch, serviceErr(KindForbidden, "forbidden: this list names the secret(s) %s as a token, which the app does not use yet; "+
+			return ch, serviceErr(KindForbidden, "forbidden: %s names as a token a secret the app does not use yet; "+
 				"naming a secret as a gate token needs the %s permission (ask an owner or admin to change it)",
 				strings.Join(added, ", "), authz.SecretsRead)
 		}
@@ -667,17 +675,18 @@ func auditList(l []spec.AllowEntry) any {
 // "" when each can: the secret is missing, short or no header's value
 // (verify.go's sentences, which name the secret, never its value).
 func (s *Service) accessTokenRefusal(ctx context.Context, sc *store.Scoped, app, service string, l []spec.AllowEntry) (string, error) {
-	place := gateOwner{service: service}.place()
-	for _, e := range l {
+	owner := gateOwner{service: service}
+	place := owner.place()
+	for i, e := range l {
 		if e.Token == "" {
 			continue
 		}
 		v, err := s.vault.Resolve(ctx, sc, app, e.Token)
 		if errors.Is(err, store.ErrNotFound) {
-			return missingTokenRefusal(place, e.Token, app), nil
+			return missingTokenRefusal(owner, i, app), nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("the gate token %s of service %s: %w", e.Token, service, err)
+			return "", fmt.Errorf("%s: %w", owner.entryText(i), err)
 		}
 		if msg := tokenValueRefusal(place, e.Token, v); msg != "" {
 			return msg, nil

@@ -218,7 +218,10 @@ var secretRefRe = regexp.MustCompile(`\$\{secrets\.([^.}]+)\}`)
 // hands to its containers (every service's and job's secrets: entry and
 // every ${secrets.NAME} in a service's or job's env), and the gate tokens
 // its lists name (expose.allow), whose hashes its deploy makes.
-func secretRefs(sp *spec.App) map[string]bool {
+func secretRefs(sp *spec.App) map[string]bool { return secretRefsBut(sp, true) }
+
+// secretRefsBut is secretRefs, with the gate tokens' names only when tokens.
+func secretRefsBut(sp *spec.App, tokens bool) map[string]bool {
 	refs := map[string]bool{}
 	if sp == nil {
 		return refs
@@ -242,8 +245,10 @@ func secretRefs(sp *spec.App) map[string]bool {
 		}
 		env(j.Env)
 	}
-	for _, t := range gateTokens(sp) {
-		refs[t.name] = true
+	if tokens {
+		for _, t := range gateTokens(sp) {
+			refs[t.name] = true
+		}
 	}
 	return refs
 }
@@ -259,16 +264,24 @@ func addedSecretsRefusal(mayReadSecrets bool, prev, next *spec.App) string {
 		return ""
 	}
 	had := secretRefs(prev)
+	// A secret named only as a gate token is said by its entry's place,
+	// never by what was written there: it may be a value pasted for a name.
+	named := secretRefsBut(next, false)
 	var added []string
-	for n := range secretRefs(next) {
+	for n := range named {
 		if !had[n] {
 			added = append(added, n)
+		}
+	}
+	slices.Sort(added)
+	for _, t := range gateTokens(next) {
+		if !had[t.name] && !named[t.name] {
+			added = append(added, t.entryText(t.entry))
 		}
 	}
 	if len(added) == 0 {
 		return ""
 	}
-	slices.Sort(added)
 	return fmt.Sprintf("forbidden: this spec gives the app secret(s) %s, which its stored spec does not; "+
 		"adding a secret reference needs the %s permission (ask an owner or admin to deploy it)",
 		strings.Join(added, ", "), authz.SecretsRead)

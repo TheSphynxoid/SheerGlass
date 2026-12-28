@@ -214,7 +214,7 @@ services:
 		{"web", ServiceAccessRequest{Allow: officeAndGate, Everybody: true}, "not both"},
 		{"web", listOf(AccessEntry{IPs: []string{"0.0.0.0/0"}}), "is every address"},
 		{"web", listOf(AccessEntry{}), "holds no condition"},
-		{"web", listOf(AccessEntry{Token: "MISSING"}), "names the secret MISSING, which app gate does not have"},
+		{"web", listOf(AccessEntry{Token: "MISSING"}), "the token of entry 1 of service web names no secret of app gate"},
 		{"web", listOf(AccessEntry{Token: "SHORT"}), "which is 9 bytes"},
 		{"web", listOf(AccessEntry{Token: "GATE", Header: "Authorization"}), "leave header out"},
 		{"web.expose", listOf(officeAndGate...), "service name"},
@@ -690,7 +690,7 @@ func TestAccessHeldForAgents(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"allow":[{"ips":["0.0.0.0/0"]}]}`:                   "is every address",
 		`{"allow":[{"ips":[], "token":"GATE"}]}`:              "is empty",
-		`{"allow":[{"token":"NONE"}]}`:                        "which app office does not have",
+		`{"allow":[{"token":"NONE"}]}`:                        "names no secret of app office",
 		`{"allow":[{"ips":["10.0.0.0/8"]}],"everybody":true}`: "not both",
 	} {
 		code, _, out := h.call(t, h.agent.Token, "PUT", path, body, nil)
@@ -762,7 +762,7 @@ func TestAccessTokenNeedsSecretsRead(t *testing.T) {
 	deployAs(t, f, org, "gate", ipsSpec("gate", "gate.example.test"), nil)
 	deployer := Actor{Org: org, Name: "dee", Account: "dee", Access: testAccess(org, "dee", RoleDeployer)}
 	_, err := svc.SetAccess(ctx, deployer, "gate", "web", listOf(officeAndGate...))
-	if kindOf(err) != KindForbidden || !strings.Contains(err.Error(), "GATE") || !strings.Contains(err.Error(), "secrets.read") {
+	if kindOf(err) != KindForbidden || !strings.Contains(err.Error(), "the token of entry 2 of service web") || !strings.Contains(err.Error(), "secrets.read") {
 		t.Errorf("a deployer's token list: %v", err)
 	}
 	if _, err := svc.PlanAccessChange(ctx, deployer, "gate", "web", &ServiceAccessRequest{Allow: officeAndGate}, ""); kindOf(err) != KindForbidden {

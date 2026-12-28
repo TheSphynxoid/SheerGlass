@@ -122,7 +122,15 @@ type ServiceAccessRequest struct {
 // app's deploys are refused until it is set again or cleared. Digest
 // names who may reach the service now and what a clear goes back to (the
 // stored override, if any, and the file's list), opaque: send it as from to change the list
-// only from what was shown. It is empty on a plan's To.
+// only from what was shown. It is empty on a plan's To. Gate, when set, is
+// why the gate of the tokens its served list names refuses them, a fixed
+// word, never free text: the ingress node's (agent-too-old, no-node-key,
+// verifier-key-missing, verifier-key-unreadable, verify-port-clash,
+// gateway-unknown, gateway-refused), with which the whole host answers the
+// fixed 403; or the app's own, with which only its tokens are refused and
+// its entries without one still admit: closed-until-deploy (every token of
+// it) or token-not-admitted (one of its tokens). AppAccess and the app's
+// page fill it; a plan does not.
 type ServiceAccess struct {
 	Service       string        `json:"service"`
 	Domain        string        `json:"domain"`
@@ -133,6 +141,7 @@ type ServiceAccess struct {
 	Overridden    bool          `json:"overridden"`
 	Unreadable    bool          `json:"unreadable,omitempty"`
 	Digest        string        `json:"digest,omitempty"`
+	Gate          string        `json:"gate,omitempty"`
 }
 
 // AccessPlan is what changing who may reach a service does: From and To,

@@ -499,7 +499,7 @@ func TestRouteTokenIsVerified(t *testing.T) {
 	const domain = "back.example.test"
 	y := "version: 2\nname: gate\nroutes:\n  back:\n    domain: " + domain + "\n    port: 9100\n    allow:\n      - token: GATE\n"
 	_, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "gate", DeployRequest{Spec: strings.Replace(y, "GATE", "NOPE", 1)})
-	wantRouteRefused(t, "a missing token", err, KindInvalid, "routes.back.allow names the secret NOPE")
+	wantRouteRefused(t, "a missing token", err, KindInvalid, "the token of entry 1 of route back names no secret of app gate")
 	deployAs(t, f, org, "gate", y, nil)
 
 	a, _ := nodeAssignment(t, f, f.nodeID)
