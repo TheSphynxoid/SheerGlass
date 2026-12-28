@@ -172,6 +172,9 @@ type AppProps struct {
 	DefaultZone string
 	DomainForm  DomainForm
 	Plan        *DomainPlanView
+	// AccessEdit, when set, is a previewed change of who may reach a
+	// service, shown in its dialog, open (a page without scripts).
+	AccessEdit *AccessPlanView
 	// Resources: the spec's resources with their fields and backup state.
 	Resources []ResourceRow
 	// SpecOverrides maps a spec path to the dashboard's value replacing

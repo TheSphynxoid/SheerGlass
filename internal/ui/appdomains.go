@@ -6,9 +6,11 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -20,6 +22,15 @@ import (
 // confirmation's "also delete the old DNS record" box is ticked (offered
 // when the plan found one SheerGlass manages); otherwise the answer links
 // to the DNS page, where an unused record can be deleted later.
+//
+// Who may reach each service is shown beside its domain and changed in
+// dialogs: the entries typed one per line in the CLI's form, checked with
+// the CLI's own code (spec.ParseAllowList), previewed (PlanAccessChange)
+// with what the change closes and opens, then confirmed (SetAccess); opening
+// it to everybody and going back to the spec file's list (ClearAccess) are
+// confirmed actions of their own, their plans shown with them. Every change
+// sends the digest of the list the page showed (from), so one made from a
+// list somebody replaced meanwhile is refused, in its dialog.
 
 // confirmRefusal is a change posted without its confirmation.
 func confirmRefusal(what string) error {
@@ -30,7 +41,7 @@ func confirmRefusal(what string) error {
 func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.AppDetail) {
 	ctx := r.Context()
 	for _, x := range d.Exposed {
-		row := pages.DomainRow{Service: x.Service, Host: x.Domain, FileHost: x.FileDomain, Overridden: x.Overridden}
+		row := accessRow(x, d.Warnings)
 		if x.Overridden {
 			// What a reset would do; not knowing is not fatal.
 			if plan, err := u.svc.PlanDomainChange(ctx, q.actor, p.Name, x.Service, ""); err == nil {
@@ -40,6 +51,7 @@ func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.
 				}
 			}
 		}
+		u.accessPlans(r, q, p.Name, &row, x.Access)
 		p.Domains = append(p.Domains, row)
 	}
 	if o, ok := u.orgReads(q.actor); ok {
@@ -191,4 +203,206 @@ func domainAnswer(moved string, plan api.DomainPlan, deleteOld bool, res api.Dom
 		a.href, a.hrefText = "/dns", text
 	}
 	return a
+}
+
+// accessRow is the row of exposed service x: its domain, and who may reach
+// it. warnings are the app's own (AppDetail.Warnings): a gate-closed one
+// closes a list that has a token.
+func accessRow(x api.ExposedDomain, warnings []api.Warning) pages.DomainRow {
+	a := x.Access
+	row := pages.DomainRow{Service: x.Service, Host: x.Domain, FileHost: x.FileDomain, Overridden: x.Overridden,
+		Access: accessLines(a.Allow), Everybody: a.Everybody && !a.Unreadable, AccessOverridden: a.Overridden,
+		FileAccess: accessLines(a.FileAllow), FileEverybody: a.FileEverybody, AccessUnreadable: a.Unreadable, AccessDigest: a.Digest}
+	if slices.ContainsFunc(a.Allow, func(e api.AccessEntry) bool { return e.Token != "" }) {
+		for _, w := range warnings {
+			if w.Kind == api.WarnGateClosed {
+				row.AccessClosed = w.Message
+			}
+		}
+	}
+	return row
+}
+
+// accessLines are the entries of l as the CLI writes them.
+func accessLines(l []api.AccessEntry) []string {
+	out := make([]string, 0, len(l))
+	for _, e := range l {
+		out = append(out, spec.AllowEntry{IPs: e.IPs, Token: e.Token, Header: e.Header}.String())
+	}
+	return out
+}
+
+// accessShown is a list in a plan: its entries, or "everybody", or that it
+// can't be read; and where it is set.
+func accessShown(a api.ServiceAccess) (entries []string, where string) {
+	switch {
+	case a.Unreadable:
+		return []string{"a list that can't be read"}, "set in the dashboard"
+	case a.Everybody:
+		entries = []string{"everybody"}
+	default:
+		entries = accessLines(a.Allow)
+	}
+	if a.Overridden {
+		return entries, "set in the dashboard"
+	}
+	return entries, "the spec file's"
+}
+
+// accessPlanView is plan as its dialog shows it; entries is the new list,
+// as its confirmation sends it.
+func accessPlanView(service string, plan api.AccessPlan, entries []string) *pages.AccessPlanView {
+	v := &pages.AccessPlanView{Service: service, From: plan.From.Digest, Entries: entries, Opens: plan.Opens, Closes: plan.Closes}
+	v.Now, v.NowWhere = accessShown(plan.From)
+	v.After, v.AfterWhere = accessShown(plan.To)
+	return v
+}
+
+// accessPlans offers, on row, opening its service to everybody (unless
+// everybody reaches it) and going back to the spec file's list (when the
+// dashboard's replaces it), each with its plan from the list a shows. A plan
+// that can't be made is said in its dialog, not fatal.
+func (u *UI) accessPlans(r *http.Request, q *request, app string, row *pages.DomainRow, a api.ServiceAccess) {
+	plan := func(req *api.ServiceAccessRequest) *pages.AccessPlanView {
+		p, err := u.svc.PlanAccessChange(r.Context(), q.actor, app, row.Service, req, a.Digest)
+		if err != nil {
+			_, msg := api.ErrorStatus(err)
+			return &pages.AccessPlanView{Service: row.Service, From: a.Digest, Problem: msg}
+		}
+		return accessPlanView(row.Service, p, nil)
+	}
+	if !a.Everybody || a.Unreadable {
+		row.Open = plan(&api.ServiceAccessRequest{Everybody: true})
+	}
+	if a.Overridden {
+		row.Clear = plan(nil)
+	}
+}
+
+// accessEntries reads the entries typed in an access dialog, one per line
+// (each value of the field, split into lines; blank lines left out), with
+// the CLI's own check: the list as the request sends it, and each entry as
+// the CLI writes it.
+func accessEntries(r *http.Request) ([]api.AccessEntry, []string, error) {
+	var lines []string
+	for _, v := range r.PostForm["entries"] {
+		for _, l := range strings.Split(v, "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				lines = append(lines, l)
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return nil, nil, &api.ServiceError{Kind: api.KindInvalid, Message: "Give at least one entry, one per line; to let everybody reach the service, use Open to everybody. Nothing was changed."}
+	}
+	l, err := spec.ParseAllowList(lines)
+	if err != nil {
+		return nil, nil, &api.ServiceError{Kind: api.KindInvalid, Message: err.Error() + ". Nothing was changed."}
+	}
+	allow, shown := make([]api.AccessEntry, len(l)), make([]string, len(l))
+	for i, e := range l {
+		allow[i], shown[i] = api.AccessEntry{IPs: e.IPs, Token: e.Token, Header: e.Header}, e.String()
+	}
+	return allow, shown, nil
+}
+
+// accessErrTo is where a refusal of an access form of app's service goes:
+// part of the service's dialog (pages.AccessPlace), or the section's notice
+// when the app exposes no such service, as the page then has no such dialog.
+func (u *UI) accessErrTo(r *http.Request, q *request, app, service, part string) string {
+	as, err := u.svc.AppAccess(r.Context(), q.actor, app)
+	if err != nil || !slices.ContainsFunc(as, func(a api.ServiceAccess) bool { return a.Service == service }) {
+		return ""
+	}
+	return "#" + pages.AccessPlace(service, part)
+}
+
+// notShownRefusal is a change posted without the digest of the list it was
+// planned from.
+func notShownRefusal() error {
+	return &api.ServiceError{Kind: api.KindInvalid, Message: "Preview the change first: it is made only from the list the page showed. Nothing was changed."}
+}
+
+// accessPreview shows, in the service's dialog, what changing who may reach
+// it to the typed entries would do, with its confirmation, changing
+// nothing; without scripts, the section with the dialog open.
+func (u *UI) accessPreview(w http.ResponseWriter, r *http.Request, q *request) {
+	app, svc := r.PathValue("app"), formValue(r, "service")
+	var plan api.AccessPlan
+	allow, shown, err := accessEntries(r)
+	if err == nil {
+		plan, err = u.svc.PlanAccessChange(r.Context(), q.actor, app, svc, &api.ServiceAccessRequest{Allow: allow}, formValue(r, "from"))
+	}
+	if err != nil {
+		u.appAnswer(w, r, q, app, answered{section: secDomains, errTo: u.accessErrTo(r, q, app, svc, "plan")}, err)
+		return
+	}
+	v := accessPlanView(svc, plan, shown)
+	if isHTMX(r) {
+		render(w, r, http.StatusOK, pages.AccessPlanBox(app, q.csrf(), *v))
+		return
+	}
+	p, err := u.appProps(r, q, app, secDomains)
+	if err != nil {
+		appFailed(w, err)
+		return
+	}
+	p.AccessEdit = v
+	render(w, r, http.StatusOK, pages.App(p))
+}
+
+// setAccess changes who may reach a service once confirmed, from the list
+// the page showed (from): to the entries previewed, or with everybody=yes to
+// everybody. The override is stored with the app's redeploy.
+func (u *UI) setAccess(w http.ResponseWriter, r *http.Request, q *request) {
+	app, svc, from := r.PathValue("app"), formValue(r, "service"), formValue(r, "from")
+	everybody := formValue(r, "everybody") == "yes"
+	part, what := "notice", "change who may reach the service"
+	if everybody {
+		part, what = "open-notice", "open the service to everybody"
+	}
+	var res api.AccessChangeResponse
+	var err error
+	req := api.ServiceAccessRequest{Everybody: everybody, From: from}
+	switch {
+	case formValue(r, "confirm") != "yes":
+		err = confirmRefusal(what)
+	case from == "":
+		err = notShownRefusal()
+	case !everybody:
+		req.Allow, _, err = accessEntries(r)
+	}
+	if err == nil {
+		res, err = u.svc.SetAccess(r.Context(), u.actor(q), app, svc, req)
+	}
+	u.accessAnswer(w, r, q, app, svc, part, "Who may reach "+svc+" is changed", res, err)
+}
+
+// clearAccess puts a service back on the spec file's list once confirmed,
+// from the list the page showed (from).
+func (u *UI) clearAccess(w http.ResponseWriter, r *http.Request, q *request) {
+	app, svc, from := r.PathValue("app"), formValue(r, "service"), formValue(r, "from")
+	var res api.AccessChangeResponse
+	var err error
+	switch {
+	case formValue(r, "confirm") != "yes":
+		err = confirmRefusal("put the service back on the spec file's list")
+	case from == "":
+		err = notShownRefusal()
+	default:
+		res, err = u.svc.ClearAccess(r.Context(), u.actor(q), app, svc, from)
+	}
+	u.accessAnswer(w, r, q, app, svc, "clear-notice", svc+" is back on the spec file's list", res, err)
+}
+
+// accessAnswer answers a change of who may reach app's service: what
+// changed and the redeploy, with its warnings; a refusal goes to part of the
+// service's dialogs (accessErrTo).
+func (u *UI) accessAnswer(w http.ResponseWriter, r *http.Request, q *request, app, svc, part, changed string, res api.AccessChangeResponse, err error) {
+	a := answered{section: secDomains, stay: true, details: res.Warnings,
+		note: fmt.Sprintf("%s: redeploying the current images as %s.", changed, res.DeploymentID)}
+	if err != nil {
+		a.errTo = u.accessErrTo(r, q, app, svc, part)
+	}
+	u.appAnswer(w, r, q, app, a, err)
 }

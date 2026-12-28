@@ -371,6 +371,11 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/domains/preview", api.ClassPublic}, action, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).domainPreview},
 	{Route{http.MethodPost, "/apps/{app}/domains", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setDomain},
 	{Route{http.MethodPost, "/apps/{app}/domains/reset", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetDomain},
+	// Who may reach a service: previewed (a read), then changed or put back
+	// on the spec file's list, each redeploying the app.
+	{Route{http.MethodPost, "/apps/{app}/access/preview", api.ClassPublic}, action, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).accessPreview},
+	{Route{http.MethodPost, "/apps/{app}/access", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setAccess},
+	{Route{http.MethodPost, "/apps/{app}/access/clear", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).clearAccess},
 	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).runJob},
 	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead), (*UI).stopRun},
 	// Renaming and moving an app: organisation acts (a rename frees and

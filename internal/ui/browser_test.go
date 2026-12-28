@@ -1776,11 +1776,79 @@ const refusedForms = `
 func TestBrowserRefusalInItsDialog(t *testing.T) {
 	t.Parallel()
 	f := browserFixture(t)
+	// A list set in the dashboard: the Domains page has every access dialog.
+	secondDeployment(t, f)
+	if _, err := f.svc.SetAccess(context.Background(), api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", "caddy", officeList); err != nil {
+		t.Fatal(err)
+	}
 	got := eachPage(t, f, []string{"/apps/galerie/env", "/apps/galerie/domains", "/apps/galerie/backups", "/apps/galerie/runs", "/apps/galerie/settings", "/backups", "/secrets"},
 		browseOpts{}, refusedForms)
 	wantOut(t, got, map[string]string{"rotate": "secret value is empty"})
 	if n := got.Out["behind"]; n == "" || n == "1" {
 		t.Errorf("%q refusals were for a place behind the dialog: too few", n)
+	}
+}
+
+// Who may reach a service is changed in its dialog: a refused list says why
+// there, the preview shows what the change closes before it is confirmed,
+// and a change made from a list somebody replaced meanwhile is refused there
+// too, in the server's words.
+func TestBrowserAccessDialog(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	secondDeployment(t, f)
+	owner := api.OwnerActor(fixtureOrg, api.SourceCLI)
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/domains", browseOpts{
+		Do: map[string]func(){"replace": func() {
+			if _, err := f.svc.SetAccess(context.Background(), owner, "galerie", "caddy", api.ServiceAccessRequest{
+				Allow: []api.AccessEntry{{IPs: []string{"192.0.2.0/24"}}}}); err != nil {
+				t.Errorf("replace: %v", err)
+			}
+		}},
+		Script: `
+		const open = async () => {
+			const dialog = document.querySelector("#access-caddy-dialog");
+			document.querySelector('[data-open-dialog="access-caddy-dialog"]').click();
+			await t.until(() => dialog.open);
+			return dialog;
+		};
+		// settled resolves once the next answer is in and htmx has wired it.
+		const settled = () => new Promise((done) => document.addEventListener("htmx:afterSettle", () => setTimeout(done), { once: true }));
+		const preview = async (dialog, entries) => {
+			const plan = dialog.querySelector("#access-caddy-plan"), over = settled();
+			dialog.querySelector('textarea[name="entries"]').value = entries;
+			dialog.querySelector("#access-caddy-preview").click();
+			await over;
+			return plan;
+		};
+		// A form sent without htmx loads another page: it says which.
+		if (visit > 1) { out.left = location.pathname; return; }
+		let dialog = await open();
+		let plan = await preview(dialog, "ips=10.0.0.1/8");
+		out.refused = dialog.open + ", " + plan.textContent.includes("has host bits set: write 10.0.0.0/8");
+		plan = await preview(dialog, "ips=203.0.113.0/24");
+		out.closes = plan.textContent.includes("It closes:") + ", " + [...plan.querySelectorAll("code.given")].map((e) => e.textContent).join(" ");
+		plan.querySelector('input[name="confirm"]').checked = true;
+		const changed = settled();
+		plan.querySelector("#access-caddy-apply").click();
+		await changed;
+		out.gone = !document.contains(dialog);
+		const panel = document.querySelector("#domains-panel");
+		out.limited = panel.textContent.includes("Limited") && panel.textContent.includes("ips=203.0.113.0/24");
+		out.offered = !!document.querySelector("#access-caddy-open-dialog") && !!document.querySelector("#access-caddy-clear-dialog");
+		// Somebody else changes the list between the preview and the confirmation.
+		dialog = await open();
+		plan = await preview(dialog, "ips=198.51.100.0/24");
+		await t.server("replace");
+		plan.querySelector('input[name="confirm"]').checked = true;
+		plan.querySelector("#access-caddy-apply").click();
+		const notice = plan.querySelector("#access-caddy-notice");
+		await t.until(() => notice.textContent.trim() !== "");
+		out.meanwhile = dialog.open + ", " + notice.textContent.includes("was changed meanwhile, so nothing was changed");`})
+	wantOut(t, got, map[string]string{"refused": "true, true", "closes": "true, 203.0.113.0/24", "limited": "true", "offered": "true",
+		"meanwhile": "true, true", "left": "", "gone": "true"})
+	if a := accessOf(t, f); len(a.Allow) != 1 || a.Allow[0].IPs[0] != "192.0.2.0/24" {
+		t.Errorf("after the refused change: %+v", a)
 	}
 }
 

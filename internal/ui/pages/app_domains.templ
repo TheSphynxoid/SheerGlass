@@ -1,16 +1,105 @@
 package pages
 
-import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+import (
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
 
 // DomainRow is one exposed service's domain: Host is the one it answers
 // on, FileHost the spec file's. ResetGap, for an overridden one, says what
 // going back to the file's domain does; ResetOldRecord is the host whose
 // DNS record (one SheerGlass manages) the reset can delete, "" if none.
+//
+// Who may reach the service: Access is each entry of its list as the CLI
+// writes it (empty when Everybody), FileAccess and FileEverybody the spec
+// file's, AccessOverridden that the dashboard's list replaces the file's.
+// AccessUnreadable: the dashboard's list can't be read (access-unreadable).
+// AccessClosed is why the gate of its list's tokens is closed (the app's
+// gate-closed warning, its word in parentheses), "" when it is not.
+// AccessDigest names the list shown: a change is made from it. Open and
+// Clear are the plans of opening it to everybody and of going back to the
+// spec file's list, shown before either is confirmed; nil when not offered.
 type DomainRow struct {
 	Service, Host, FileHost string
 	Overridden              bool
 	ResetGap                string
 	ResetOldRecord          string
+
+	Access           []string
+	Everybody        bool
+	AccessOverridden bool
+	FileAccess       []string
+	FileEverybody    bool
+	AccessUnreadable bool
+	AccessClosed     string
+	AccessDigest     string
+	Open, Clear      *AccessPlanView
+}
+
+// AccessPlanView is a planned change of who may reach Service: the lists
+// Now and After (each entry as the CLI writes it, or "everybody"), where
+// each comes from, and what the change closes and opens (sentences with
+// names between backticks). From is the digest of the list it was planned
+// from, which the confirmation sends; Entries the new list, one entry each
+// (none for everybody or the clear). Problem, when set, is why it can't be
+// made now, in the server's words, and nothing else is known.
+type AccessPlanView struct {
+	Service              string
+	From                 string
+	Entries              []string
+	Now, After           []string
+	NowWhere, AfterWhere string
+	Opens, Closes        []string
+	Problem              string
+}
+
+// AccessPlace is the id of a part of service's access dialogs: "dialog"
+// (the change), "plan" (its preview), "notice" (its confirmation's
+// refusal), and "open-dialog", "open-notice", "clear-dialog",
+// "clear-notice" for opening to everybody and going back to the file.
+func AccessPlace(service, part string) string { return "access-" + service + "-" + part }
+
+// accessStatus is the badge of who may reach d's service.
+func accessStatus(d DomainRow) components.Status {
+	switch {
+	case d.AccessUnreadable:
+		return components.StatusUnknown
+	case d.AccessClosed != "":
+		return components.StatusClosed
+	case d.Everybody:
+		return components.StatusEverybody
+	}
+	return components.StatusLimited
+}
+
+// accessText is a list as one line: "everybody", or its entries.
+func accessText(everybody bool, entries []string) string {
+	if everybody {
+		return "everybody"
+	}
+	return strings.Join(entries, " or ")
+}
+
+// accessEditFor is the previewed change of service, if p has one.
+func accessEditFor(p AppProps, service string) *AccessPlanView {
+	if p.AccessEdit != nil && p.AccessEdit.Service == service {
+		return p.AccessEdit
+	}
+	return nil
+}
+
+// accessTyped is what the change dialog's entries start as: the previewed
+// list, else the list shown.
+func accessTyped(p AppProps, d DomainRow) string {
+	if v := accessEditFor(p, d.Service); v != nil {
+		return strings.Join(v.Entries, "\n")
+	}
+	return strings.Join(d.Access, "\n")
+}
+
+func accessPreviewPost(app, service string) templ.Attributes {
+	return templ.Attributes{"hx-post": appPath(app, "/access/preview"), "hx-target": "#" + AccessPlace(service, "plan"), "hx-swap": "innerHTML", "hx-disabled-elt": "find button"}
 }
 
 // DomainForm is the domain picker's input: the service, and either a name
@@ -75,6 +164,7 @@ templ DomainsPanel(p AppProps) {
 						<th scope="col">Service</th>
 						<th scope="col">Answers on</th>
 						<th scope="col">In the spec file</th>
+						<th scope="col">Who may reach it</th>
 						<th scope="col"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -89,11 +179,24 @@ templ DomainsPanel(p AppProps) {
 								}
 							</td>
 							<td><code>{ orDash(d.FileHost) }</code></td>
+							<td>
+								@accessCell(d)
+							</td>
 							<td class="cell-end">
-								if d.Overridden {
-									@components.RowActions("domain-reset-"+d.Service+"-menu", "Actions for "+d.Service) {
+								@components.RowActions("domain-"+d.Service+"-menu", "Actions for "+d.Service) {
+									if d.Overridden {
 										@components.ActionItem("domain-reset-"+d.Service+"-dialog", "Reset to file…")
 									}
+									@components.ActionItem(AccessPlace(d.Service, "dialog"), "Change who may reach it…")
+									if d.Open != nil {
+										@components.ActionItem(AccessPlace(d.Service, "open-dialog"), "Open to everybody…")
+									}
+									if d.Clear != nil {
+										@components.ActionItem(AccessPlace(d.Service, "clear-dialog"), "Back to the file’s list…")
+									}
+								}
+								@accessDialogs(p, d)
+								if d.Overridden {
 									@components.Dialog("domain-reset-"+d.Service+"-dialog", "Reset "+d.Service+" to the file") {
 										<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/domains/reset")) } { actionPost(appPath(p.Name, "/domains/reset"), "#domains-panel")... }>
 											<input type="hidden" name="csrf" value={ p.CSRF }/>
@@ -164,7 +267,7 @@ templ DomainsPanel(p AppProps) {
 			if p.Plan != nil {
 				@DomainPlanBox(p.Name, p.CSRF, *p.Plan)
 			}
-			<p class="panel-note">A change is stored as an override on top of sheerglass.yaml, kept by later deploys, and applied at once by redeploying the app's current images.</p>
+			<p class="panel-note">A change of a domain, or of who may reach a service, is stored as an override on top of sheerglass.yaml, kept by later deploys, and applied at once by redeploying the app's current images.</p>
 		}
 	</section>
 }
@@ -217,6 +320,194 @@ templ DomainPlanBox(app, csrf string, v DomainPlanView) {
 				@components.Icon("check")
 				<span>Change the domain</span>
 			</button>
+		</form>
+	</div>
+}
+
+// accessCell is who may reach d's service: its badge, its entries, where
+// its list is set, and why it is closed or not known.
+templ accessCell(d DomainRow) {
+	@components.StatusBadge(accessStatus(d))
+	if d.AccessUnreadable {
+		<div class="cell-sub">The dashboard’s list can’t be read (access-unreadable): its route keeps the list it was served with, and the app is not deployed until the list is set again or goes back to the spec file’s.</div>
+	} else {
+		if !d.Everybody {
+			for _, e := range d.Access {
+				<div class="cell-sub"><code>{ e }</code></div>
+			}
+		}
+		if d.AccessOverridden {
+			<div class="cell-muted cell-sub">{ "set in the dashboard; the spec file's: " + accessText(d.FileEverybody, d.FileAccess) }</div>
+		}
+	}
+	if d.AccessClosed != "" {
+		<div class="cell-sub">{ d.AccessClosed }</div>
+	}
+}
+
+// accessDialogs are the dialogs that change who may reach d's service:
+// the change itself (its entries, then its preview and confirmation), and
+// when offered opening it to everybody and going back to the file's list,
+// each with its plan.
+templ accessDialogs(p AppProps, d DomainRow) {
+	<dialog id={ AccessPlace(d.Service, "dialog") } class="modal modal-narrow" aria-labelledby={ AccessPlace(d.Service, "dialog-h") } data-auto-open?={ accessEditFor(p, d.Service) != nil } open?={ accessEditFor(p, d.Service) != nil }>
+		<div class="modal-body">
+			<h3 id={ AccessPlace(d.Service, "dialog-h") } class="modal-title">{ "Who may reach " + d.Service }</h3>
+			<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/access/preview")) } { accessPreviewPost(p.Name, d.Service)... }>
+				<input type="hidden" name="csrf" value={ p.CSRF }/>
+				<input type="hidden" name="service" value={ d.Service }/>
+				<input type="hidden" name="from" value={ d.AccessDigest }/>
+				<p class="modal-note">A request that passes any one entry reaches { d.Service }; every other request gets the edge’s 403 before it reaches the app.</p>
+				<label class="field">
+					<span class="label">Entries, one per line</span>
+					<textarea class="input" name="entries" rows="4" spellcheck="false" autocomplete="off" autocapitalize="none" aria-describedby={ AccessPlace(d.Service, "help") } placeholder={ "ips=203.0.113.0/24+2001:db8::/48\ntoken=ADMIN_GATE,header=X-Gate" }>{ accessTyped(p, d) }</textarea>
+				</label>
+				<div id={ AccessPlace(d.Service, "help") }>
+					<p class="modal-note">An entry is <code>ips=</code> address ranges joined by <code>+</code>, <code>token=</code> the name of a secret of the app (sent as a Bearer token, or in the header <code>header=</code> names), or both, joined by commas. A token is named here, never its value: the value stays in the app’s secrets.</p>
+					if len(p.Secrets) > 0 {
+						<p class="modal-note">
+							The app’s secrets:
+							for i, sr := range p.Secrets {
+								if i > 0 {
+									{ ", " }
+								}
+								<code>{ sr.Name }</code>
+							}
+						</p>
+					}
+					<p class="modal-note">To let everybody reach it, use Open to everybody.</p>
+				</div>
+				@components.DialogButtons(AccessPlace(d.Service, "dialog")) {
+					<button type="submit" id={ AccessPlace(d.Service, "preview") } class="btn btn-primary">
+						@components.Icon("arrow-right")
+						<span>Preview the change</span>
+					</button>
+				}
+			</form>
+			<div id={ AccessPlace(d.Service, "plan") } aria-live="polite">
+				if v := accessEditFor(p, d.Service); v != nil {
+					@AccessPlanBox(p.Name, p.CSRF, *v)
+				}
+			</div>
+		</div>
+	</dialog>
+	if d.Open != nil {
+		@components.Dialog(AccessPlace(d.Service, "open-dialog"), "Open "+d.Service+" to everybody") {
+			@accessConfirm(p.Name, p.CSRF, *d.Open, "open", "/access", "Let everybody reach "+d.Service, "Open to everybody")
+		}
+	}
+	if d.Clear != nil {
+		@components.Dialog(AccessPlace(d.Service, "clear-dialog"), "Put "+d.Service+" back on the file’s list") {
+			@accessConfirm(p.Name, p.CSRF, *d.Clear, "clear", "/access/clear", "Go back to the spec file’s list for "+d.Service, "Back to the file’s list")
+		}
+	}
+}
+
+// accessConfirm is the plan of opening to everybody (kind "open") or of
+// going back to the file's list ("clear") and its confirmation, posted to
+// rest under the app; a plan that can't be made says why, and offers none.
+templ accessConfirm(app, csrf string, v AccessPlanView, kind, rest, tick, button string) {
+	@accessPlanText(v)
+	if v.Problem == "" {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(app, rest)) } { actionPost(appPath(app, rest), "#domains-panel")... }>
+			<input type="hidden" name="csrf" value={ csrf }/>
+			<input type="hidden" name="service" value={ v.Service }/>
+			<input type="hidden" name="from" value={ v.From }/>
+			if kind == "open" {
+				<input type="hidden" name="everybody" value="yes"/>
+			}
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>{ tick }</span>
+			</label>
+			<div id={ AccessPlace(v.Service, kind+"-notice") } aria-live="polite"></div>
+			@components.DialogButtons(AccessPlace(v.Service, kind+"-dialog")) {
+				<button type="submit" id={ AccessPlace(v.Service, kind) } class="btn btn-danger">{ button }</button>
+			}
+		</form>
+	} else {
+		@components.DialogButtons(AccessPlace(v.Service, kind+"-dialog"))
+	}
+}
+
+// accessPlanText is what a planned change of who may reach a service does:
+// the list now and after, then what it closes and what it opens, names as
+// code; or why it can't be made.
+templ accessPlanText(v AccessPlanView) {
+	if v.Problem != "" {
+		<p class="modal-note">{ v.Problem }</p>
+	} else {
+		<table class="tbl">
+			<tbody>
+				<tr>
+					<th scope="row">Now</th>
+					<td>
+						for _, e := range v.Now {
+							<div><code>{ e }</code></div>
+						}
+						<div class="cell-muted cell-sub">{ v.NowWhere }</div>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row">After</th>
+					<td>
+						for _, e := range v.After {
+							<div><code>{ e }</code></div>
+						}
+						<div class="cell-muted cell-sub">{ v.AfterWhere }</div>
+					</td>
+				</tr>
+			</tbody>
+		</table>
+		if len(v.Closes) > 0 {
+			<p class="modal-note">It closes:</p>
+			<ul class="changes">
+				for _, c := range v.Closes {
+					<li><span>
+						@marked(c)
+					</span></li>
+				}
+			</ul>
+		}
+		if len(v.Opens) > 0 {
+			<p class="modal-note">It opens:</p>
+			<ul class="changes">
+				for _, o := range v.Opens {
+					<li><span>
+						@marked(o)
+					</span></li>
+				}
+			</ul>
+		}
+		<p class="modal-note">The app is redeployed with its current images.</p>
+	}
+}
+
+// AccessPlanBox is a previewed change of who may reach a service, in its
+// dialog, with its confirmation, which sends the new list and the digest of
+// the list it was planned from.
+templ AccessPlanBox(app, csrf string, v AccessPlanView) {
+	<div class="domain-plan" role="region" aria-labelledby={ AccessPlace(v.Service, "plan-h") }>
+		<h3 id={ AccessPlace(v.Service, "plan-h") } class="sub-title">{ "Before you change who may reach " + v.Service }</h3>
+		@accessPlanText(v)
+		<form class="dialog-form" method="post" action={ templ.SafeURL(appPath(app, "/access")) } { actionPost(appPath(app, "/access"), "#domains-panel")... }>
+			<input type="hidden" name="csrf" value={ csrf }/>
+			<input type="hidden" name="service" value={ v.Service }/>
+			<input type="hidden" name="from" value={ v.From }/>
+			for _, e := range v.Entries {
+				<input type="hidden" name="entries" value={ e }/>
+			}
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>{ "Change who may reach " + v.Service }</span>
+			</label>
+			<div id={ AccessPlace(v.Service, "notice") } aria-live="polite"></div>
+			<div class="modal-actions">
+				<button type="submit" id={ AccessPlace(v.Service, "apply") } class="btn btn-primary">
+					@components.Icon("check")
+					<span>Change who may reach it</span>
+				</button>
+			</div>
 		</form>
 	</div>
 }

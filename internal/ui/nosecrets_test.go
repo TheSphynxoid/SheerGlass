@@ -580,8 +580,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
 		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
 		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
-		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		// A secret's value typed where its name goes: refused, never echoed.
+		"POST /apps/{app}/access/preview": {form: url.Values{"service": {"caddy"}, "entries": {"token=" + app}}},
+		"POST /apps/{app}/access":         {form: url.Values{"service": {"caddy"}, "entries": {"token=" + app}, "from": {"x"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/access/clear":   {form: url.Values{"service": {"nosuch"}, "from": {"x"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/jobs/{job}/run": {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/runs/{id}/stop": {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
 		// A confirmed deploy the service refuses (a spec of another app; a
 		// name that is no app name).
 		"POST /apps/{app}/deploy": {form: deployConfirmed(f, "/apps/galerie/deploy",

@@ -107,6 +107,14 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain set"},
 	{UIRoute: "POST /apps/{app}/domains/reset", UIHandler: "resetDomain", ServiceMethod: "ResetDomain",
 		APIRoute: "DELETE /v1/apps/{app}/domains/{service}", APIHandler: "handleDomain", CLI: "domain reset"},
+	// Who may reach a service: the API's PUT and DELETE (answerAccess, the
+	// two handlers' body) plan with dry_run, as the preview does.
+	{UIRoute: "POST /apps/{app}/access/preview", UIHandler: "accessPreview", ServiceMethod: "PlanAccessChange",
+		APIRoute: "PUT /v1/apps/{app}/access/{service}", APIHandler: "answerAccess", CLI: "access set"},
+	{UIRoute: "POST /apps/{app}/access", UIHandler: "setAccess", ServiceMethod: "SetAccess",
+		APIRoute: "PUT /v1/apps/{app}/access/{service}", APIHandler: "answerAccess", CLI: "access set"},
+	{UIRoute: "POST /apps/{app}/access/clear", UIHandler: "clearAccess", ServiceMethod: "ClearAccess",
+		APIRoute: "DELETE /v1/apps/{app}/access/{service}", APIHandler: "answerAccess", CLI: "access clear"},
 	{UIRoute: "POST /apps/{app}/jobs/{job}/run", UIHandler: "runJob", ServiceMethod: "RunJob",
 		APIRoute: "POST /v1/apps/{app}/jobs/{job}/run", APIHandler: "handleRunJob", CLI: "run"},
 	{UIRoute: "POST /apps/{app}/runs/{id}/stop", UIHandler: "stopRun", ServiceMethod: "StopRun",
@@ -274,7 +282,12 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/domains":         {"service": {"caddy"}, "host": {"live.example.com"}, "confirm": {"yes"}},
 	"POST /apps/{app}/domains/reset":   {"service": {"caddy"}, "confirm": {"yes"}},
 	"POST /apps/{app}/jobs/{job}/run":  {"confirm": {"yes"}},
-	"POST /apps/{app}/runs/{id}/stop":  {"confirm": {"yes"}},
+	// The preview changes nothing; a change without the from of a list the
+	// page showed is refused.
+	"POST /apps/{app}/access/preview": {"service": {"caddy"}, "entries": {"ips=203.0.113.0/24"}},
+	"POST /apps/{app}/access":         {"service": {"caddy"}, "entries": {"ips=203.0.113.0/24"}, "confirm": {"yes"}},
+	"POST /apps/{app}/access/clear":   {"service": {"caddy"}, "confirm": {"yes"}},
+	"POST /apps/{app}/runs/{id}/stop": {"confirm": {"yes"}},
 	// Previews: nothing is deployed without the preview's digest.
 	"POST /apps/{app}/deploy": {"spec": {"name: galerie\nservices:\n  web:\n    image: nginx:1.27\n"}},
 	"POST /deploy":            {"spec": {"name: shop\nservices:\n  site:\n    image: nginx:1.27\n"}},

@@ -103,6 +103,12 @@ var (
 	StatusSame    = Status{BadgeNeutral, "Same"}
 	StatusNoImage = Status{BadgeErr, "No image"}
 
+	// Who may reach an exposed service: anyone, only who passes its list, or
+	// its gate is closed (gate-closed: the tokens its list names are refused).
+	StatusEverybody = Status{BadgeNeutral, "Everybody"}
+	StatusLimited   = Status{BadgeOK, "Limited"}
+	StatusClosed    = Status{BadgeErr, "Closed"}
+
 	// How grave a notification is.
 	StatusCritical = Status{BadgeErr, "Critical"}
 	StatusWarning  = Status{BadgeWarn, "Warning"}
@@ -124,5 +130,6 @@ var Statuses = []Status{
 	StatusInUse, StatusNotInUse, StatusUnused, StatusAssigned, StatusNotManaged,
 	StatusVerified, StatusNotVerified, StatusWaitingForCode, StatusConfirmed, StatusNotConfirmed,
 	StatusChanged, StatusAdded, StatusRemoved, StatusSame, StatusNoImage,
+	StatusEverybody, StatusLimited, StatusClosed,
 	StatusCritical, StatusWarning, StatusInfo,
 }
