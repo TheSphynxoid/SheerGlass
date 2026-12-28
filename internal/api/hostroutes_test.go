@@ -538,7 +538,7 @@ func TestRouteTokenIsVerified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", p.Digest); err != nil {
+	if _, err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", p.Digest); err != nil {
 		t.Fatal(err)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)

@@ -374,7 +374,8 @@ func TestFillUnderAnOldName(t *testing.T) {
 	deployPlain(t, h.fixture, "blog")
 	renameTo(t, h.fixture, "blog", "storefront")
 	renameTo(t, h.fixture, "storefront", "shop")
-	renamed(t, "fill", h.srv.Service().FillSecret(ctx, person, "sh", id, "v"), "shop")
+	_, err := h.srv.Service().FillSecret(ctx, person, "sh", id, "v")
+	renamed(t, "fill", err, "shop")
 	if got := appNamesOf(t, h.fixture); got != "shop" {
 		t.Errorf("the apps are %s, want shop alone", got)
 	}

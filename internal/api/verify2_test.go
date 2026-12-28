@@ -86,7 +86,7 @@ func TestTokenSetSaysWhatItDid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteSecret(ctx, own, "gate", "GATE", p.Digest); err != nil {
+	if _, err := svc.DeleteSecret(ctx, own, "gate", "GATE", p.Digest); err != nil {
 		t.Fatal(err)
 	}
 	const back = "b4ck-gate-t0ken-0123456789abcdef012345678"
@@ -128,7 +128,7 @@ func TestDamagedFragmentBlocksNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteSecret(ctx, own, "gate", "PLAIN", p.Digest); err != nil {
+	if _, err := svc.DeleteSecret(ctx, own, "gate", "PLAIN", p.Digest); err != nil {
 		t.Errorf("a plain secret's delete over a damaged fragment: %v", err)
 	}
 	const next = "d4mage-gate-t0ken-0123456789abcdef0123456"
@@ -169,7 +169,7 @@ func TestFailedRecomposeAfterSetIsRetried(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notice, "at its next poll") {
+	if !strings.Contains(notice, "the old value is still admitted") || !strings.Contains(notice, "at each poll") || !strings.Contains(notice, "gate-pending") {
 		t.Errorf("notice %q", notice)
 	}
 	a := gateServed(t, f)

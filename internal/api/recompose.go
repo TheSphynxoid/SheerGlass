@@ -402,6 +402,13 @@ func (s *Service) recomposeAll(ctx context.Context) ([]NodeEffect, error) {
 	var effects []NodeEffect
 	var errs []error
 	for _, n := range nodes {
+		// A change due on the node (MarkRecomposeDue) before this
+		// recompose is composed by it.
+		due, err := s.st.RecomposeDue(ctx, n.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
+			continue
+		}
 		es, err := s.recompose(ctx, []string{n.ID}, nil, false)
 		if errors.Is(err, store.ErrKeyHeld) {
 			continue // its key awaits an approval; Status says so, and the approval recomposes it
@@ -409,6 +416,11 @@ func (s *Service) recomposeAll(ctx context.Context) ([]NodeEffect, error) {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
 			continue
+		}
+		if due > 0 {
+			if err := s.st.ClearRecomposeDue(ctx, n.ID, due); err != nil {
+				errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
+			}
 		}
 		effects = append(effects, es...)
 	}

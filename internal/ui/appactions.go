@@ -230,10 +230,11 @@ func (u *UI) deleteSecretPage(w http.ResponseWriter, r *http.Request, q *request
 func (u *UI) deleteSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	app, name := r.PathValue("app"), r.PathValue("name")
 	now, err := u.svc.PlanDeleteSecret(r.Context(), q.actor, app, name)
+	notice := ""
 	if err = secretConfirmed(r, name, now, err); err == nil {
-		err = u.svc.DeleteSecret(r.Context(), u.actor(q), app, name, formValue(r, "plan"))
+		notice, err = u.svc.DeleteSecret(r.Context(), u.actor(q), app, name, formValue(r, "plan"))
 	}
-	u.appAnswer(w, r, q, app, answered{section: secSecrets, errTo: "#" + pages.SecretDeleteNotice, note: name + " was deleted."}, err)
+	u.appAnswer(w, r, q, app, answered{section: secSecrets, errTo: "#" + pages.SecretDeleteNotice, note: name + " was deleted." + after(notice)}, err)
 }
 
 // backupRun queues a backup of one of the app's resources now.

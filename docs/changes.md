@@ -22,7 +22,10 @@ release you know. The whole story of a release is in
 - Setting a gate token's secret (a token in a service's `expose.allow`)
   takes effect at once, and deleting it refuses the token at once: neither
   needs a deploy, and neither recreates a container. A deploy during which
-  one was set is refused; deploy again.
+  one was set is refused; deploy again. When the ingress node can't be
+  composed right then, the set, deletion or fill-in still succeeds, with a
+  notice that the old value is admitted until the node is told, and
+  `status` warns `gate-pending` until it is (each poll tries again).
 - `status` and the app's page warn `gate-closed` when the ingress node
   can't check tokens, naming why in parentheses; the node's status has the
   same word in `gate`.

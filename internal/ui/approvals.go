@@ -174,11 +174,17 @@ func (u *UI) approveHold(w http.ResponseWriter, r *http.Request, q *request) {
 
 // fillHold stores the value the person typed for an agent's fill-in request:
 // it needs a recent code, and goes to the vault and nowhere else. The value
-// is never put back in a page, whatever the answer.
+// is never put back in a page, whatever the answer. A notice (the ingress
+// node not told yet) is shown on the request's page.
 func (u *UI) fillHold(w http.ResponseWriter, r *http.Request, q *request) {
 	id := r.PathValue("id")
-	if err := u.svc.FillSecret(r.Context(), u.actor(q), q.sess.IDHash, id, r.PostFormValue("value")); err != nil {
+	notice, err := u.svc.FillSecret(r.Context(), u.actor(q), q.sess.IDHash, id, r.PostFormValue("value"))
+	if err != nil {
 		u.approvalAgain(w, r, q, id, err)
+		return
+	}
+	if notice != "" {
+		u.approvalPageWith(w, r, q, id, http.StatusOK, &pages.Notice{Section: secApprovals, Message: notice})
 		return
 	}
 	redirect(w, r, "/approvals/"+id)

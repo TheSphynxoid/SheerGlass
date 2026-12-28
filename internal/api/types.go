@@ -433,6 +433,12 @@ type NodeStatus struct {
 	// one, closed-until-deploy or token-not-admitted. Empty otherwise
 	// (WarnGateClosed says what to do).
 	Gate string `json:"gate,omitempty"`
+	// GatePending says, to a reader whose apps have a list with a token on
+	// the node, that a change to who its verifier admits (a gate token set
+	// or deleted, its verifier key replaced) committed and is not composed
+	// into its assignment yet: a token's old value is still admitted until
+	// it is. Its next poll tries again (WarnGatePending).
+	GatePending bool `json:"gate_pending,omitempty"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -630,6 +636,13 @@ const (
 	// Key is the app; Message names the gate word (NodeStatus.Gate) in
 	// parentheses and what to do.
 	WarnGateClosed = "gate-closed"
+	// WarnGatePending: a node where the organisation's apps have a list
+	// with a token was not told of a change to who its verifier admits (a
+	// gate token set or deleted, its verifier key replaced): the old value
+	// is still admitted until it is, and its next poll tries again
+	// (NodeStatus.GatePending). Key is the node; Message names the word
+	// (gate-pending) in parentheses.
+	WarnGatePending = "gate-pending"
 	// WarnDirectRoute: in direct mode an app domain is not served by the
 	// box itself as it should be, or is served there and not by the
 	// tunnel. Key is the app; Message names the word (DirectWaitingForRecord

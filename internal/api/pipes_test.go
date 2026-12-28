@@ -203,7 +203,7 @@ func TestFillInRequest(t *testing.T) {
 		org, "sh", 1, 1, h.person.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err == nil || !strings.Contains(err.Error(), "authenticator") {
+	if _, err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err == nil || !strings.Contains(err.Error(), "authenticator") {
 		t.Errorf("fill without a fresh code = %v", err)
 	}
 	if err := h.st.SetReauth(ctx, "sh", time.Now()); err != nil {
@@ -214,7 +214,7 @@ func TestFillInRequest(t *testing.T) {
 	asAgent := agent
 	asAgent.SessionHash = "sh"
 	var se *ServiceError
-	if err := svc.FillSecret(ctx, asAgent, "sh", id, pipeValue); !errors.As(err, &se) || se.Kind != KindForbidden || !strings.Contains(err.Error(), "agents cannot") {
+	if _, err := svc.FillSecret(ctx, asAgent, "sh", id, pipeValue); !errors.As(err, &se) || se.Kind != KindForbidden || !strings.Contains(err.Error(), "agents cannot") {
 		t.Errorf("an agent's fill = %v, want the refusal of an agent", err)
 	}
 	if _, err := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY"); err == nil {
@@ -224,7 +224,7 @@ func TestFillInRequest(t *testing.T) {
 	if err := svc.ApproveHold(ctx, person, "sh", id); err == nil {
 		t.Error("a fill request was approved")
 	}
-	if err := svc.FillSecret(ctx, person, "sh", id, ""); err == nil {
+	if _, err := svc.FillSecret(ctx, person, "sh", id, ""); err == nil {
 		t.Error("an empty value filled a secret")
 	}
 	// web was never deployed: the fill is its first write, and makes its
@@ -240,7 +240,7 @@ func TestFillInRequest(t *testing.T) {
 	if webListed() {
 		t.Fatal("web has an apps row before the fill: the first-write check below proves nothing")
 	}
-	if err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err != nil {
+	if _, err := svc.FillSecret(ctx, person, "sh", id, pipeValue); err != nil {
 		t.Fatal(err)
 	}
 	if !webListed() {
@@ -260,7 +260,7 @@ func TestFillInRequest(t *testing.T) {
 		t.Errorf("hold state = %s", hold.State)
 	}
 	// Once only.
-	if err := svc.FillSecret(ctx, person, "sh", id, "another"); err == nil {
+	if _, err := svc.FillSecret(ctx, person, "sh", id, "another"); err == nil {
 		t.Error("a used fill request filled again")
 	}
 	if got, _ := h.vault.Resolve(ctx, allApps(h.st, org), "web", "CARD_KEY"); got != pipeValue {
@@ -270,7 +270,7 @@ func TestFillInRequest(t *testing.T) {
 	other := putMember(t, h.st, org, "eve", RoleAdmin, false)
 	id2 := h.heldID(t, "POST", path, "")
 	eve := Actor{Org: org, Name: "eve", Account: other.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, other.ID, RoleAdmin, "read", "secrets")}
-	if err := svc.FillSecret(ctx, eve, "sh", id2, "x"); err == nil {
+	if _, err := svc.FillSecret(ctx, eve, "sh", id2, "x"); err == nil {
 		t.Error("someone else filled the request")
 	}
 	for _, e := range h.auditActions(t) {

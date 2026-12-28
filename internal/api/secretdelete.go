@@ -556,18 +556,20 @@ func (s *Service) PlanDeleteSecret(ctx context.Context, a Actor, app, name strin
 
 // DeleteSecret deletes app's secret name for good, if plan is still the
 // digest of what that does (PlanDeleteSecret); the vault audits
-// secret.delete, names only.
-func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan string) error {
+// secret.delete, names only. notice, when not "", says that the deletion
+// stands and its ingress node is not told yet: the deleted value of a gate
+// token is admitted until it is (gatePending).
+func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan string) (notice string, err error) {
 	ctx = a.with(ctx)
 	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkAppSecret(app, name); err != nil {
-		return err
+		return "", err
 	}
 	sc, err := s.scope(ctx, a, authz.SecretsWrite)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// A gate token's entries go in the deletion's transaction, and the
 	// verifier refuses the token once its node is recomposed, right after
@@ -576,12 +578,12 @@ func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan str
 		return s.planDeleteSecret(ctx, tx, app, name, deploying)
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if msg := s.regated(ctx, app, name, gate); msg != "" {
-		return serviceErr(KindUnavailable, "the secret %s of %s is deleted, and %s", name, app, msg)
+		return fmt.Sprintf("the secret %s of %s is deleted, and %s", name, app, msg), nil
 	}
-	return nil
+	return "", nil
 }
 
 // deletePlanned deletes app's secret name through sc, in the transaction
@@ -887,9 +889,13 @@ func (s *Server) handlePlanDeleteSecret(w http.ResponseWriter, r *http.Request, 
 // handleDeleteSecret answers DELETE /v1/apps/{app}/secrets/{name}?plan=
 // (Service.DeleteSecret).
 func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request, p principal) {
-	if err := s.DeleteSecret(r.Context(), p.as(r.Context()), r.PathValue("app"), r.PathValue("name"), r.URL.Query().Get("plan")); err != nil {
+	notice, err := s.DeleteSecret(r.Context(), p.as(r.Context()), r.PathValue("app"), r.PathValue("name"), r.URL.Query().Get("plan"))
+	if err != nil {
 		serviceError(w, err)
 		return
+	}
+	if notice != "" {
+		w.Header().Set(noticeHeader, notice)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -2285,6 +2285,10 @@
             "description": "Gate is, on the box's ingress node when the reader's apps have a list with a token there, why those lists answer the fixed 403: one of agent-too-old, no-node-key, verifier-key-missing, verifier-key-unreadable, verify-port-clash, gateway-unknown, gateway-refused; or, when the node checks tokens and one of the reader's apps' gates refuses one, closed-until-deploy or token-not-admitted. Empty otherwise (WarnGateClosed says what to do).",
             "type": "string"
           },
+          "gate_pending": {
+            "description": "GatePending says, to a reader whose apps have a list with a token on the node, that a change to who its verifier admits (a gate token set or deleted, its verifier key replaced) committed and is not composed into its assignment yet: a token's old value is still admitted until it is. Its next poll tries again (WarnGatePending).",
+            "type": "boolean"
+          },
           "gpus": {
             "items": {
               "$ref": "#/components/schemas/GPU"
@@ -7613,7 +7617,7 @@
     },
     "/v1/apps/{app}/secrets/{name}": {
       "delete": {
-        "description": "Refused with nothing changed unless the plan still has the digest. A managed database's password is never deleted.",
+        "description": "Refused with nothing changed unless the plan still has the digest. A managed database's password is never deleted. A gate token whose ingress node could not be told yet is deleted all the same, and the answer's Sheerglass-Notice header says so.",
         "operationId": "DeleteSecret",
         "parameters": [
           {
@@ -7667,7 +7671,7 @@
         ]
       },
       "put": {
-        "description": "Setting a platform secret answers a Sheerglass-Notice header.",
+        "description": "Setting a platform secret answers a Sheerglass-Notice header, and so does setting a gate token whose ingress node could not be told yet.",
         "operationId": "SetSecret",
         "parameters": [
           {

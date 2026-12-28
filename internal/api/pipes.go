@@ -248,24 +248,26 @@ func fillTarget(h store.ApprovalHold) (app, name string, err error) {
 // with a code from the last 5 minutes (as approving needs), types the value;
 // it is stored in the vault and the request is marked used, so the agent
 // sees it as set. The value goes nowhere else: not into the hold, the
-// audit entry (approval.fill, names only) or any error.
-func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, value string) error {
+// audit entry (approval.fill, names only) or any error. notice, when not
+// "", says that the value stands and its ingress node is not told yet
+// (gatePending).
+func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, value string) (notice string, err error) {
 	if err := decider(a, "FillSecret", sessionHash); err != nil {
-		return err
+		return "", err
 	}
 	if value == "" {
-		return serviceErr(KindInvalid, "secret value is empty")
+		return "", serviceErr(KindInvalid, "secret value is empty")
 	}
 	if len(value) > maxFillValue {
-		return serviceErr(KindInvalid, "secret value is over %d bytes", maxFillValue)
+		return "", serviceErr(KindInvalid, "secret value is over %d bytes", maxFillValue)
 	}
 	if err := checkSecretValue(value); err != nil {
-		return err
+		return "", err
 	}
 	ctx = a.with(ctx)
 	sc, err := s.scope(ctx, a, authz.SecretsWrite)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := s.now()
 	// A gate token's hashes are made again from the value, in the fill's
@@ -320,13 +322,13 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
-		return errHoldDecided
+		return "", errHoldDecided
 	}
 	if err != nil {
-		return memberErr("fill secret", err)
+		return "", memberErr("fill secret", err)
 	}
 	if msg := s.regated(ctx, filled[0], filled[1], gate); msg != "" {
-		return serviceErr(KindUnavailable, "the secret %s of %s is set, and %s", filled[1], filled[0], msg)
+		return fmt.Sprintf("the secret %s of %s is set, and %s", filled[1], filled[0], msg), nil
 	}
-	return nil
+	return "", nil
 }

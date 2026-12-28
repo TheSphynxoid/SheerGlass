@@ -295,7 +295,7 @@ func TestNeverForAgents(t *testing.T) {
 		"ProveOperator":  func() error { return svc.ProveOperator(ctx, a, "sh", "123456") },
 		"ApproveHold":    func() error { return svc.ApproveHold(ctx, a, "sh", "h1") },
 		"DenyHold":       func() error { return svc.DenyHold(ctx, a, "sh", "h1") },
-		"FillSecret":     func() error { return svc.FillSecret(ctx, a, "sh", "h1", "value") },
+		"FillSecret":     func() error { _, err := svc.FillSecret(ctx, a, "sh", "h1", "value"); return err },
 		// Node grants: an operator's alone (the agent here holds the flag).
 		"GrantNode":       func() error { return grantOnly(svc.GrantNode(ctx, a, "box", org)) },
 		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },

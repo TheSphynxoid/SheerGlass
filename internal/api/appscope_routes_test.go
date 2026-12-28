@@ -543,7 +543,8 @@ func TestScopedMethodsAnswerAnAppOutsideAsUnknown(t *testing.T) {
 		id := fmt.Sprintf("hold-fill-%d", holds)
 		holdOf(t, f, ada.Account, id, fillMethod, HeldRequest{Pattern: "POST /v1/apps/{app}/secrets/{name}/fill",
 			Path: map[string]string{"app": app, "name": "KEY"}})
-		return svc.FillSecret(ctx, ada, ada.SessionHash, id, "filled-value")
+		_, err := svc.FillSecret(ctx, ada, ada.SessionHash, id, "filled-value")
+		return err
 	}
 	calls := map[string]func(app string) error{
 		"RunBackup": func(app string) error {

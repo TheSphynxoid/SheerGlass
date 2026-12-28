@@ -683,7 +683,7 @@ func TestTokenDeleteRefusesAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", p.Digest); err != nil {
+	if _, err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", p.Digest); err != nil {
 		t.Fatal(err)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
@@ -747,7 +747,7 @@ func TestTokenFilledInReplacesTheOldAtOnce(t *testing.T) {
 	}
 	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "secrets")}
 	const next = "f1lled-gate-t0ken-0123456789abcdef012345"
-	if err := f.srv.Service().FillSecret(ctx, person, "sh", id, next); err != nil {
+	if _, err := f.srv.Service().FillSecret(ctx, person, "sh", id, next); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)

@@ -826,7 +826,7 @@ func TestTokenOfAnOverrideRegatesAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteSecret(ctx, owner, "gate", "OPS", p.Digest); err != nil {
+	if _, err := svc.DeleteSecret(ctx, owner, "gate", "OPS", p.Digest); err != nil {
 		t.Fatal(err)
 	}
 	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(a.Verify.Routes[domain]) != 0 {

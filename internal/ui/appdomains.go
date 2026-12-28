@@ -237,7 +237,7 @@ func gateNote(word string) (string, bool) {
 		return fmt.Sprintf("A token its list names is refused (%s): its secret was deleted, or set to a value that can be no token; "+
 			"set it again (`sheerglass secret set`). Its entries without that token still admit.", word), false
 	case api.GateClosedUntilDeploy:
-		return fmt.Sprintf("Its tokens are refused (%s): a token was set while its record couldn't be read, so SheerGlass closed "+
+		return fmt.Sprintf("Its tokens are refused (%s): a token was set or deleted while its record couldn't be read, so SheerGlass closed "+
 			"its gate; deploy the app again to open it. Its entries without a token still admit.", word), false
 	}
 	return "", false

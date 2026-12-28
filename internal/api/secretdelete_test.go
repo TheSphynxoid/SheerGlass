@@ -285,7 +285,7 @@ func TestDeleteSecretScoped(t *testing.T) {
 	}
 	for what, call := range map[string]func(app string) error{
 		"plan":   func(app string) error { _, err := svc.PlanDeleteSecret(ctx, a, app, "IDLE"); return err },
-		"delete": func(app string) error { return svc.DeleteSecret(ctx, a, app, "IDLE", "sha256:0") },
+		"delete": func(app string) error { _, err := svc.DeleteSecret(ctx, a, app, "IDLE", "sha256:0"); return err },
 	} {
 		other, unknown := call("blog"), call("nosuch")
 		if kindOf(other) != KindNotFound || text(other, "blog") != text(unknown, "nosuch") {
@@ -297,10 +297,10 @@ func TestDeleteSecretScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	dee := appActor(org, "dee", RoleDeployer, appIDOf(t, f.st, org, "shop"))
-	if err := svc.DeleteSecret(ctx, dee, "shop", "IDLE", p.Digest); kindOf(err) != KindForbidden {
+	if _, err := svc.DeleteSecret(ctx, dee, "shop", "IDLE", p.Digest); kindOf(err) != KindForbidden {
 		t.Errorf("a deployer: %v", err)
 	}
-	if err := svc.DeleteSecret(ctx, a, "shop", "IDLE", p.Digest); err != nil {
+	if _, err := svc.DeleteSecret(ctx, a, "shop", "IDLE", p.Digest); err != nil {
 		t.Errorf("their own: %v", err)
 	}
 	if hasSecret(t, f, "shop", "IDLE") || !hasSecret(t, f, "blog", "IDLE") {
@@ -809,7 +809,10 @@ func TestDeletionTakesNoLockInItsTransaction(t *testing.T) {
 		close(locked)
 	})
 	deleted := make(chan error, 1)
-	go func() { deleted <- svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "shop", "DB_PASSWORD", p.Digest) }()
+	go func() {
+		_, err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "shop", "DB_PASSWORD", p.Digest)
+		deleted <- err
+	}()
 	<-locked
 	gets("the deletion", func() error { return <-deleted })
 }

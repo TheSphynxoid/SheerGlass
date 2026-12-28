@@ -137,6 +137,7 @@ func (s *Service) ReplaceVerifierKey(ctx context.Context, a Actor, node string) 
 	s.recomposeDue.Store(nodeID, true)
 	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 		log.Printf("sheerglassd: api: recompose node %s after its verifier key was replaced: %v", nodeID, err)
+		s.markRecomposeDue(ctx, nodeID)
 		return res, serviceErr(KindUnavailable, "the verifier key of node %s is replaced, and the node is not composed yet: it is at its next compose (a deploy, a settings save or the server's start)", node)
 	}
 	return res, nil

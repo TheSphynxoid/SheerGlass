@@ -584,7 +584,7 @@ var gateWords = map[string]string{
 // appGateWords are what WarnGateClosed says of the words of one app's
 // gate, which the server closed itself.
 var appGateWords = map[string]string{
-	GateClosedUntilDeploy: "a token of it was set while its record on the ingress node, or its deployed spec, couldn't be read, so SheerGlass closed its gate there; deploy the app again to open it",
+	GateClosedUntilDeploy: "a token of it was set or deleted while its record on the ingress node, or its deployed spec, couldn't be read, so SheerGlass closed its gate there; deploy the app again to open it",
 	GateTokenNotAdmitted:  "a token its list names is not admitted: its secret was deleted, or set to a value that can be no token, or set while the verifier key couldn't be read; set it again (`sheerglass secret set`)",
 }
 
@@ -771,6 +771,47 @@ func (s *Service) gateClosedWarnings(ctx context.Context, sc *store.Scoped, app 
 		if nodes[i].ID == ingID {
 			nodes[i].Gate = word
 		}
+	}
+	return out, nil
+}
+
+// gatePendingWarnings are the WarnGatePending warnings of the nodes in
+// nodes, whose GatePending they set: a node with a change due in the
+// database (MarkRecomposeDue), where one of sc's apps has a fragment with a
+// verifier table, one whose gate the server closed, or one that can't be
+// read. A node no app of sc's is gated on says nothing of another
+// organisation's change.
+func (s *Service) gatePendingWarnings(ctx context.Context, sc *store.Scoped, nodes []NodeStatus) ([]Warning, error) {
+	var out []Warning
+	var rows []fragmentRow
+	read := false
+	for i := range nodes {
+		due, err := s.st.RecomposeDue(ctx, nodes[i].ID)
+		if errors.Is(err, store.ErrNotFound) || err == nil && due == 0 {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !read {
+			if rows, err = fragmentRows(ctx, sc); err != nil {
+				return nil, err
+			}
+			read = true
+		}
+		if !slices.ContainsFunc(rows, func(r fragmentRow) bool {
+			if r.node != nodes[i].ID {
+				return false
+			}
+			var f model.Assignment
+			return r.verifyClosed || r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil || f.Verify != nil
+		}) {
+			continue
+		}
+		nodes[i].GatePending = true
+		out = append(out, Warning{Kind: WarnGatePending, Key: nodes[i].Name, Message: fmt.Sprintf(
+			"Node %s is not told yet of a change to who its verifier admits (gate-pending): a gate token was set or deleted, or its verifier key replaced, and its assignment could not be composed since, so a token's old value is still admitted (and a new one refused) until it is; it is tried again at each poll of the node, and the server log says why it failed",
+			nodes[i].Name)})
 	}
 	return out, nil
 }
@@ -1063,11 +1104,18 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 	return o, nil
 }
 
+// gatePending is what a set, a deletion or a fill-in of a gate token says
+// when its ingress node could not be composed after it committed: the
+// change stands, and the old value is admitted until the node is told.
+const gatePending = "the ingress node is not told yet, so until its table is updated the old value is still admitted (and a new one refused); it is tried again at each poll of the node, and `sheerglass status` says `gate-pending` until then"
+
 // regated recomposes o's nodes, whose fragments regate changed for app's
 // secret name, after the change committed: the verifier then checks the
-// value as it is now. A failure is logged, the nodes are marked for a
-// recompose that each one's next poll makes before it is answered
-// (recomposeDue), and the notice says so ("" when none failed).
+// value as it is now. A failure is logged, the nodes are marked in the
+// database for a recompose that each one's next poll makes before it is
+// answered (MarkRecomposeDue: a restart keeps it, and Status says
+// gate-pending until then), and gatePending is returned ("" when none
+// failed).
 func (s *Service) regated(ctx context.Context, app, name string, o gateOutcome) string {
 	if len(o.nodes) == 0 {
 		return ""
@@ -1082,19 +1130,35 @@ func (s *Service) regated(ctx context.Context, app, name string, o gateOutcome) 
 	if err != nil {
 		log.Printf("sheerglassd: api: recompose %s after the gate token %s of %s changed: %v; it is made again at the node's next poll", strings.Join(o.nodes, ", "), name, app, err)
 		for _, n := range o.nodes {
-			s.recomposeDue.Store(n, true)
+			s.markRecomposeDue(ctx, n)
 		}
-		return "the ingress node is not told yet: it is at its next poll, within a minute; until then the gate checks the token as before (ask an operator if `sheerglass status` still shows the node behind)"
+		return gatePending
 	}
 	return ""
 }
 
+// markRecomposeDue marks nodeID for a recompose at its next poll, in the
+// database (MarkRecomposeDue); in memory too when that fails, so this
+// server's polls still make it.
+func (s *Service) markRecomposeDue(ctx context.Context, nodeID string) {
+	if err := s.st.MarkRecomposeDue(context.WithoutCancel(ctx), nodeID); err != nil {
+		log.Printf("sheerglassd: api: node %s: keep its due recompose: %v; this server's next poll of it makes it", nodeID, err)
+		s.recomposeDue.Store(nodeID, true)
+	}
+}
+
 // recomposeDueNode recomposes nodeID when a change to it could not be
-// composed (recomposeDue): the node's poll calls it before it reads its
-// assignment, so the node is never sent the older table after a poll that
-// could compose. A failure keeps it due, for the next poll.
+// composed (marked in the database, or in recomposeDue): the node's poll
+// calls it before it reads its assignment, so the node is never sent the
+// older table after a poll that could compose. A failure keeps it due, for
+// the next poll; a success clears the marks it saw.
 func (s *Service) recomposeDueNode(ctx context.Context, nodeID string) {
-	if _, due := s.recomposeDue.Load(nodeID); !due {
+	_, inMemory := s.recomposeDue.Load(nodeID)
+	seen, err := s.st.RecomposeDue(ctx, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		log.Printf("sheerglassd: api: node %s: read whether a recompose is due: %v", nodeID, err)
+	}
+	if !inMemory && seen == 0 {
 		return
 	}
 	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
@@ -1108,6 +1172,11 @@ func (s *Service) recomposeDueNode(ctx context.Context, nodeID string) {
 	}
 	s.recomposeDue.Delete(nodeID)
 	s.recomposeDueLogged.Delete(nodeID)
+	if seen > 0 {
+		if err := s.st.ClearRecomposeDue(ctx, nodeID, seen); err != nil {
+			log.Printf("sheerglassd: api: node %s: clear its due recompose: %v", nodeID, err)
+		}
+	}
 }
 
 // gateWarning is what a deploy of a, app's spec, says when its lists need

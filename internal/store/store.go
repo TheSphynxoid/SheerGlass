@@ -753,6 +753,62 @@ func (s *Store) NodeVerify(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "verify", nodeID)
 }
 
+// MarkRecomposeDue records that a change to node nodeID committed and could
+// not be composed into its assignment: its next poll composes it. Each mark
+// counts up, so ClearRecomposeDue clears only the marks a recompose began
+// after. A node that does not exist is ErrNotFound.
+func (s *Store) MarkRecomposeDue(ctx context.Context, nodeID string) error {
+	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET recompose_due=recompose_due+1 WHERE id=?`, nodeID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if err == nil {
+			err = ErrNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+// RecomposeDue is node nodeID's count of marks (MarkRecomposeDue) since it
+// was last cleared: 0 when nothing is due. A node that does not exist is
+// ErrNotFound.
+func (s *Store) RecomposeDue(ctx context.Context, nodeID string) (int64, error) {
+	var n int64
+	err := s.q.QueryRowContext(ctx, `SELECT recompose_due FROM nodes WHERE id=?`, nodeID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
+}
+
+// RecomposeDueNodes are the ids of the nodes something is due on.
+func (s *Store) RecomposeDueNodes(ctx context.Context) ([]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT id FROM nodes WHERE recompose_due<>0 ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ClearRecomposeDue clears node nodeID's marks once a recompose that began
+// when there were seen of them (RecomposeDue) succeeded. A mark made since
+// keeps the node due.
+func (s *Store) ClearRecomposeDue(ctx context.Context, nodeID string, seen int64) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE nodes SET recompose_due=0 WHERE id=? AND recompose_due=?`, nodeID, seen)
+	return err
+}
+
 // nodeFlagQueries are, by flag column, its read and its conditional write.
 var nodeFlagQueries = map[string][2]string{
 	"rolling": {`SELECT rolling FROM nodes WHERE id=?`, `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`},

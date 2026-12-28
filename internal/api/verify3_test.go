@@ -2,10 +2,11 @@ package api
 
 import (
 	"context"
-	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -41,7 +42,12 @@ func TestClosedGateStaysClosedOnceItsRecordOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	if a.Verify != nil && slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool {
+	// The node still has a table (the route's list has a token): one that
+	// was emptied would pass the check below for no reason.
+	if a.Verify == nil {
+		t.Fatal("the node has no verifier table")
+	}
+	if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool {
 		return e.MAC == macOf(key, domain, "Authorization", gateValue)
 	}) {
 		t.Fatal("the replaced token is admitted again once its record opens")
@@ -115,15 +121,111 @@ func TestFailedRecomposeAfterDeleteIsSaid(t *testing.T) {
 	}
 	fail := func() error { return errTestRecompose }
 	svc.beforeRegatedRecompose.Store(&fail)
-	err = svc.DeleteSecret(ctx, own, "gate", "GATE", p.Digest)
+	notice, err := svc.DeleteSecret(ctx, own, "gate", "GATE", p.Digest)
 	svc.beforeRegatedRecompose.Store(nil)
-	var se *ServiceError
-	if !errors.As(err, &se) || se.Kind != KindUnavailable || !strings.Contains(err.Error(), "deleted") || !strings.Contains(err.Error(), "next poll") {
-		t.Errorf("the deletion's answer: %v", err)
+	// The deletion stands: a success, with a notice that says the deleted
+	// value is admitted until the node is told.
+	if err != nil || !strings.Contains(notice, "is deleted") || !strings.Contains(notice, "the old value is still admitted") || !strings.Contains(notice, "at each poll") {
+		t.Errorf("the deletion's answer: %q, %v", notice, err)
 	}
 	if _, err := f.vault.Resolve(ctx, allApps(f.st, org), "gate", "GATE"); err == nil {
 		t.Error("the secret is still there")
 	}
+	wantGatePending(t, f, true)
+	// The API answers it as done, the notice in its header.
+	p, err = svc.PlanDeleteSecret(ctx, own, "gate", "OPS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.beforeRegatedRecompose.Store(&fail)
+	code, hdr, out := f.call(t, f.owner.Token, "DELETE", "/v1/apps/gate/secrets/OPS?plan="+url.QueryEscape(p.Digest), "", nil)
+	svc.beforeRegatedRecompose.Store(nil)
+	if code != 204 || !strings.Contains(hdr.Get("Sheerglass-Notice"), "the old value is still admitted") {
+		t.Errorf("DELETE = %d %q %s", code, hdr.Get("Sheerglass-Notice"), out)
+	}
+	// The node's poll composes it, and status says so no more.
+	gateServed(t, f)
+	wantGatePending(t, f, false)
+}
+
+// wantGatePending fails unless the ingress node is due a recompose in the
+// database, and status says gate-pending on it, exactly when pending.
+func wantGatePending(t *testing.T, f *fixture, pending bool) {
+	t.Helper()
+	ctx := context.Background()
+	due, err := f.st.RecomposeDue(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if (due > 0) != pending {
+		t.Errorf("due %d, want pending %v", due, pending)
+	}
+	st, err := f.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := slices.ContainsFunc(st.Warnings, func(w Warning) bool {
+		return w.Kind == WarnGatePending && strings.Contains(w.Message, "(gate-pending)") && strings.Contains(w.Message, "still admitted")
+	})
+	flagged := slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.ID == f.nodeID && n.GatePending })
+	if said != pending || flagged != pending {
+		t.Errorf("status warns %v, node flagged %v; want %v: %+v", said, flagged, pending, st.Warnings)
+	}
+}
+
+// A pending recompose is kept in the database, not in the server's memory:
+// a server started again on it still says gate-pending, and its start's
+// recompose of every node clears it. A fill-in whose node could not be
+// told answers its value set, with the same notice. Another organisation
+// with no gate on the node is told nothing.
+func TestPendingRecomposeOutlivesARestart(t *testing.T) {
+	h := newHoldFixture(t)
+	f := h.fixture
+	f.keyNode(t)
+	announceVerifier(t, f)
+	setGateTokens(t, f, org, "gate")
+	ctx := context.Background()
+	deployAs(t, f, org, "gate", gatedSpec("gate", "gate.example.test"), nil)
+	id := h.heldID(t, "POST", "/v1/apps/gate/secrets/GATE/fill", "")
+	if _, err := store.Unscoped(h.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetReauth(ctx, "sh", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "secrets")}
+	svc := f.srv.Service()
+	fail := func() error { return errTestRecompose }
+	svc.beforeRegatedRecompose.Store(&fail)
+	notice, err := svc.FillSecret(ctx, person, "sh", id, "f1lled-gate-t0ken-0123456789abcdef012345")
+	svc.beforeRegatedRecompose.Store(nil)
+	if err != nil || !strings.Contains(notice, "is set") || !strings.Contains(notice, "still admitted") {
+		t.Fatalf("the fill-in's answer: %q, %v", notice, err)
+	}
+	// A server with nothing in memory: a new Service on the same store.
+	again := New(f.opts).Service()
+	st, err := again.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == WarnGatePending }) {
+		t.Errorf("a server started again forgot the pending recompose: %+v", st.Warnings)
+	}
+	acme, err := f.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, f.nodeID, acme.ID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := again.Status(ctx, OwnerActor(acme.ID, SourceCLI)); err != nil || slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == WarnGatePending }) {
+		t.Errorf("an organisation with no gate on the node is told: %+v, %v", st.Warnings, err)
+	}
+	if _, err := again.RecomposeStale(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	wantGatePending(t, f, false)
 }
 
 // regate's writes touch only the caller's app in the caller's

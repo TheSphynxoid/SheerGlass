@@ -178,6 +178,11 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, gate...)
+	pending, err := s.gatePendingWarnings(ctx, sc, out.Nodes)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, pending...)
 	closedRoutes, err := s.routeClosedWarnings(ctx, sc, "")
 	if err != nil {
 		return Status{}, err
@@ -301,6 +306,11 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, gate...)
+	pending, err := s.gatePendingWarnings(ctx, sc, out.Nodes)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, pending...)
 	closedRoutes, err := s.routeClosedWarnings(ctx, sc, "")
 	if err != nil {
 		return Status{}, err

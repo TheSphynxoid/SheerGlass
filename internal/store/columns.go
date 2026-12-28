@@ -139,6 +139,7 @@ var columnGroups = []columnGroup{
 		notify_channels.box notify_channels.enabled notify_events.box notify_inbox.box notify_rules.email notify_rules.enabled
 		notify_state.open oauth_clients.first_party oauth_codes.used runs.stop_requested`},
 	{KindPublic, "a capability flag the agent announces on its poll", `nodes.verify`},
+	{KindPublic, "a count of changes to a node that committed and are not composed into its assignment yet", `nodes.recompose_due`},
 	{KindPublic, "an address a person signs in with or was sent a code at; queries find the account by it, and it is shown to operators", `
 		accounts.email email_verifications.email`},
 	{KindPublic, "a password's slow hash (argon2id, with its own salt): a guess costs as much as a sign-in, and sign-in is the place that limits guesses", `
