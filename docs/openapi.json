@@ -3838,7 +3838,7 @@
         "type": "object"
       },
       "ServiceAccess": {
-        "description": "ServiceAccess is who may reach an exposed service: Everybody, or the entries of Allow (any one admits a request). FileEverybody and FileAllow are the spec file's; Overridden says a person's override replaces them. Unreadable: the override can't be read, so who may reach the service is not known here; the route keeps the list it was served with, and the app's deploys are refused until it is set again or cleared. Digest names who may reach the service now (the stored override, or the file's list when there is none), opaque: send it as from to change the list only from what was shown. It is empty on a plan's To.",
+        "description": "ServiceAccess is who may reach an exposed service: Everybody, or the entries of Allow (any one admits a request). FileEverybody and FileAllow are the spec file's; Overridden says a person's override replaces them. Unreadable: the override can't be read, so who may reach the service is not known here; the route keeps the list it was served with, and the app's deploys are refused until it is set again or cleared. Digest names who may reach the service now and what a clear goes back to (the stored override, if any, and the file's list), opaque: send it as from to change the list only from what was shown. It is empty on a plan's To.",
         "properties": {
           "allow": {
             "items": {

@@ -120,8 +120,8 @@ type ServiceAccessRequest struct {
 // Unreadable: the override can't be read, so who may reach the service
 // is not known here; the route keeps the list it was served with, and the
 // app's deploys are refused until it is set again or cleared. Digest
-// names who may reach the service now (the stored override, or the file's
-// list when there is none), opaque: send it as from to change the list
+// names who may reach the service now and what a clear goes back to (the
+// stored override, if any, and the file's list), opaque: send it as from to change the list
 // only from what was shown. It is empty on a plan's To.
 type ServiceAccess struct {
 	Service       string        `json:"service"`

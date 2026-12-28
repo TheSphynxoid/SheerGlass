@@ -384,18 +384,16 @@ func accessOf(app, service string, sv spec.Service, ovr []store.Override) servic
 	return x
 }
 
-// accessDigest names who may reach a service: its override (version, its
-// overrideVersion) when overridden, else the file's list. Opaque, and
+// accessDigest names who may reach a service and what it would go back
+// to: its override (version, its overrideVersion; "" for none) and the
+// file's list, both, each in its own frame. A change of either changes it,
+// so a clear is bound to the file's list its plan showed too. Opaque, and
 // telling nothing of either.
 func accessDigest(version string, overridden bool, file []spec.AllowEntry) string {
 	h := sha256.New()
-	if overridden {
-		h.Write([]byte("override\x00" + version))
-	} else {
-		b, _ := json.Marshal(file)
-		h.Write([]byte("file\x00"))
-		h.Write(b)
-	}
+	b, _ := json.Marshal(file)
+	fmt.Fprintf(h, "override\x00%t\x00%d\x00%s\x00file\x00%d\x00", overridden, len(version), version, len(b))
+	h.Write(b)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -405,7 +403,7 @@ func (x serviceAccess) nowText() string {
 	case x.Unreadable:
 		return "a list that can't be read"
 	case x.Overridden:
-		return describeList(x.list)
+		return describeList(x.list) + ", set in the dashboard over the spec file's: " + describeList(x.file)
 	}
 	return "the spec file's, " + describeList(x.file)
 }

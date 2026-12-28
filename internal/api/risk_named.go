@@ -87,9 +87,10 @@ func accessRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	lines := append(slices.Clone(ch.plan.Closes), ch.plan.Opens...)
 	return Risk{Risky: true, Summary: "change who may reach " + codeIn(app, service), Lines: nonNil(lines),
 		// Void once who may reach the service changes, by an override or
-		// the file: what the approval said it opens and closes is then
-		// another change.
-		TargetGen: "access " + ch.from.version + "\x00" + describeList(ch.from.list)}, nil
+		// the file, or what a clear goes back to (the file's list, under an
+		// override): what the approval said it opens and closes is then
+		// another change. The digest covers both.
+		TargetGen: "access " + ch.from.version + "\x00" + describeList(ch.from.list) + "\x00" + ch.from.Digest}, nil
 }
 
 // revealRule holds every reveal of a secret but the platform's, which the

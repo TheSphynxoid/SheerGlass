@@ -958,6 +958,36 @@ func TestAccessApprovalVoidOnceTheListChanged(t *testing.T) {
 	}
 }
 
+// An agent's approved clear is void once the file's list changed: the
+// approval said what the clear opens to, the file's list it showed.
+func TestAccessApprovalVoidOnceTheFileChanged(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	const domain = "office.example.test"
+	if _, err := h.owner.Deploy(ctx, "office", ipsSpec("office", domain), nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "office")
+	const path = "/v1/apps/office/access/web"
+	if code, _, out := h.call(t, h.own, "PUT", path, `{"allow":[{"ips":["198.51.100.0/24"]}]}`, nil); code != http.StatusOK {
+		t.Fatalf("the person's change = %d %s", code, out)
+	}
+	markDone(t, h.fixture, "office")
+	id, _ := heldAccess(t, h, "DELETE", path, "")
+	h.approve(t, id)
+	if _, err := h.owner.Deploy(ctx, "office", exposedSpec("office", domain), nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "office")
+	if code, _, out := h.call(t, h.agent.Token, "DELETE", path, "", map[string]string{"Approval": id}); code/100 == 2 {
+		t.Errorf("the approved clear after the file changed = %d %s", code, out)
+	}
+	got, err := h.fixture.srv.Service().AppAccess(ctx, OwnerActor(org, SourceCLI), "office")
+	if err != nil || len(got) != 1 || !got[0].Overridden {
+		t.Errorf("access = %+v, %v", got, err)
+	}
+}
+
 // Review M4: a deployer who may not read secrets clears an override back to
 // the file's list, which names a token: the token is the app's already, as
 // a deploy of that file would have it.
@@ -1127,6 +1157,20 @@ func TestAccessFromRefusesAChangeMadeMeanwhile(t *testing.T) {
 	refused("a set whose file changed during its redeploy", err, "the spec file's")
 	if got, _ := svc.AppAccess(ctx, owner, "gate"); len(got) != 1 || got[0].Overridden {
 		t.Errorf("the refused set stored %+v", got)
+	}
+
+	// A clear is bound to the file's list its plan showed, also under an
+	// override: a file deploy between the plan and the clear changes what
+	// the clear opens to.
+	if _, err := svc.SetAccess(ctx, owner, "gate", "web", ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{other}}}, From: digest()}); err != nil {
+		t.Fatal(err)
+	}
+	shown := planned(nil)
+	deployAs(t, f, org, "gate", exposedSpec("gate", domain), nil) // the file's list goes: clearing would open it to everybody
+	_, err = svc.ClearAccess(ctx, owner, "gate", "web", shown)
+	refused("a clear whose file changed after its plan", err, "the spec file's: everybody")
+	if got, _ := svc.AppAccess(ctx, owner, "gate"); len(got) != 1 || !got[0].Overridden {
+		t.Errorf("the refused clear removed the override: %+v", got)
 	}
 
 	// A from that is no string is refused as the body it is.

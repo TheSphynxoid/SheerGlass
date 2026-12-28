@@ -963,10 +963,12 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   5).
 - **A change is made only from the list the plan showed.** The command
   sends the plan's digest with the change (`from`), with `--yes` too. If
-  someone changed who may reach the service since (by another change, or a
-  deploy that changed the file's list), up to the moment the redeploy is
-  stored, the change is refused (409, `plan_changed`, exit 5) with the list
-  as it is now, and nothing is changed: plan again from that.
+  someone changed who may reach the service since, or what a clear goes
+  back to (by another change, or a deploy that changed the file's list,
+  also under an override), up to the moment the redeploy is stored, the
+  change is refused (409, `plan_changed`, exit 5) with the list as it is
+  now, and nothing is changed: plan again from that. An agent's approval
+  is void after either change too.
 - **What is refused before anything is stored:** a service the app does not
   have or does not expose (404, exit 3, as `access show` answers it), one
   with no domain, an app never deployed (there must be images to redeploy),
