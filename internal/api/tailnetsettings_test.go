@@ -84,9 +84,9 @@ func TestTailnetKeyStaysWithItsServer(t *testing.T) {
 }
 
 // The tailnet's key never reaches output: not a save's answer or refusal,
-// not an agent's hold (whose summary names the server it would go to, never
-// the key), its masked request or its replay, not the settings answer, the
-// audit log or the server log.
+// not an agent's request (refused, as every server setting is to an agent;
+// what its approval would say names the server the key goes to, never the
+// key), not the settings answer, the audit log or the server log.
 func TestTailnetKeyNeverInOutput(t *testing.T) {
 	logs := captureLog(t)
 	h := newHoldFixture(t)
@@ -129,16 +129,13 @@ func TestTailnetKeyNeverInOutput(t *testing.T) {
 	}
 	code, hdr, out := h.call(t, h.agent.Token, "PUT", "/v1/settings", body, nil)
 	note(out + hdr.Get("Sheerglass-Notice"))
-	var hb heldBody
-	if code == http.StatusForbidden && json.Unmarshal([]byte(out), &hb) == nil && hb.ApprovalID != "" {
-		hold, err := h.st.Hold(ctx, hb.ApprovalID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		note(hold.Summary + string(hold.MaskedRequest))
-		h.approve(t, hb.ApprovalID)
-		_, hdr, out = h.call(t, h.agent.Token, "PUT", "/v1/settings", body, map[string]string{"Approval": hb.ApprovalID})
-		note(out + hdr.Get("Sheerglass-Notice"))
+	// An agent never holds the operator flag: its save of a server setting
+	// is refused at once, as a system setting, and holds nothing.
+	if code != http.StatusForbidden || !strings.Contains(out, "tailnet.auth_key is a system setting: saving it needs an operator") {
+		t.Errorf("the agent's save = %d %s", code, out)
+	}
+	if hs, err := allApps(h.st, org).Holds(ctx, h.person.ID, "pending"); err != nil || len(hs) != 0 {
+		t.Errorf("held: %+v, %v", hs, err)
 	}
 	all, err := svc.Settings(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
