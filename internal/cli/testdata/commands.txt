@@ -1,6 +1,9 @@
 # Every command of sheerglass and the release that brought it ("-": before
 # v0.15.0). For one that a release removed: removed: <command> <release>.
 accept-invite -
+access clear v0.21.0
+access set v0.21.0
+access show v0.21.0
 account email set v0.18.0
 account email v0.18.0
 account email verify v0.18.0

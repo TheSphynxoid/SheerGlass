@@ -25,12 +25,25 @@ type usageErr struct{ msg string }
 
 func (e usageErr) Error() string { return e.msg }
 
+// codedErr is a failure the CLI found itself that a script tells apart as
+// it would the server's: exit is one of the codes above.
+type codedErr struct {
+	exit int
+	msg  string
+}
+
+func (e codedErr) Error() string { return e.msg }
+
 // exitFor is the exit code of err, a command's failure: from the API's
 // error code, or its status from a server older than codes.
 func exitFor(err error) int {
 	var ue usageErr
 	if errors.As(err, &ue) || isFlagError(err) {
 		return exitUsage
+	}
+	var ce codedErr
+	if errors.As(err, &ce) {
+		return ce.exit
 	}
 	var ae *api.Error
 	if !errors.As(err, &ae) {

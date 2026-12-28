@@ -918,6 +918,81 @@ sheerglass domain reset galerie caddy --yes             # back to the domain in 
   can be deleted once nothing uses it. `sheerglass app <app> --json`
   lists the same domains under `exposed`.
 
+### Who may reach a service
+
+An exposed service's list of who may reach it comes from `expose.allow` in
+`sheerglass.yaml` (a spec with `version: 2`, see
+[install.md](install.md)); without one, everybody may. The owner can
+replace it without a commit in the app's repo: the list is stored as a
+dashboard override (at `<service>.expose.allow`) and the app is redeployed
+with its current images. Changing who may reach a service needs the owner's
+explicit yes (rule 4): a narrower list cuts off live users.
+
+```sh
+sheerglass access show galerie                 # each exposed service: its entries, and whether they are the file's or the dashboard's
+sheerglass access show galerie web --json      # one service, as the API answers
+sheerglass access set galerie web --entry ips=203.0.113.0/24+2001:db8::/48 --entry token=PARTNER_GATE,header=X-Gate
+                                               # shows the plan; asks, or changes nothing without a terminal
+sheerglass access set galerie web --entry ips=203.0.113.0/24 --yes
+sheerglass access set galerie web --everybody --yes   # anyone, whatever the file says
+sheerglass access clear galerie web --yes             # back to the list in sheerglass.yaml
+```
+
+- **An entry** is written `ips=<range>[+<range>...]`, `token=<SECRET>` and
+  `header=<Header>`, joined by commas, one `--entry` each; any one entry
+  admits a request, and an entry admits only a request that meets all its
+  conditions. `token=` names a secret of the app, never its value: set the
+  value with `sheerglass secret set` first (at least 32 bytes). The client
+  sends it as `Authorization: Bearer <value>`, or as the whole value of the
+  header `header=` names. `sheerglass app <app>` lists the same entries,
+  one line each, under ACCESS, and `everybody` for a service without a list.
+- **The list is checked before anything is sent**, by the rules a file's
+  list is checked by, and refused in the server's own words, such as
+  `allow[0].ips: 10.0.0.1/8 has host bits set: write 10.0.0.0/8` (exit 2).
+  A value written where a condition or a secret's name goes is never
+  repeated.
+- **The plan comes first.** It shows the list now and after, then what the
+  change closes and what it opens, as the server words them (`closes:
+  everybody not in this list is cut off, live users included: ...`). Without
+  `--yes` and without a terminal to ask on, the command prints the plan,
+  changes nothing and exits 0. Show the plan to the owner before running it
+  again with `--yes`. Asked on a terminal, the command plans again after the
+  answer, and changes nothing if the plan is no longer the one shown (exit
+  5).
+- **A change someone made meanwhile wins.** If the list was changed while
+  the redeploy ran, the change is refused (409, `plan_changed`, exit 5) with
+  the list as it is now, and nothing is changed: plan again from that.
+- **What is refused before anything is stored:** a service with no `expose`
+  or no domain, an app never deployed (there must be images to redeploy),
+  the list it already has, `clear` with no override (404), a token whose
+  secret is missing or too short, a token the ingress node can't check (its
+  agent older than v0.21.0, or no node key), and anything the app's own
+  redeploy would refuse. Who may not read the app's secrets can't name a
+  token its lists don't already name (403). On an app with `routes`, only an
+  operator may change a list.
+- **An agent's change is held** for its person's approval: the command says
+  where to approve (`approval needed: <url>` on stderr) and waits, then
+  makes the change once approved. The approval names the app and
+  the service, and lists what the change closes, then what it opens, each
+  range, token and header as code. An approval is void once the stored list
+  or the served one changes. The plan alone (`dry_run`) is not held.
+- **A later deploy from the repo keeps the override.** If the file's
+  `expose.allow` changed since the last deploy, the deploy says so in a
+  warning, such as `web.expose.allow is overridden in the dashboard
+  (ips=203.0.113.0/24); the file now says ...`. Clear the override to go
+  back to the file's list.
+- **A list that can't be read** (`access-unreadable` in `status`): the
+  route keeps the list it was served with, never everybody; a deploy,
+  rename, move, run or env view of the app is refused until a person sets
+  the list again or clears it. `access show` says `unknown`.
+- `access.set` and `access.clear` in the audit log record each change, by
+  entry and condition kind, its ranges as written and its token's name,
+  never a value, followed by the redeploy's `deploy.start`.
+- The API: `GET /v1/apps/{app}/access`, `PUT /v1/apps/{app}/access/{service}`
+  (`{"allow": [{"ips": [...], "token": "...", "header": "..."}]}` or
+  `{"everybody": true}`) and `DELETE /v1/apps/{app}/access/{service}`, each
+  change with `?dry_run=true` for its plan.
+
 ### DNS records and tunnel routes
 
 SheerGlass writes DNS records (tagged with the comment

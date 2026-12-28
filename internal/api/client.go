@@ -372,6 +372,61 @@ func (c *Client) ResetDomain(ctx context.Context, app, service string, deleteOld
 	return &out, nil
 }
 
+// AppAccess lists who may reach each exposed service of app: the list it is
+// served with, the spec file's, and whether a person's override replaces
+// it.
+func (c *Client) AppAccess(ctx context.Context, app string) ([]ServiceAccess, error) {
+	var out []ServiceAccess
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/access", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// accessURL is the path of who may reach app's service.
+func accessURL(app, service string) string {
+	return "/v1/apps/" + seg(app) + "/access/" + seg(service)
+}
+
+// PlanAccess returns what changing who may reach app's exposed service to
+// req would do (what opens, what closes); req nil plans going back to the
+// spec file's list. It changes nothing.
+func (c *Client) PlanAccess(ctx context.Context, app, service string, req *ServiceAccessRequest) (*AccessPlan, error) {
+	path := accessURL(app, service) + "?dry_run=true"
+	var out AccessPlan
+	var err error
+	if req == nil {
+		_, err = c.do(ctx, http.MethodDelete, path, c.Token, nil, &out)
+	} else {
+		_, err = c.do(ctx, http.MethodPut, path, c.Token, *req, &out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetAccess overrides who may reach app's exposed service with req and
+// redeploys the app's current images with it. A token is named by its
+// secret, never sent.
+func (c *Client) SetAccess(ctx context.Context, app, service string, req ServiceAccessRequest) (*AccessChangeResponse, error) {
+	var out AccessChangeResponse
+	if _, err := c.do(ctx, http.MethodPut, accessURL(app, service), c.Token, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ClearAccess removes the access override of app's exposed service and
+// redeploys the app's current images with the spec file's list.
+func (c *Client) ClearAccess(ctx context.Context, app, service string) (*AccessChangeResponse, error) {
+	var out AccessChangeResponse
+	if _, err := c.do(ctx, http.MethodDelete, accessURL(app, service), c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Info returns the server's registry, domain and version.
 func (c *Client) Info(ctx context.Context) (*Info, error) {
 	var out Info

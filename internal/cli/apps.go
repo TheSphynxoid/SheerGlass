@@ -87,34 +87,38 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 		return printJSON(c.Stdout, d)
 	}
 	if d.Status == api.StatusNone && d.SpecVersion == 0 {
+		name := termLine(d.Name)
 		fmt.Fprintf(c.Stdout, "%s  %s  (never deployed)\nIts secrets wait for the first deploy: sheerglass secret list %s\n"+
-			"Made by mistake? sheerglass apps remove %s\n", d.Name, d.Status, d.Name, d.Name)
+			"Made by mistake? sheerglass apps remove %s\n", name, termLine(d.Status), name, name)
 		return nil
 	}
-	fmt.Fprintf(c.Stdout, "%s  %s  (spec v%d, node %s)\n", d.Name, d.Status, d.SpecVersion, orDash(d.Node))
+	fmt.Fprintf(c.Stdout, "%s  %s  (spec v%d, node %s)\n", termLine(d.Name), termLine(d.Status), d.SpecVersion, termLine(orDash(d.Node)))
 	if d.LatestDeployment != nil && d.LatestDeployment.Commit != "" {
-		fmt.Fprintf(c.Stdout, "commit: %s\n", shortCommit(d.LatestDeployment.Commit))
+		fmt.Fprintf(c.Stdout, "commit: %s\n", termLine(shortCommit(d.LatestDeployment.Commit)))
 	}
 	if d.RenamedFrom != "" {
-		fmt.Fprintf(c.Stdout, "renamed: it was %s until %s; a project whose %s still says so does not deploy to it\n", d.RenamedFrom, when(*d.RenamedAt), SpecFile)
+		fmt.Fprintf(c.Stdout, "renamed: it was %s until %s; a project whose %s still says so does not deploy to it\n", termLine(d.RenamedFrom), when(*d.RenamedAt), SpecFile)
 	}
 	if d.RenameWarning != "" {
-		fmt.Fprintf(c.Stdout, "warning: %s\n", d.RenameWarning)
+		fmt.Fprintf(c.Stdout, "warning: %s\n", termLine(d.RenameWarning))
 	}
 	if len(d.Domains) > 0 {
-		fmt.Fprintf(c.Stdout, "domains: %s\n", strings.Join(d.Domains, ", "))
+		fmt.Fprintf(c.Stdout, "domains: %s\n", termLine(strings.Join(d.Domains, ", ")))
 	}
 	if len(d.Resources) > 0 {
-		fmt.Fprintf(c.Stdout, "resources: %s\n", strings.Join(d.Resources, ", "))
+		fmt.Fprintf(c.Stdout, "resources: %s\n", termLine(strings.Join(d.Resources, ", ")))
 	}
-
 	fmt.Fprintln(c.Stdout, "\nSPEC")
 	t := newTable(c.Stdout)
 	fmt.Fprintln(t, "FIELD\tVALUE\tMEANING")
 	for _, sf := range d.Spec {
-		fmt.Fprintf(t, "%s\t%s\t%s\n", sf.Path, sf.Value, sf.Explain)
+		t.row(sf.Path, sf.Value, sf.Explain)
 	}
 	if err := t.Flush(); err != nil {
+		return err
+	}
+
+	if err := printAppAccess(c.Stdout, d.Exposed); err != nil {
 		return err
 	}
 
@@ -125,7 +129,7 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 		t = newTable(c.Stdout)
 		fmt.Fprintln(t, "CONTAINER\tNODE\tSTATE\tHEALTH\tERROR")
 		for _, ct := range d.Containers {
-			fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", ct.Name, ct.Node, ct.State, orDash(ct.Health), orDash(ct.Error))
+			t.row(ct.Name, ct.Node, ct.State, orDash(ct.Health), orDash(ct.Error))
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -139,7 +143,7 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 		t = newTable(c.Stdout)
 		fmt.Fprintln(t, "SERVICE\tIMAGE")
 		for _, name := range slices.Sorted(maps.Keys(ld.Digests)) {
-			fmt.Fprintf(t, "%s\t%s\n", name, ld.Digests[name])
+			t.row(name, ld.Digests[name])
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -147,7 +151,7 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	}
 	if ld := d.LatestDeployment; ld != nil {
 		for _, w := range ld.Warnings {
-			fmt.Fprintf(c.Stdout, "warning: %s\n", w)
+			fmt.Fprintf(c.Stdout, "warning: %s\n", termLine(w))
 		}
 	}
 
@@ -159,7 +163,7 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	t = newTable(c.Stdout)
 	fmt.Fprintln(t, "ID\tSPEC\tSTATE\tSTARTED\tACTOR\tCOMMIT\tERROR")
 	for _, dep := range d.Deployments {
-		fmt.Fprintf(t, "%s\tv%d\t%s\t%s\t%s\t%s\t%s\n", dep.ID, dep.SpecVersion, marked(dep.State, dep.State == "failed"),
+		t.row(dep.ID, fmt.Sprintf("v%d", dep.SpecVersion), marked(dep.State, dep.State == "failed"),
 			when(dep.StartedAt), orDash(dep.Actor), orDash(shortCommit(dep.Commit)), orDash(dep.Error))
 	}
 	return t.Flush()

@@ -62,6 +62,12 @@ commands:
                                  (override an exposed service's domain and redeploy its current images)
   domain reset <app> <service> [--yes] [--no-wait]
                                  (go back to the domain in sheerglass.yaml)
+  access show <app> [<service>] [--json]
+                                 (who may reach each exposed service: its entries, and whether the list is the file's or the dashboard's)
+  access set <app> <service> (--entry <conditions>)... | --everybody [--yes] [--no-wait]
+                                 (override who may reach a service and redeploy its current images; an entry is ips=<range>[+<range>...], token=<SECRET>, header=<Header>)
+  access clear <app> <service> [--yes] [--no-wait]
+                                 (go back to the list in sheerglass.yaml)
   dns list [--json]              (the DNS records and tunnel routes SheerGlass created)
   dns delete <host> [--yes]      (delete an unused DNS record SheerGlass created)
   zones [--json]                 (the Cloudflare zones the API token sees, and which are managed)
@@ -374,6 +380,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.env(ctx, args)
 	case "domain":
 		return c.domain(ctx, args)
+	case "access":
+		return c.access(ctx, args)
 	case "dns":
 		return c.dns(ctx, args)
 	case "zones":
