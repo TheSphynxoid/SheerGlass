@@ -116,9 +116,10 @@ const (
 	allowIPsDoc     = "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody."
 	allowTokenDoc   = "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list."
 	allowTailnetDoc = "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. " +
-		"The entry's ips are then matched against the device's tailnet address. A device of another tailnet, one the box's node is shared to, " +
-		"and a tagged device (a server, not a person's) are refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused."
-	allowTailnetTagsDoc = "Tags of the tailnet, like tag:ci, whose tagged devices the entry lets in too; needs tailnet. At most 16."
+		"The entry's ips are then matched against the device's tailnet address. A device of another tailnet (one the box's node is shared to, " +
+		"or that shared itself in) is always refused, whatever its tags. A tagged device of the box's own tailnet (a server, not a person's) " +
+		"is refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused."
+	allowTailnetTagsDoc = "Tags of the box's own tailnet, like tag:ci, whose tagged devices the entry lets in too; never a device of another tailnet. Needs tailnet. At most 16."
 	allowHeaderDoc      = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 6 hyphens."
 )
 

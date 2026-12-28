@@ -478,6 +478,11 @@ func readAllowNodes(b []byte, a *App) []string {
 					add("%s is empty: an entry holds only the conditions it names, so an empty one would let in more; write it or remove %s", place, k)
 				case k == "tailnet" && v.Kind == yaml.ScalarNode && v.ShortTag() == "!!bool" && !isTrue(v):
 					add("%s is false: leave tailnet out; an entry holds only the conditions it names", place)
+				case k == "tailnet" && (v.Kind != yaml.ScalarNode || v.ShortTag() != "!!bool"):
+					// yes, no, on, off, y and n are strings to YAML 1.2 (and to
+					// the schema) and booleans to the decoder: only true is
+					// read as tailnet, never a word that may mean false.
+					add("%s is not true or false: write true, or leave tailnet out", place)
 				case v.Kind == yaml.SequenceNode:
 					what := "range"
 					if k == "tailnet_tags" {
