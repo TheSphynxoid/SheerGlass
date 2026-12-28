@@ -388,3 +388,37 @@ func defaultRoutes6(text string) []netip.Addr {
 	}
 	return gws
 }
+
+// restartHeldSharers restarts each container of cs that shares a
+// namespace and is held (left as it is), when its holder, the very
+// container it joined (same id), started after it: an update of the holder
+// was taken back and the old one started again, in a namespace of its own.
+// Restarted, it joins that namespace as it is, its config untouched; one
+// whose holder was replaced waits for its own apply. Errors are events.
+func (d *Driver) restartHeldSharers(ctx context.Context, cs []model.Container, held func(model.Container) bool, event func(string, ...any)) {
+	for _, c := range cs {
+		if c.NetworkOf == "" || !held(c) {
+			continue
+		}
+		s, err := d.cli.ContainerInspect(ctx, c.Name, client.ContainerInspectOptions{})
+		if err != nil {
+			continue
+		}
+		h, err := d.cli.ContainerInspect(ctx, c.NetworkOf, client.ContainerInspectOptions{})
+		if err != nil || h.Container.State == nil || !h.Container.State.Running || s.Container.State == nil || s.Container.HostConfig == nil ||
+			string(s.Container.HostConfig.NetworkMode) != "container:"+h.Container.ID {
+			continue
+		}
+		ht, herr := time.Parse(time.RFC3339Nano, h.Container.State.StartedAt)
+		st, serr := time.Parse(time.RFC3339Nano, s.Container.State.StartedAt)
+		if s.Container.State.Running && (herr != nil || serr != nil || !ht.After(st)) {
+			continue
+		}
+		timeout := 0
+		if _, err := d.cli.ContainerRestart(ctx, s.Container.ID, client.ContainerRestartOptions{Timeout: &timeout}); err != nil {
+			event("container %s could not join the network namespace of %s again", c.Name, c.NetworkOf)
+			continue
+		}
+		event("restarted container %s, held, in the network namespace of %s, which started again", c.Name, c.NetworkOf)
+	}
+}

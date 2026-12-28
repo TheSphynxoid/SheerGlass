@@ -752,6 +752,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		rep.Held = hold.reasons(cs)
 	}
 
+	// A held container in a namespace whose holder started again since (an
+	// update of the holder taken back) joins it again, as it is.
+	d.restartHeldSharers(ctx, cs, func(c model.Container) bool { _, ok := hold.why(c); return ok }, event)
 	// The routes of a namespace that must keep its gateway, as they are now.
 	if pairHeld == nil {
 		pairHeld = map[string]string{}
