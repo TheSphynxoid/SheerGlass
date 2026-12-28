@@ -1709,12 +1709,84 @@ func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 	if sc == nil || err != nil {
 		return r, err
 	}
+	// A gate token admits whoever holds its value: set, deleted or never
+	// set, its new value is a person's to approve.
+	gates, err := s.gateTokenLines(ctx, sc, app, name)
+	if err != nil {
+		return r, err
+	}
+	if gates != nil {
+		return Risk{Risky: true, Summary: "set the gate token " + code(name) + " of " + code(app), Lines: gates,
+			TargetGen: r.TargetGen, SecretFields: r.SecretFields, Shown: r.Shown}, nil
+	}
 	used, err := s.secretInUse(ctx, sc, app, name)
 	if err != nil || !used {
 		return r, err
 	}
 	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", code(name), code(app))
 	return r, nil
+}
+
+// gateTokenLines are, when a list of app names the secret name as a token,
+// a line for each entry that does: the stored spec's (the file's) and an
+// access override's, which service or route, which entry, and the domain
+// whoever holds the value may then reach, every name as code. One for an
+// access override, or a stored spec, that can't be read: its list may name
+// it. Nil when no list names it. An app outside sc is the method's to
+// refuse: nil.
+func (s *Service) gateTokenLines(ctx context.Context, sc *store.Scoped, app, name string) ([]string, error) {
+	file, unread, err := replacedSpec(ctx, sc, app)
+	if errors.Is(err, store.ErrOutOfScope) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if unread {
+		return []string{"the stored spec of " + code(app) + " can't be read: its lists may name " + code(name) + " as a token"}, nil
+	}
+	if file == nil {
+		return nil, nil
+	}
+	ovr, err := sc.Overrides(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	served, effErr := effectiveApp(file, ovr)
+	var unreadAccess errUnreadAccess
+	if effErr != nil && !errors.As(effErr, &unreadAccess) {
+		served = file // a domain override that can't be applied: the file's domains
+	}
+	overridden := accessOverrides(ovr)
+	domain := func(g gateOwner) string {
+		if g.route != "" {
+			return served.Routes[g.route].Domain
+		}
+		return domainOf(served.Services[g.service])
+	}
+	line := func(t gateToken, where string) string {
+		whose := code(app + "/" + t.service)
+		if t.route != "" {
+			whose = "route " + code(t.route)
+		}
+		return fmt.Sprintf("%s is the token of entry %d of %s's list in the %s, at %s: whoever holds its value may reach it",
+			code(name), t.entry+1, whose, where, codeHost(domain(t.gateOwner)))
+	}
+	var out []string
+	for _, t := range gateTokens(file) {
+		if t.name == name {
+			out = append(out, line(t, "spec file"))
+		}
+	}
+	for _, t := range gateTokens(served) {
+		if _, ok := overridden[t.service]; ok && t.route == "" && t.name == name {
+			out = append(out, line(t, "access override"))
+		}
+	}
+	if effErr != nil && errors.As(effErr, &unreadAccess) {
+		out = append(out, "who may reach a service of "+code(app)+" is overridden, and the override can't be read: its list may name "+code(name)+" as a token")
+	}
+	return out, nil
 }
 
 // secretInUse tells whether app already holds a value for the secret name

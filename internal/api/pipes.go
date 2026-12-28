@@ -178,8 +178,10 @@ func secretWriteRule(req HeldRequest, to string, riskyValue bool, valueSummary s
 const fillMethod = "RequestSecretFill"
 
 // fillRule holds every fill-in request of an agent: it is a request to the
-// person. A request the call would refuse anyway is not held.
-func fillRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+// person. A request the call would refuse anyway is not held. The value of
+// a gate token admits whoever holds it: the approval says which service and
+// entry (gateTokenLines).
+func fillRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	app, name := req.Path["app"], req.Path["name"]
 	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
 		return Risk{}, nil
@@ -187,7 +189,16 @@ func fillRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, er
 	if len(bytes.TrimSpace(req.Body)) > 0 {
 		return Risk{}, nil // refused by the route: a fill-in request carries no value, so none is ever held
 	}
-	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", code(name), code(app))}, nil
+	r := Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", code(name), code(app))}
+	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
+	if sc == nil || err != nil {
+		return r, err
+	}
+	gates, err := s.gateTokenLines(ctx, sc, app, name)
+	if err != nil || gates == nil {
+		return r, err
+	}
+	return Risk{Risky: r.Risky, Summary: r.Summary, Lines: gates}, nil
 }
 
 // handleSecretFill answers POST /v1/apps/{app}/secrets/{name}/fill

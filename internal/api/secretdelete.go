@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -274,13 +275,23 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 	}
 	gates := gateUses(gateApp, name)
 	for _, g := range gates {
+		// Which entries: "the token of entry 2", "the token of entries 2 and 4".
+		var entries []string
+		for _, t := range gateTokens(gateApp) {
+			if t.gateOwner == g && t.name == name {
+				entries = append(entries, strconv.Itoa(t.entry+1))
+			}
+		}
+		of := "entry "
+		if len(entries) > 1 {
+			of = "entries "
+		}
+		as := "'s gate, as the token of " + of + joinAnd(entries) + " of " + code(g.path())
 		if g.route != "" {
-			u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: "routes." + g.route,
-				Text: "route " + code(g.route) + "'s gate, as a token of " + code(g.path())})
+			u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: "routes." + g.route, Text: "route " + code(g.route) + as})
 			continue
 		}
-		u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: g.service,
-			Text: "service " + code(g.service) + "'s gate, as a token of " + code(g.path())})
+		u.uses = append(u.uses, SecretUse{Kind: UseGate, Name: g.service, Text: "service " + code(g.service) + as})
 	}
 	older := false
 	for _, sn := range slices.Sorted(maps.Keys(was.Services)) {

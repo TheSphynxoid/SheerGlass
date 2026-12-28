@@ -1,0 +1,93 @@
+package api
+
+import (
+	"context"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// gateLine is what an approval says of the token of entry n of app gate's
+// service web, in the list where (the spec file, or the access override).
+func gateLine(name string, n int, where string) string {
+	return "`" + name + "` is the token of entry " + string(rune('0'+n)) + " of `gate/web`'s list in the " + where + ", at `gate.example.test`: whoever holds its value may reach it"
+}
+
+// An agent's set, fill-in or deletion of a secret that a list of the app
+// names as a token is held, whether the secret is set, was deleted or was
+// never set, by the file's list or a person's override, and the approval
+// says which service and entry the token admits. A secret no list names
+// is no gate token.
+func TestAgentChangeOfAGateTokenIsHeld(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	markDone(t, f, "gate")
+	svc := f.srv.Service()
+	own := OwnerActor(org, SourceCLI)
+	a := agentOf(putMember(t, f.st, org, "vera", RoleOwner, false).ID)
+	set := func(name string) Risk {
+		t.Helper()
+		return assess(t, f, a, "SetSecret", held(t, "PUT", "PUT /v1/apps/{app}/secrets/{name}", pathOf("app", "gate", "name", name), nil,
+			SecretValueRequest{Value: "an0ther-gate-t0ken-0123456789abcdef0123"}))
+	}
+	wantHeld := func(what string, r Risk, summary string, lines ...string) {
+		t.Helper()
+		if got := strings.Split(holdSummary(r), "\n"); !r.Risky || got[0] != summary || !slices.Equal(got[1:], lines) {
+			t.Errorf("%s: risky %v\n%s\nwant\n%s", what, r.Risky, strings.Join(got, "\n"), strings.Join(append([]string{summary}, lines...), "\n"))
+		}
+	}
+
+	// Deleted by a person, to cut a token off: the agent sets it again.
+	p, err := svc.PlanDeleteSecret(ctx, own, "gate", "GATE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeleteSecret(ctx, own, "gate", "GATE", p.Digest); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld("a deleted token set", set("GATE"), "set the gate token `GATE` of `gate`", gateLine("GATE", 2, "spec file"))
+	wantHeld("a set token replaced", set("OPS"), "set the gate token `OPS` of `gate`", gateLine("OPS", 3, "spec file"))
+
+	// A deletion says it too.
+	p, err = svc.PlanDeleteSecret(ctx, own, "gate", "OPS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := assess(t, f, a, "DeleteSecret", held(t, "DELETE", "DELETE /v1/apps/{app}/secrets/{name}", pathOf("app", "gate", "name", "OPS"), url.Values{"plan": {p.Digest}}, nil))
+	if !r.Risky || !strings.Contains(holdSummary(r), "the token of entry 3 of `web.expose.allow`") {
+		t.Errorf("a deletion says\n%s", holdSummary(r))
+	}
+
+	// Never set: a list the stored spec has names it.
+	never := strings.Replace(gatedSpec("gate", domain), "        - token: GATE\n", "        - token: GATE\n        - token: NEVER\n", 1)
+	if _, err := allApps(f.st, org).PutSpec(ctx, "gate", []byte(never)); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld("a token never set", set("NEVER"), "set the gate token `NEVER` of `gate`", gateLine("NEVER", 3, "spec file"))
+
+	// A person's override names it.
+	if err := allApps(f.st, org).PutOverride(ctx, "gate", accessPath("web"), `{"everybody":false,"allow":[{"ips":["203.0.113.0/24"]},{"token":"OVERRIDDEN"}]}`, "x"); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld("an override's token", set("OVERRIDDEN"), "set the gate token `OVERRIDDEN` of `gate`", gateLine("OVERRIDDEN", 2, "access override"))
+	// The file's list, under the override, still names its own.
+	wantHeld("a file's token under an override", set("NEVER"), "set the gate token `NEVER` of `gate`", gateLine("NEVER", 3, "spec file"))
+
+	// A fill-in request says it too.
+	wantHeld("a fill-in", assess(t, f, a, "RequestSecretFill", held(t, "POST", "POST /v1/apps/{app}/secrets/{name}/fill", pathOf("app", "gate", "name", "OVERRIDDEN"), nil, nil)),
+		"ask you to fill in the secret `OVERRIDDEN` of `gate`", gateLine("OVERRIDDEN", 2, "access override"))
+	// No list names it: a first value, free.
+	if r := set("UNRELATED"); r.Risky {
+		t.Errorf("an unrelated secret is held: %s", holdSummary(r))
+	}
+
+	// An override that can't be read may name it: held, saying so.
+	if err := allApps(f.st, org).PutOverride(ctx, "gate", accessPath("web"), `{"everybody":false,"allow":[]}`, "x"); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld("an unreadable override", set("UNRELATED"), "set the gate token `UNRELATED` of `gate`",
+		"who may reach a service of `gate` is overridden, and the override can't be read: its list may name `UNRELATED` as a token")
+}
