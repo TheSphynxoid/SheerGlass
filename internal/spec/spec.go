@@ -100,7 +100,15 @@ type Expose struct {
 	Domain   string       `yaml:"domain"`
 	LogPaths bool         `yaml:"log_paths"`
 	Allow    []AllowEntry `yaml:"allow,omitempty"` // nil: everybody, as before (version 2)
+	// TailnetDNS is how devices on the box's tailnet find the domain: ""
+	// (split DNS, which the tailnet's owner sets up) or TailnetDNSPublic, a
+	// record of the tailnet address in public DNS, for a list every entry
+	// of which holds tailnet (version 2).
+	TailnetDNS string `yaml:"tailnet_dns,omitempty"`
 }
+
+// TailnetDNSPublic is the one value of expose.tailnet_dns.
+const TailnetDNSPublic = "public"
 
 // AllowEntry admits a request when every condition it holds holds; a list
 // of them admits a request when any entry does. Each condition is a field
@@ -109,6 +117,12 @@ type AllowEntry struct {
 	IPs    []string `yaml:"ips,omitempty" json:"ips,omitempty"`       // canonical CIDR prefixes
 	Token  string   `yaml:"token,omitempty" json:"token,omitempty"`   // a secret's name, never its value
 	Header string   `yaml:"header,omitempty" json:"header,omitempty"` // "" = Authorization: Bearer
+	// Tailnet holds for a request from a device of the box's own tailnet
+	// (its ips, then, are matched against the device's tailnet address). A
+	// tagged device (a server, not a person's) passes only with one of
+	// TailnetTags. Only the default organisation names it.
+	Tailnet     bool     `yaml:"tailnet,omitempty" json:"tailnet,omitempty"`
+	TailnetTags []string `yaml:"tailnet_tags,omitempty" json:"tailnet_tags,omitempty"`
 }
 
 // HostRoute sends a domain to a port of the ingress node's host, through

@@ -368,7 +368,7 @@ func TestAccessSetRefusesBadEntry(t *testing.T) {
 		want    string
 	}{
 		{[]string{"ips=10.0.0.1/8"}, "allow[0].ips: 10.0.0.1/8 has host bits set: write 10.0.0.0/8"},
-		{[]string{"ips=10.0.0.0/8", ""}, "allow[1] holds no condition: give it ips or token"},
+		{[]string{"ips=10.0.0.0/8", ""}, "allow[1] holds no condition: give it ips, token or tailnet"},
 		{[]string{"token=GATE,header=Authorization"}, "allow[0].header: leave header out for Authorization: Bearer"},
 		{[]string{"ips"}, "allow[0]: part 1 is not condition=value"},
 		{[]string{"sk-live-0123456789abcdef0123456789abcdef"}, "allow[0]: part 1 is not condition=value"},

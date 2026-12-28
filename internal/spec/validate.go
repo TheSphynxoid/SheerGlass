@@ -109,6 +109,11 @@ func (a *App) Validate(sizes []string) error {
 		if a.Routes != nil {
 			add("routes needs `version: %d` at the top of the file, so that an older server names the version it lacks", AllowVersion)
 		}
+		for _, sn := range sortedKeys(a.Services) {
+			if e := a.Services[sn].Expose; e != nil && e.TailnetDNS != "" {
+				add("services.%s.expose.tailnet_dns needs `version: %d` at the top of the file, so that an older server names the version it lacks", sn, AllowVersion)
+			}
+		}
 	}
 	if a.Source != "" && a.Source != SourceFile && a.Source != SourceDashboardOnly {
 		add("source %q must be %q or %q", a.Source, SourceFile, SourceDashboardOnly)
@@ -279,6 +284,9 @@ func (a *App) Validate(sizes []string) error {
 				add("services.%s.expose.allow needs expose.domain: a service without a domain is not routed", sn)
 			}
 			validateAllow("services."+sn+".expose.allow", e.Allow, add)
+			if why := TailnetDNSRefusal(sn, e, e.Allow); why != "" {
+				add("%s", why)
+			}
 		}
 	}
 	a.validateRoutes(domains, add)

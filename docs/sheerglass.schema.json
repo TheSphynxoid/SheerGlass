@@ -247,6 +247,22 @@
                   "type": "array",
                   "uniqueItems": true
                 },
+                "tailnet": {
+                  "const": true,
+                  "description": "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. The entry's ips are then matched against the device's tailnet address. A device of another tailnet, one the box's node is shared to, and a tagged device (a server, not a person's) are refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused.",
+                  "type": "boolean"
+                },
+                "tailnet_tags": {
+                  "description": "Tags of the tailnet, like tag:ci, whose tagged devices the entry lets in too; needs tailnet. At most 16.",
+                  "items": {
+                    "pattern": "^tag:[A-Za-z][A-Za-z0-9-]{0,59}$",
+                    "type": "string"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
                 "token": {
                   "description": "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list.",
                   "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
@@ -394,6 +410,22 @@
                       "type": "array",
                       "uniqueItems": true
                     },
+                    "tailnet": {
+                      "const": true,
+                      "description": "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. The entry's ips are then matched against the device's tailnet address. A device of another tailnet, one the box's node is shared to, and a tagged device (a server, not a person's) are refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused.",
+                      "type": "boolean"
+                    },
+                    "tailnet_tags": {
+                      "description": "Tags of the tailnet, like tag:ci, whose tagged devices the entry lets in too; needs tailnet. At most 16.",
+                      "items": {
+                        "pattern": "^tag:[A-Za-z][A-Za-z0-9-]{0,59}$",
+                        "type": "string"
+                      },
+                      "maxItems": 16,
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    },
                     "token": {
                       "description": "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list.",
                       "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
@@ -420,6 +452,13 @@
               "port": {
                 "description": "The port the service listens on inside its container; traffic from the domain is sent there.",
                 "type": "integer"
+              },
+              "tailnet_dns": {
+                "description": "How devices on the box's tailnet find the domain. Left out, the tailnet's own DNS settings (split DNS) point the domain at the box's tailnet address. public writes that address in public DNS as well, so that it needs no tailnet DNS; it is only for a service every entry of whose allow holds tailnet, as others could not reach that address. It needs version: 2.",
+                "enum": [
+                  "public"
+                ],
+                "type": "string"
               }
             },
             "type": "object"
@@ -626,7 +665,7 @@
       "type": "string"
     },
     "version": {
-      "description": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so. A file that uses allow or routes says version: 2.",
+      "description": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so. A file that uses allow, tailnet_dns or routes says version: 2.",
       "maximum": 2,
       "minimum": 1,
       "type": "integer"

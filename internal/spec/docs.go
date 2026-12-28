@@ -13,54 +13,59 @@ import (
 // on each call.
 func FieldDocs() map[string]string {
 	return map[string]string{
-		"version": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so. A file that uses allow or routes says version: 2.",
+		"version": "The version of the spec format this file is written for; 1 when left out. A server older than the version refuses the file and says so. A file that uses allow, tailnet_dns or routes says version: 2.",
 		"name":    "The app's name; it is part of the names of its containers.",
 		"source": "Where the spec comes from: \"file\" means it comes from the sheerglass.yaml in the app's repo, " +
 			"\"dashboard-only\" means it is managed here, with no file in a repo.",
 
-		"services":                           "The programs that make up the app, each run as its own container.",
-		"services.*":                         "One service of the app.",
-		"services.*.kind":                    "What sort of service this is; only \"service\" (a program that keeps running) exists today.",
-		"services.*.image":                   "The ready-made container image this service runs, for example nginx:1.27; a service has either an image or a build.",
-		"services.*.build":                   "Builds this service's image from your repo instead of using a ready-made one.",
-		"services.*.build.context":           "The folder of your repo that the build can see, relative to the repo's root.",
-		"services.*.build.dockerfile":        "The Dockerfile used to build the image; it is Dockerfile in the context folder unless you name another.",
-		"services.*.build.dockerfile_inline": "A Dockerfile written right in the spec, for builds that need no Dockerfile file in the repo.",
-		"services.*.build.platforms":         "The processor types the image is built for; both linux/amd64 and linux/arm64 unless you narrow it.",
-		"services.*.size":                    "How much processor and memory the service may use, by a size name from the Sizes settings (small unless you choose another).",
-		"services.*.limits":                  "Replaces the processor or memory limit of the chosen size for this one service; set at least one of the two.",
-		"services.*.limits.cpus":             "The most processor power the service may use, in cores; 1.5 means a core and a half.",
-		"services.*.limits.memory_mb":        "The most memory the service may use, in megabytes; if it needs more, the container is stopped (out of memory) and restarted.",
-		"services.*.env":                     "Settings handed to the service as environment variables; values may point at a resource, like ${resources.db.url}.",
-		"services.*.env.*":                   "One environment variable of the service and its value.",
-		"services.*.secrets":                 "The names of the secrets the service receives as environment variables; their values are kept encrypted and are never shown here.",
-		"services.*.mounts":                  "Where the app's volumes appear inside the service, by folder path.",
-		"services.*.mounts.*":                "The volume resource that is mounted at this folder.",
-		"services.*.expose":                  "Makes the service reachable from the internet on a domain.",
-		"services.*.expose.port":             "The port the service listens on inside its container; traffic from the domain is sent there.",
-		"services.*.expose.domain":           "The public address of the service; one domain can serve only one service.",
-		"services.*.expose.log_paths":        "Whether the addresses visitors request are kept in the access log; they are left out unless you turn this on.",
-		"services.*.expose.allow":            "Who may reach the service: a request is let in when any entry lets it in, and refused with 403 before it reaches the service otherwise. Leave it out to let everybody in; it needs a domain and version: 2.",
-		"services.*.expose.allow.*":          allowEntryDoc,
-		"services.*.expose.allow.*.ips":      allowIPsDoc,
-		"services.*.expose.allow.*.token":    allowTokenDoc,
-		"services.*.expose.allow.*.header":   allowHeaderDoc,
-		"services.*.health":                  "How to tell whether the service is working; until its check passes the service is not counted as healthy.",
-		"services.*.health.cmd":              "A command run inside the container to check it; the service is healthy when the command succeeds. Use this or a path, not both.",
-		"services.*.health.path":             "A web page path, like /healthz, that is requested to check the service; it is healthy when the page answers successfully. Use this or a command, not both.",
-		"services.*.health.port":             "The port the path is requested on; the exposed port when you leave it out.",
-		"services.*.health.interval":         "How long to wait between checks, like 30s.",
-		"services.*.health.timeout":          "How long one check may take before it counts as failed, like 5s.",
-		"services.*.health.retries":          "How many checks in a row must fail before the service is called unhealthy.",
-		"services.*.depends_on":              "The services that are started before this one.",
-		"services.*.placement":               "Which machine the service runs on; by default any machine will do.",
-		"services.*.placement.node":          "Runs the service on the machine with this name.",
-		"services.*.placement.arch":          "Runs the service on a machine with this processor type, amd64 or arm64.",
-		"services.*.placement.needs":         "Hardware the machine must have, for example gpu.",
-		"services.*.placement.location":      "Runs the service on a machine in this place, datacenter or home.",
-		"services.*.network":                 "The private network the service joins; the app's default network unless you name another.",
-		"services.*.update":                  "How a new version replaces the running one: start-first starts the new container and waits for its health check before the old one stops (the default for a service with a health check); stop-first stops the old one first, for a program that must never run twice at once.",
-		"services.*.stop_grace":              "How long a stopping container may finish what it is doing before it is killed, like 30s (the default); at most 10m.",
+		"services":                               "The programs that make up the app, each run as its own container.",
+		"services.*":                             "One service of the app.",
+		"services.*.kind":                        "What sort of service this is; only \"service\" (a program that keeps running) exists today.",
+		"services.*.image":                       "The ready-made container image this service runs, for example nginx:1.27; a service has either an image or a build.",
+		"services.*.build":                       "Builds this service's image from your repo instead of using a ready-made one.",
+		"services.*.build.context":               "The folder of your repo that the build can see, relative to the repo's root.",
+		"services.*.build.dockerfile":            "The Dockerfile used to build the image; it is Dockerfile in the context folder unless you name another.",
+		"services.*.build.dockerfile_inline":     "A Dockerfile written right in the spec, for builds that need no Dockerfile file in the repo.",
+		"services.*.build.platforms":             "The processor types the image is built for; both linux/amd64 and linux/arm64 unless you narrow it.",
+		"services.*.size":                        "How much processor and memory the service may use, by a size name from the Sizes settings (small unless you choose another).",
+		"services.*.limits":                      "Replaces the processor or memory limit of the chosen size for this one service; set at least one of the two.",
+		"services.*.limits.cpus":                 "The most processor power the service may use, in cores; 1.5 means a core and a half.",
+		"services.*.limits.memory_mb":            "The most memory the service may use, in megabytes; if it needs more, the container is stopped (out of memory) and restarted.",
+		"services.*.env":                         "Settings handed to the service as environment variables; values may point at a resource, like ${resources.db.url}.",
+		"services.*.env.*":                       "One environment variable of the service and its value.",
+		"services.*.secrets":                     "The names of the secrets the service receives as environment variables; their values are kept encrypted and are never shown here.",
+		"services.*.mounts":                      "Where the app's volumes appear inside the service, by folder path.",
+		"services.*.mounts.*":                    "The volume resource that is mounted at this folder.",
+		"services.*.expose":                      "Makes the service reachable from the internet on a domain.",
+		"services.*.expose.port":                 "The port the service listens on inside its container; traffic from the domain is sent there.",
+		"services.*.expose.domain":               "The public address of the service; one domain can serve only one service.",
+		"services.*.expose.log_paths":            "Whether the addresses visitors request are kept in the access log; they are left out unless you turn this on.",
+		"services.*.expose.allow":                "Who may reach the service: a request is let in when any entry lets it in, and refused with 403 before it reaches the service otherwise. Leave it out to let everybody in; it needs a domain and version: 2.",
+		"services.*.expose.allow.*":              allowEntryDoc,
+		"services.*.expose.allow.*.ips":          allowIPsDoc,
+		"services.*.expose.allow.*.token":        allowTokenDoc,
+		"services.*.expose.allow.*.header":       allowHeaderDoc,
+		"services.*.expose.allow.*.tailnet":      allowTailnetDoc,
+		"services.*.expose.allow.*.tailnet_tags": allowTailnetTagsDoc,
+		"services.*.expose.tailnet_dns": "How devices on the box's tailnet find the domain. Left out, the tailnet's own DNS settings (split DNS) " +
+			"point the domain at the box's tailnet address. public writes that address in public DNS as well, so that it needs no tailnet DNS; " +
+			"it is only for a service every entry of whose allow holds tailnet, as others could not reach that address. It needs version: 2.",
+		"services.*.health":             "How to tell whether the service is working; until its check passes the service is not counted as healthy.",
+		"services.*.health.cmd":         "A command run inside the container to check it; the service is healthy when the command succeeds. Use this or a path, not both.",
+		"services.*.health.path":        "A web page path, like /healthz, that is requested to check the service; it is healthy when the page answers successfully. Use this or a command, not both.",
+		"services.*.health.port":        "The port the path is requested on; the exposed port when you leave it out.",
+		"services.*.health.interval":    "How long to wait between checks, like 30s.",
+		"services.*.health.timeout":     "How long one check may take before it counts as failed, like 5s.",
+		"services.*.health.retries":     "How many checks in a row must fail before the service is called unhealthy.",
+		"services.*.depends_on":         "The services that are started before this one.",
+		"services.*.placement":          "Which machine the service runs on; by default any machine will do.",
+		"services.*.placement.node":     "Runs the service on the machine with this name.",
+		"services.*.placement.arch":     "Runs the service on a machine with this processor type, amd64 or arm64.",
+		"services.*.placement.needs":    "Hardware the machine must have, for example gpu.",
+		"services.*.placement.location": "Runs the service on a machine in this place, datacenter or home.",
+		"services.*.network":            "The private network the service joins; the app's default network unless you name another.",
+		"services.*.update":             "How a new version replaces the running one: start-first starts the new container and waits for its health check before the old one stops (the default for a service with a health check); stop-first stops the old one first, for a program that must never run twice at once.",
+		"services.*.stop_grace":         "How long a stopping container may finish what it is doing before it is killed, like 30s (the default); at most 10m.",
 
 		"resources":                   "The data the app keeps: databases and volumes, which are backed up for you.",
 		"resources.*":                 "One database or volume of the app.",
@@ -86,15 +91,17 @@ func FieldDocs() map[string]string {
 		"jobs.*.env.*":             "One extra environment variable of the job and its value.",
 		"jobs.*.env":               "Extra environment variables for the job, besides the service's own. Values are used as written, never interpolated: a value with ${ is refused (use secrets: or the service's env), and so is a name that is also one of the job's or the service's secrets.",
 
-		"routes":                  "Domains sent to a port of the machine that receives the app's traffic, for a program SheerGlass does not run; only an operator deploys them, in the default organisation (version: 2).",
-		"routes.*":                "One route: a domain, a port and who may reach it.",
-		"routes.*.domain":         "The public address of the route; it can't be a service's domain or another route's.",
-		"routes.*.port":           "The port on the machine that receives the app's traffic that requests are sent to, 1 to 65535; never a container, the machine's loopback or another machine.",
-		"routes.*.allow":          "Who may reach the route, as a service's expose.allow; leave it out to let everybody in.",
-		"routes.*.allow.*":        allowEntryDoc,
-		"routes.*.allow.*.ips":    allowIPsDoc,
-		"routes.*.allow.*.token":  allowTokenDoc,
-		"routes.*.allow.*.header": allowHeaderDoc,
+		"routes":                        "Domains sent to a port of the machine that receives the app's traffic, for a program SheerGlass does not run; only an operator deploys them, in the default organisation (version: 2).",
+		"routes.*":                      "One route: a domain, a port and who may reach it.",
+		"routes.*.domain":               "The public address of the route; it can't be a service's domain or another route's.",
+		"routes.*.port":                 "The port on the machine that receives the app's traffic that requests are sent to, 1 to 65535; never a container, the machine's loopback or another machine.",
+		"routes.*.allow":                "Who may reach the route, as a service's expose.allow; leave it out to let everybody in.",
+		"routes.*.allow.*":              allowEntryDoc,
+		"routes.*.allow.*.ips":          allowIPsDoc,
+		"routes.*.allow.*.token":        allowTokenDoc,
+		"routes.*.allow.*.header":       allowHeaderDoc,
+		"routes.*.allow.*.tailnet":      allowTailnetDoc,
+		"routes.*.allow.*.tailnet_tags": allowTailnetTagsDoc,
 
 		"networks":               "Private networks that services use to talk to each other.",
 		"networks.*":             "One private network.",
@@ -105,10 +112,14 @@ func FieldDocs() map[string]string {
 
 // The sentences of an allow entry, the same for a service and a route.
 const (
-	allowEntryDoc  = "One entry of who may reach it: a request is let in when every condition of the entry holds."
-	allowIPsDoc    = "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody."
-	allowTokenDoc  = "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list."
-	allowHeaderDoc = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 6 hyphens."
+	allowEntryDoc   = "One entry of who may reach it: a request is let in when every condition of the entry holds."
+	allowIPsDoc     = "Address ranges the request must come from, like 203.0.113.0/24 or 2001:db8::/48, written without host bits; at most 64 over the whole list. 0.0.0.0/0 and ::/0 are refused: leave allow out for everybody."
+	allowTokenDoc   = "The name of a secret of the app, at least 32 bytes long, that the request must carry; its value is never shown here. At most 8 tokens over the whole list."
+	allowTailnetDoc = "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. " +
+		"The entry's ips are then matched against the device's tailnet address. A device of another tailnet, one the box's node is shared to, " +
+		"and a tagged device (a server, not a person's) are refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused."
+	allowTailnetTagsDoc = "Tags of the tailnet, like tag:ci, whose tagged devices the entry lets in too; needs tailnet. At most 16."
+	allowHeaderDoc      = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 6 hyphens."
 )
 
 // FieldValue is one set value of an app spec: Path is where it is, with

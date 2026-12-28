@@ -27,10 +27,15 @@ const (
 	// deletes every spelling of it (each - written - or _) before the app,
 	// 2^hyphens names.
 	MaxGateHeaderHyphens = 6
+	MaxTailnetTags       = 16 // tailnet_tags per entry
 )
 
 // headerRe is the form of the header a token comes in.
 var headerRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// tailnetTagRe is a Tailscale ACL tag as the tailnet's policy names one
+// (tag: and a letter, then letters, digits and hyphens), at most 64 bytes.
+var tailnetTagRe = regexp.MustCompile(`^tag:[A-Za-z][A-Za-z0-9-]{0,59}$`)
 
 // reservedGateHeaders are headers the edge sets, reads or routes by
 // itself, in canonical form: a token sent in one would be read, changed or
@@ -59,12 +64,15 @@ func (e AllowEntry) Kinds() []string {
 	if e.Token != "" {
 		k = append(k, "token")
 	}
+	if e.Tailnet {
+		k = append(k, "tailnet") // its tags are part of it
+	}
 	return k
 }
 
 // String writes e as the CLI and the UI take it (ParseAllowEntry):
-// ips=P+P,token=NAME,header=H, each part only when set. A token is named,
-// never its value.
+// ips=P+P,token=NAME,header=H,tailnet,tailnet_tags=T+T, each part only when
+// set. A token is named, never its value.
 func (e AllowEntry) String() string {
 	var parts []string
 	if len(e.IPs) > 0 {
@@ -76,7 +84,48 @@ func (e AllowEntry) String() string {
 	if e.Header != "" {
 		parts = append(parts, "header="+e.Header)
 	}
+	if e.Tailnet {
+		parts = append(parts, "tailnet")
+	}
+	if len(e.TailnetTags) > 0 {
+		parts = append(parts, "tailnet_tags="+strings.Join(e.TailnetTags, "+"))
+	}
 	return strings.Join(parts, ",")
+}
+
+// UsesTailnet reports whether some list of a has an entry with tailnet: a
+// list only the default organisation's apps may have.
+func (a *App) UsesTailnet() bool {
+	has := func(l []AllowEntry) bool { return slices.ContainsFunc(l, func(e AllowEntry) bool { return e.Tailnet }) }
+	for _, s := range a.Services {
+		if s.Expose != nil && has(s.Expose.Allow) {
+			return true
+		}
+	}
+	for _, r := range a.Routes {
+		if has(r.Allow) {
+			return true
+		}
+	}
+	return false
+}
+
+// TailnetDNSRefusal is why service's expose e may not have its tailnet_dns
+// with the list l it is served with (an override's, or the file's), ""
+// when it may: tailnet_dns is public or left out, and public only for a
+// list every entry of which holds tailnet. A list with another entry
+// would send its other clients to a tailnet address they can't reach.
+func TailnetDNSRefusal(service string, e *Expose, l []AllowEntry) string {
+	switch {
+	case e == nil || e.TailnetDNS == "":
+		return ""
+	case e.TailnetDNS != TailnetDNSPublic:
+		return fmt.Sprintf("services.%s.expose.tailnet_dns %q must be %s, or left out for split DNS", service, cutText(e.TailnetDNS, maxQuoted), TailnetDNSPublic)
+	case len(l) == 0 || slices.ContainsFunc(l, func(e AllowEntry) bool { return !e.Tailnet }):
+		return fmt.Sprintf("services.%s.expose.tailnet_dns: public needs every entry of allow to hold tailnet: "+
+			"the public record names the tailnet address, which nobody off the tailnet reaches; leave tailnet_dns out for split DNS", service)
+	}
+	return ""
 }
 
 // ParseAllowEntry reads one entry as String writes it, in any order of its
@@ -145,11 +194,20 @@ func parseAllowParts(s string, add func(string, ...any)) AllowEntry {
 		k, v, ok := strings.Cut(part, "=")
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		switch {
-		case !ok:
-			add("part %d is not condition=value: write ips=203.0.113.0/24+2001:db8::/48, token=NAME or header=NAME, joined by commas", i+1)
+		case k == "tailnet" && ok:
+			add("tailnet takes no value: write tailnet alone")
 			continue
-		case k != "ips" && k != "token" && k != "header":
-			add("part %d names an unknown condition: give ips=, token= or header=", i+1)
+		case k == "tailnet" && seen[k]:
+			add("tailnet is given twice")
+			continue
+		case k == "tailnet":
+			seen[k], e.Tailnet = true, true
+			continue
+		case !ok:
+			add("part %d is not condition=value: write ips=203.0.113.0/24+2001:db8::/48, token=NAME, header=NAME, tailnet or tailnet_tags=tag:NAME, joined by commas", i+1)
+			continue
+		case k != "ips" && k != "token" && k != "header" && k != "tailnet_tags":
+			add("part %d names an unknown condition: give ips=, token=, header=, tailnet or tailnet_tags=", i+1)
 			continue
 		case seen[k]:
 			add("%s is given twice", k)
@@ -168,6 +226,10 @@ func parseAllowParts(s string, add func(string, ...any)) AllowEntry {
 			e.Token = v
 		case "header":
 			e.Header = v
+		case "tailnet_tags":
+			for _, p := range strings.Split(v, "+") {
+				e.TailnetTags = append(e.TailnetTags, strings.TrimSpace(p))
+			}
 		}
 	}
 	return e
@@ -208,12 +270,30 @@ func checkEntry(place string, e AllowEntry, add func(string, ...any)) {
 		}
 		return place + "." + f
 	}
-	if len(e.IPs) == 0 && e.Token == "" && e.Header == "" {
+	if len(e.IPs) == 0 && e.Token == "" && e.Header == "" && !e.Tailnet && len(e.TailnetTags) == 0 {
 		whole := place
 		if whole == "" {
 			whole = "the entry"
 		}
-		add("%s holds no condition: give it ips or token", whole)
+		add("%s holds no condition: give it ips, token or tailnet", whole)
+	}
+	if len(e.TailnetTags) > 0 {
+		if !e.Tailnet {
+			add("%s needs tailnet: tailnet_tags names the tagged devices of the tailnet that it lets in too", field("tailnet_tags"))
+		}
+		if n := len(e.TailnetTags); n > MaxTailnetTags {
+			add("%s holds %d tags; at most %d", field("tailnet_tags"), n, MaxTailnetTags)
+		}
+		// A tag is named by its place: what was written may be anything.
+		tags := make(map[string]bool, len(e.TailnetTags))
+		for i, tag := range e.TailnetTags {
+			if !tailnetTagRe.MatchString(tag) {
+				add("%s: item %d is not a tag like tag:ci (tag: and a letter, then letters, digits and hyphens, at most 64 in all)", field("tailnet_tags"), i+1)
+			} else if tags[tag] {
+				add("%s: item %d is given twice", field("tailnet_tags"), i+1)
+			}
+			tags[tag] = true
+		}
 	}
 	seen := make(map[string]bool, len(e.IPs))
 	for _, s := range e.IPs {
@@ -386,7 +466,7 @@ func readAllowNodes(b []byte, a *App) []string {
 				continue
 			}
 			entry := mappingOf(item)
-			for _, k := range []string{"ips", "token", "header"} {
+			for _, k := range []string{"ips", "token", "header", "tailnet", "tailnet_tags"} {
 				v, ok := entry[k]
 				if !ok {
 					continue
@@ -396,10 +476,16 @@ func readAllowNodes(b []byte, a *App) []string {
 				switch {
 				case nullNode(v) || v.Kind == yaml.ScalarNode && v.Value == "" || v.Kind == yaml.SequenceNode && len(v.Content) == 0:
 					add("%s is empty: an entry holds only the conditions it names, so an empty one would let in more; write it or remove %s", place, k)
+				case k == "tailnet" && v.Kind == yaml.ScalarNode && v.ShortTag() == "!!bool" && !isTrue(v):
+					add("%s is false: leave tailnet out; an entry holds only the conditions it names", place)
 				case v.Kind == yaml.SequenceNode:
+					what := "range"
+					if k == "tailnet_tags" {
+						what = "tag"
+					}
 					for _, c := range v.Content {
 						if nullNode(resolveNode(c)) {
-							add("%s holds an empty range: write the range or remove the item", place)
+							add("%s holds an empty %s: write the %s or remove the item", place, what, what)
 						}
 					}
 				}
@@ -435,6 +521,12 @@ func readAllowNodes(b []byte, a *App) []string {
 		errs = append(errs, fmt.Sprintf("and %d more", more))
 	}
 	return errs
+}
+
+// isTrue reports whether n, a !!bool scalar, decodes as true.
+func isTrue(n *yaml.Node) bool {
+	var b bool
+	return n.Decode(&b) == nil && b
 }
 
 // resolveNode is n past aliases and a document.
@@ -527,9 +619,9 @@ func CheckAllow(where string, l []AllowEntry) error {
 // nothing in the forms YAML does (null, "", [] and a null item), which a
 // decode reads as no condition, so an entry would admit more than it says:
 // each is refused at its place, as readAllowNodes refuses them in a file.
-// Keys are taken in their own case alone, and none but ips, token and
-// header. null and [] are an empty list, refused. No error repeats a value
-// given: one may be a token's.
+// Keys are taken in their own case alone, and none but ips, token, header,
+// tailnet (true alone) and tailnet_tags. null and [] are an empty list,
+// refused. No error repeats a value given: one may be a token's.
 func ParseAllowJSON(b []byte) ([]AllowEntry, error) {
 	const where = "allow"
 	var items []json.RawMessage
@@ -554,7 +646,7 @@ func ParseAllowJSON(b []byte) ([]AllowEntry, error) {
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			add("%s is not an entry: give an object of ips, token and header", place)
+			add("%s is not an entry: give an object of ips, token, header, tailnet and tailnet_tags", place)
 			continue
 		}
 		var e AllowEntry
@@ -562,10 +654,10 @@ func ParseAllowJSON(b []byte) ([]AllowEntry, error) {
 		for _, k := range slices.Sorted(maps.Keys(fields)) {
 			v := fields[k]
 			switch k {
-			case "ips", "token", "header":
+			case "ips", "token", "header", "tailnet", "tailnet_tags":
 			default:
 				// Named by its place: the key may be a value pasted there.
-				add("%s names an unknown condition: give ips, token or header, written in lowercase", place)
+				add("%s names an unknown condition: give ips, token, header, tailnet or tailnet_tags, written in lowercase", place)
 				ok = false
 				continue
 			}
@@ -573,6 +665,38 @@ func ParseAllowJSON(b []byte) ([]AllowEntry, error) {
 			if jsonNull(v) || string(bytes.TrimSpace(v)) == `""` || string(bytes.TrimSpace(v)) == "[]" {
 				add("%s is empty: an entry holds only the conditions it names, so an empty one would let in more; write it or remove %s", fp, k)
 				ok = false
+				continue
+			}
+			switch k {
+			case "tailnet":
+				var b bool
+				switch {
+				case json.Unmarshal(v, &b) != nil:
+					add("%s is not true or false: write true, or leave tailnet out", fp)
+					ok = false
+				case !b:
+					add("%s is false: leave tailnet out; an entry holds only the conditions it names", fp)
+					ok = false
+				default:
+					e.Tailnet = true
+				}
+				continue
+			case "tailnet_tags":
+				var ts []json.RawMessage
+				if json.Unmarshal(v, &ts) != nil {
+					add("%s is not a list of tags", fp)
+					ok = false
+					continue
+				}
+				for _, t := range ts {
+					var s string
+					if jsonNull(t) || json.Unmarshal(t, &s) != nil || s == "" {
+						add("%s holds an empty tag: write the tag or remove the item", fp)
+						ok = false
+						break
+					}
+					e.TailnetTags = append(e.TailnetTags, s)
+				}
 				continue
 			}
 			if k == "ips" {
@@ -648,7 +772,7 @@ func AllowDiff(from, to []AllowEntry) (opens, closes []string) {
 			keys = append(keys, k)
 		}
 	}
-	slices.SortFunc(keys, func(x, y allowKey) int { return strings.Compare(x.token+"\x00"+x.header, y.token+"\x00"+y.header) })
+	slices.SortFunc(keys, func(x, y allowKey) int { return strings.Compare(x.sortKey(), y.sortKey()) })
 	for _, k := range keys {
 		w, inW := was[k]
 		n, inN := now[k]
@@ -675,8 +799,19 @@ func AllowDiff(from, to []AllowEntry) (opens, closes []string) {
 }
 
 // allowKey is what an entry asks beside an address: a token in its header
-// (canonical; "" is Authorization: Bearer), or nothing.
-type allowKey struct{ token, header string }
+// (canonical; "" is Authorization: Bearer), or nothing; and the tailnet,
+// with its tags (sorted, joined by a space), or not. On the tailnet an
+// address is the device's tailnet address.
+type allowKey struct {
+	token, header string
+	tailnet       bool
+	tags          string
+}
+
+// sortKey orders keys: the ones off the tailnet first.
+func (k allowKey) sortKey() string {
+	return fmt.Sprintf("%t\x00%s\x00%s\x00%s", k.tailnet, k.token, k.header, k.tags)
+}
 
 // allowGroup is what the entries of one key admit: from any address, or
 // from these ranges.
@@ -690,9 +825,12 @@ type allowGroup struct {
 func allowGroups(l []AllowEntry) map[allowKey]allowGroup {
 	out := map[allowKey]allowGroup{}
 	for _, e := range l {
-		k := allowKey{token: e.Token}
+		k := allowKey{token: e.Token, tailnet: e.Tailnet}
 		if e.Token != "" {
 			k.header = CanonicalHeader(e.Header)
+		}
+		if e.Tailnet {
+			k.tags = strings.Join(slices.Sorted(slices.Values(e.TailnetTags)), " ")
 		}
 		g := out[k]
 		if len(e.IPs) == 0 {
@@ -726,7 +864,8 @@ func rangesNotIn(rs, other []string) []string {
 }
 
 // describe names what g admits under k: "requests from `a`, `b`", "the
-// token `T` in `X-Gate` from any address".
+// token `T` in `X-Gate` from any address", "requests from the tailnet at
+// `a`".
 func (k allowKey) describe(g allowGroup) string {
 	from := "from any address"
 	if !g.any {
@@ -736,6 +875,13 @@ func (k allowKey) describe(g allowGroup) string {
 		}
 		from = "from " + strings.Join(rs, ", ")
 	}
+	if k.tailnet {
+		var ranges []string
+		if !g.any {
+			ranges = g.ranges
+		}
+		from = tailnetFrom(ranges, strings.Fields(k.tags))
+	}
 	if k.token == "" {
 		return "requests " + from
 	}
@@ -744,6 +890,27 @@ func (k allowKey) describe(g allowGroup) string {
 		in = "in " + tick(k.header)
 	}
 	return "the token " + tick(k.token) + " " + in + " " + from
+}
+
+// tailnetFrom names where a tailnet entry admits a request from: "from the
+// tailnet", at its ranges, and its tagged devices that hold one of tags.
+func tailnetFrom(ranges, tags []string) string {
+	from := "from the tailnet"
+	if len(ranges) > 0 {
+		var rs []string
+		for _, r := range ranges {
+			rs = append(rs, tick(r))
+		}
+		from += " at " + strings.Join(rs, ", ")
+	}
+	if len(tags) > 0 {
+		var ts []string
+		for _, t := range tags {
+			ts = append(ts, tick(t))
+		}
+		from += ", and its devices tagged " + strings.Join(ts, ", ")
+	}
+	return from
 }
 
 // DescribeAllow names who l admits: each entry as AllowDiff names it,
@@ -761,7 +928,10 @@ func describeAllow(l []AllowEntry) string {
 	var parts []string
 	for _, e := range l {
 		var conds []string
-		if len(e.IPs) > 0 {
+		switch {
+		case e.Tailnet:
+			conds = append(conds, tailnetFrom(e.IPs, e.TailnetTags))
+		case len(e.IPs) > 0:
 			var rs []string
 			for _, r := range e.IPs {
 				rs = append(rs, tick(r))

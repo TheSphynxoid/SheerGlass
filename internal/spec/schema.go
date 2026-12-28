@@ -59,7 +59,11 @@ func init() {
 		schemaExtras[l+".*.token"] = map[string]any{"pattern": secretNameRe.String()}
 		schemaExtras[l+".*.header"] = map[string]any{"type": []string{"string", "number", "boolean"}, "pattern": gateHeaderPattern,
 			"minLength": 1, "maxLength": 64}
+		schemaExtras[l+".*.tailnet"] = map[string]any{"const": true}
+		schemaExtras[l+".*.tailnet_tags"] = map[string]any{"minItems": 1, "maxItems": MaxTailnetTags, "uniqueItems": true}
+		schemaExtras[l+".*.tailnet_tags.*"] = map[string]any{"pattern": tailnetTagRe.String()}
 	}
+	schemaExtras["services.*.expose.tailnet_dns"] = map[string]any{"enum": []string{TailnetDNSPublic}}
 	schemaExtras["routes"] = map[string]any{"propertyNames": map[string]any{"pattern": nameRe.String(), "not": platformNameSchema}}
 	schemaExtras["routes.*"] = map[string]any{"required": []string{"domain", "port"}}
 	schemaExtras["routes.*.port"] = map[string]any{"minimum": 1, "maximum": 65535}
