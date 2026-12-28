@@ -21,6 +21,18 @@ func TestPlatformVerifierKeyReplace(t *testing.T) {
 	if out := h.stdout.String(); !strings.Contains(out, "the verifier key of box is replaced (it was verifier-key-missing): 0 apps, 0 token entries made again") {
 		t.Errorf("platform verifier-key replace = %q", out)
 	}
+	// A retry of a replacement whose node waited for its compose says so,
+	// and claims to have replaced nothing.
+	if err := st.MarkRecomposeDue(context.Background(), "n-box"); err != nil {
+		t.Fatal(err)
+	}
+	h.stdout.Reset()
+	if code := h.run("platform", "verifier-key", "replace", "box"); code != 0 {
+		t.Fatalf("a retry: exit %d: %s", code, h.stderr)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "replaced already") || strings.Contains(out, "is replaced (it was") {
+		t.Errorf("a retry = %q", out)
+	}
 	h.stderr.Reset()
 	if code := h.run("platform", "verifier-key", "replace", "box"); code == 0 || !strings.Contains(h.stderr.String(), "can be read") {
 		t.Errorf("replacing a key that can be read: exit %d: %s", code, h.stderr)

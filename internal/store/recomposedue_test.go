@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 )
 
@@ -35,18 +34,18 @@ func TestRecomposeDue(t *testing.T) {
 	if err := s.ClearRecomposeDue(ctx, "n1", seen); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := s.RecomposeDueNodes(ctx); err != nil || !slices.Equal(ids, []string{"n1"}) {
-		t.Fatalf("due = %v %v, want n1 still", ids, err)
-	}
 	now, err := s.RecomposeDue(ctx, "n1")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || now == 0 {
+		t.Fatalf("due = %d %v, want n1 still", now, err)
+	}
+	if n, err := s.RecomposeDue(ctx, "n2"); err != nil || n != 0 {
+		t.Fatalf("n2 due = %d %v, want none", n, err)
 	}
 	if err := s.ClearRecomposeDue(ctx, "n1", now); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := s.RecomposeDueNodes(ctx); err != nil || len(ids) != 0 {
-		t.Fatalf("due = %v %v, want none", ids, err)
+	if n, err := s.RecomposeDue(ctx, "n1"); err != nil || n != 0 {
+		t.Fatalf("due = %d %v, want none", n, err)
 	}
 	if err := s.MarkRecomposeDue(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown node: %v", err)

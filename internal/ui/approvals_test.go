@@ -534,3 +534,27 @@ func TestApprovalShowsALongSummaryWhole(t *testing.T) {
 	}
 	whole("denied", "/approvals/long-hold")
 }
+
+// A fill-in whose ingress node can't be told yet still redirects after its
+// POST (a refresh never posts the value again), and the request's page then
+// says the notice by a fixed word in its link: what else the link says is
+// shown nowhere.
+func TestFillNoticeAfterTheRedirect(t *testing.T) {
+	if got := fillRedirect("f1", ""); got != "/approvals/f1" {
+		t.Errorf("no notice: %s", got)
+	}
+	if got := fillRedirect("f1", "the secret X of web is set, and the ingress node is not told yet"); got != "/approvals/f1?notice=gate-pending" {
+		t.Errorf("a notice: %s", got)
+	}
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "secrets"})
+	putHoldOf(t, f, "f1", "RequestSecretFill", "g1", dana.ID, fillMasked)
+	f.signIn(t)
+	if b := f.pageText(t, f.client, "/approvals/f1?notice=gate-pending"); !strings.Contains(b, "the ingress node is not told yet") {
+		t.Errorf("the page with the notice:\n%s", b)
+	}
+	if b := f.pageText(t, f.client, "/approvals/f1?notice=Zq8-anything"); strings.Contains(b, "Zq8") || strings.Contains(b, "not told yet") {
+		t.Errorf("another word is shown:\n%s", b)
+	}
+}

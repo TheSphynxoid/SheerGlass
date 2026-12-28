@@ -91,6 +91,11 @@ func (u *UI) platformReplaceVerifierKey(w http.ResponseWriter, r *http.Request, 
 	if res.Left > 0 {
 		done += fmt.Sprintf(" %d tokens are not set, or are no token: their entries answer 403 until they are set.", res.Left)
 	}
+	if res.Was == "" { // a retry of a replacement that committed
+		done = res.Notice
+	} else if res.Notice != "" {
+		done += " " + res.Notice
+	}
 	u.platformAnswer(w, r, q, err, done, func(code int, n *pages.Notice) {
 		if code == http.StatusNotFound {
 			u.platformNodesWith(w, r, q, code, n)

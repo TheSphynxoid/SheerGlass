@@ -100,7 +100,11 @@ func (u *UI) approvalsPageWith(w http.ResponseWriter, r *http.Request, q *reques
 // approvalPage shows one request. One that no longer waits shows what
 // became of it, if it is the person's own; anyone else's is a 404.
 func (u *UI) approvalPage(w http.ResponseWriter, r *http.Request, q *request) {
-	u.approvalPageWith(w, r, q, r.PathValue("id"), http.StatusOK, nil)
+	var n *pages.Notice
+	if r.URL.Query().Get("notice") == fillPendingWord {
+		n = &pages.Notice{Section: secApprovals, Message: fillPendingNote}
+	}
+	u.approvalPageWith(w, r, q, r.PathValue("id"), http.StatusOK, n)
 }
 
 func (u *UI) approvalPageWith(w http.ResponseWriter, r *http.Request, q *request, id string, code int, n *pages.Notice) {
@@ -174,8 +178,9 @@ func (u *UI) approveHold(w http.ResponseWriter, r *http.Request, q *request) {
 
 // fillHold stores the value the person typed for an agent's fill-in request:
 // it needs a recent code, and goes to the vault and nowhere else. The value
-// is never put back in a page, whatever the answer. A notice (the ingress
-// node not told yet) is shown on the request's page.
+// is never put back in a page, whatever the answer. It redirects, so that a
+// refresh posts nothing again; a notice (the ingress node not told yet) is
+// said on the request's page, by its fixed word (fillRedirect).
 func (u *UI) fillHold(w http.ResponseWriter, r *http.Request, q *request) {
 	id := r.PathValue("id")
 	notice, err := u.svc.FillSecret(r.Context(), u.actor(q), q.sess.IDHash, id, r.PostFormValue("value"))
@@ -183,11 +188,24 @@ func (u *UI) fillHold(w http.ResponseWriter, r *http.Request, q *request) {
 		u.approvalAgain(w, r, q, id, err)
 		return
 	}
-	if notice != "" {
-		u.approvalPageWith(w, r, q, id, http.StatusOK, &pages.Notice{Section: secApprovals, Message: notice})
-		return
+	redirect(w, r, fillRedirect(id, notice))
+}
+
+// fillPendingWord is the word the request's page reads from its link after
+// a fill-in whose ingress node could not be told, and fillPendingNote what
+// it says then: the link carries nothing else that is shown.
+const (
+	fillPendingWord = "gate-pending"
+	fillPendingNote = "The value is set, and the ingress node is not told yet: until its gate table is updated, the old value is still admitted (and the new one refused). Each poll of the node tries again, and `sheerglass status` says `gate-pending` until then."
+)
+
+// fillRedirect is where a fill-in of request id goes once its value is
+// stored: the request's page, with the fixed word when there was a notice.
+func fillRedirect(id, notice string) string {
+	if notice == "" {
+		return "/approvals/" + id
 	}
-	redirect(w, r, "/approvals/"+id)
+	return "/approvals/" + id + "?notice=" + fillPendingWord
 }
 
 // denyHold denies the person's request.

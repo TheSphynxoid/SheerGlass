@@ -783,24 +783,6 @@ func (s *Store) RecomposeDue(ctx context.Context, nodeID string) (int64, error) 
 	return n, err
 }
 
-// RecomposeDueNodes are the ids of the nodes something is due on.
-func (s *Store) RecomposeDueNodes(ctx context.Context) ([]string, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT id FROM nodes WHERE recompose_due<>0 ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
-}
-
 // ClearRecomposeDue clears node nodeID's marks once a recompose that began
 // when there were seen of them (RecomposeDue) succeeded. A mark made since
 // keeps the node due.

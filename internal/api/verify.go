@@ -780,7 +780,8 @@ func (s *Service) gateClosedWarnings(ctx context.Context, sc *store.Scoped, app 
 // database (MarkRecomposeDue), where one of sc's apps has a fragment with a
 // verifier table, one whose gate the server closed, or one that can't be
 // read. A node no app of sc's is gated on says nothing of another
-// organisation's change.
+// organisation's change, and the words are the node's alone: they claim
+// nothing of whose change it was, nor of the reader's own tokens.
 func (s *Service) gatePendingWarnings(ctx context.Context, sc *store.Scoped, nodes []NodeStatus) ([]Warning, error) {
 	var out []Warning
 	var rows []fragmentRow
@@ -810,7 +811,7 @@ func (s *Service) gatePendingWarnings(ctx context.Context, sc *store.Scoped, nod
 		}
 		nodes[i].GatePending = true
 		out = append(out, Warning{Kind: WarnGatePending, Key: nodes[i].Name, Message: fmt.Sprintf(
-			"Node %s is not told yet of a change to who its verifier admits (gate-pending): a gate token was set or deleted, or its verifier key replaced, and its assignment could not be composed since, so a token's old value is still admitted (and a new one refused) until it is; it is tried again at each poll of the node, and the server log says why it failed",
+			"Node %s: this node's gate table is waiting for an update (gate-pending): a change to what its verifier admits could not be composed into its assignment yet, so the node checks by the table it has; each poll of the node tries again, and the server log says why it failed",
 			nodes[i].Name)})
 	}
 	return out, nil

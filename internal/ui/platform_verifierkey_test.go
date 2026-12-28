@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,6 +19,15 @@ func TestPlatformReplaceVerifierKey(t *testing.T) {
 	res := f.post(t, "/platform/nodes/box/verifier-key", nil)
 	if out := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(out, "Replaced the verifier key of box (it was verifier-key-missing)") {
 		t.Errorf("replace: %d %.3000s", res.StatusCode, out)
+	}
+	// A retry of a replacement whose node waited for its compose says so,
+	// and claims to have replaced nothing.
+	if err := f.st.MarkRecomposeDue(context.Background(), f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	res = f.post(t, "/platform/nodes/box/verifier-key", nil)
+	if out := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(out, "replaced already") || strings.Contains(out, "Replaced the verifier key of box (it was") {
+		t.Errorf("a retry: %d %.3000s", res.StatusCode, out)
 	}
 	res = f.post(t, "/platform/nodes/box/verifier-key", nil)
 	if out := body(t, res); res.StatusCode == http.StatusOK || !strings.Contains(out, "can be read") {

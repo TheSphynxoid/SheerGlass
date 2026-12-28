@@ -2286,7 +2286,7 @@
             "type": "string"
           },
           "gate_pending": {
-            "description": "GatePending says, to a reader whose apps have a list with a token on the node, that a change to who its verifier admits (a gate token set or deleted, its verifier key replaced) committed and is not composed into its assignment yet: a token's old value is still admitted until it is. Its next poll tries again (WarnGatePending).",
+            "description": "GatePending says, to a reader whose apps have a list with a token on the node, that the node's gate table is waiting for an update: a change to what its verifier admits committed and is not composed into its assignment yet. Its next poll tries again (WarnGatePending).",
             "type": "boolean"
           },
           "gpus": {
@@ -4384,7 +4384,7 @@
         "type": "object"
       },
       "VerifierKeyReplaced": {
-        "description": "VerifierKeyReplaced answers POST /v1/platform/nodes/{node}/verifier-key: the node, what its key was (verifier-key-missing or verifier-key-unreadable), how many apps had their token entries made again under the new key and how many entries that is, and how many tokens were left out (their secret is not set, or is no token): those answer 403 until the token is set. It names no app.",
+        "description": "VerifierKeyReplaced answers POST /v1/platform/nodes/{node}/verifier-key: the node, what its key was (verifier-key-missing or verifier-key-unreadable), how many apps had their token entries made again under the new key and how many entries that is, and how many tokens were left out (their secret is not set, or is no token): those answer 403 until the token is set. It names no app. Notice, when not empty, says the node is not composed yet (gate-pending), or, for a retry of a replacement that committed (Was empty then), that the key was replaced already.",
         "properties": {
           "apps": {
             "type": "integer"
@@ -4396,6 +4396,9 @@
             "type": "integer"
           },
           "node": {
+            "type": "string"
+          },
+          "notice": {
             "type": "string"
           },
           "was": {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -165,7 +166,10 @@ func wantGatePending(t *testing.T, f *fixture, pending bool) {
 		t.Fatal(err)
 	}
 	said := slices.ContainsFunc(st.Warnings, func(w Warning) bool {
-		return w.Kind == WarnGatePending && strings.Contains(w.Message, "(gate-pending)") && strings.Contains(w.Message, "still admitted")
+		// Node-wide: it claims nothing of the reader's own tokens, nor tells
+		// of another organisation's change.
+		return w.Kind == WarnGatePending && strings.Contains(w.Message, "(gate-pending)") &&
+			strings.Contains(w.Message, "this node's gate table is waiting for an update") && !strings.Contains(w.Message, "token")
 	})
 	flagged := slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.ID == f.nodeID && n.GatePending })
 	if said != pending || flagged != pending {
@@ -291,5 +295,42 @@ func TestRegateWritesOnlyItsOwnRow(t *testing.T) {
 		if (k == org+"/gate") != (c > 0) {
 			t.Errorf("%s has verify_closed %d", k, c)
 		}
+	}
+}
+
+// A replaced verifier key whose node can't be composed right then is
+// replaced all the same: the answer is a success with a notice, status says
+// gate-pending, and a retry answers success too (the key was replaced
+// already), never "nothing to replace". Once the node is composed, a key
+// that can be read is not replaced again.
+func TestKeyReplacedWhileTheNodeCantBeTold(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	deployAs(t, f, org, "gate", gatedSpec("gate", "gate.example.test"), nil)
+	svc := f.srv.Service()
+	op := OwnerActor(org, SourceCLI)
+	damageCell(t, f, "secrets", "value_enc", "app=? AND name=?", backup.PlatformApp, verifierKeyName(f.nodeID))
+	if _, err := svc.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	fail := func() error { return errTestRecompose }
+	svc.beforeKeyRecompose.Store(&fail)
+	res, err := svc.ReplaceVerifierKey(ctx, op, "box")
+	if err != nil || res.Was != GateKeyUnreadable || !strings.Contains(res.Notice, "not composed yet") || !strings.Contains(res.Notice, "gate-pending") {
+		t.Errorf("the replacement = %+v, %v", res, err)
+	}
+	wantGatePending(t, f, true)
+	res, err = svc.ReplaceVerifierKey(ctx, op, "box")
+	if err != nil || res.Was != "" || !strings.Contains(res.Notice, "replaced already") || !strings.Contains(res.Notice, "not composed yet") {
+		t.Errorf("a retry while the node can't be told = %+v, %v", res, err)
+	}
+	svc.beforeKeyRecompose.Store(nil)
+	res, err = svc.ReplaceVerifierKey(ctx, op, "box")
+	if err != nil || !strings.Contains(res.Notice, "replaced already") || !strings.Contains(res.Notice, "is composed now") {
+		t.Errorf("a retry once the node can be told = %+v, %v", res, err)
+	}
+	wantGatePending(t, f, false)
+	if _, err := svc.ReplaceVerifierKey(ctx, op, "box"); err == nil || !strings.Contains(err.Error(), "can be read") {
+		t.Errorf("once composed, replacing a key that can be read = %v", err)
 	}
 }

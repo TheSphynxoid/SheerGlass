@@ -287,6 +287,8 @@ type Service struct {
 	afterLogsRecheck    atomic.Pointer[func(ok bool)]    // a followed log stream, after each check of its principal
 	// beforeRegatedRecompose: regated, before its recompose; an error fails it.
 	beforeRegatedRecompose atomic.Pointer[func() error]
+	// beforeKeyRecompose: ReplaceVerifierKey, before its recompose; an error fails it.
+	beforeKeyRecompose atomic.Pointer[func() error]
 	// beforeReplaceTx: ReplaceVerifierKey, after its reads and before its transaction.
 	beforeReplaceTx atomic.Pointer[func()]
 

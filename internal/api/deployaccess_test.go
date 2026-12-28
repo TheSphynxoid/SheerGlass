@@ -162,25 +162,34 @@ func routesTicketRechecksTheOperator(t *testing.T) {
 // what the approval said it opens and closes is another change then.
 func deployTicketVoidOnceTheListChanged(t *testing.T) {
 	ctx := context.Background()
-	f, _ := gateBox(t, func(c *fixtureConf) { c.Settings["public.hostname"] = "sg.example.com" })
-	p := putMember(t, f.st, org, "dana", RoleOwner, false)
-	h := &holdFixture{fixture: f, person: p, agent: putAgent(t, f.st, org, p.ID, []string{"read", "deploy", "secrets", "write"}, time.Time{})}
 	const domain = "gate.example.test"
-	deployAs(t, f, org, "gate", ipsSpec("gate", domain), nil)
-	markDone(t, f, "gate")
 	// A wider list and another image: the image keeps it held once the
 	// override makes the file's list no change.
 	y := strings.Replace(strings.Replace(ipsSpec("gate", domain), "[203.0.113.0/24]", "[203.0.113.0/24, 198.51.100.0/24]", 1), "nginx:1.27", "nginx:1.28", 1)
-	id := heldDeploy(t, h, "gate", y)
-	h.approve(t, id)
-	if _, err := f.srv.Service().SetAccess(ctx, OwnerActor(org, SourceCLI), "gate", "web", listOf(AccessEntry{IPs: []string{"192.0.2.0/24"}})); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, out := h.call(t, h.agent.Token, "POST", "/v1/apps/gate/deploy", jsonBody(DeployRequest{Spec: y}), map[string]string{"Approval": id}); code != http.StatusForbidden {
-		t.Errorf("after the list changed = %d %s", code, out)
-	}
-	if got, _ := h.st.Hold(ctx, id); got.State == "used" {
-		t.Error("the approval was spent on another list")
+	// Without a change meanwhile the approval goes through: the control.
+	// With a person's override meanwhile, it is refused as an approval for
+	// another target, and not spent.
+	for _, changed := range []bool{false, true} {
+		f, _ := gateBox(t, func(c *fixtureConf) { c.Settings["public.hostname"] = "sg.example.com" })
+		p := putMember(t, f.st, org, "dana", RoleOwner, false)
+		h := &holdFixture{fixture: f, person: p, agent: putAgent(t, f.st, org, p.ID, []string{"read", "deploy", "secrets", "write"}, time.Time{})}
+		deployAs(t, f, org, "gate", ipsSpec("gate", domain), nil)
+		markDone(t, f, "gate")
+		id := heldDeploy(t, h, "gate", y)
+		h.approve(t, id)
+		if changed {
+			if _, err := f.srv.Service().SetAccess(ctx, OwnerActor(org, SourceCLI), "gate", "web", listOf(AccessEntry{IPs: []string{"192.0.2.0/24"}})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, _, out := h.call(t, h.agent.Token, "POST", "/v1/apps/gate/deploy", jsonBody(DeployRequest{Spec: y}), map[string]string{"Approval": id})
+		got, _ := h.st.Hold(ctx, id)
+		switch {
+		case !changed && (code != http.StatusOK || got.State != "used"):
+			t.Errorf("with nothing changed meanwhile = %d %s (%s)", code, out, got.State)
+		case changed && (code != http.StatusForbidden || !strings.Contains(out, CodeApprovalRefused) || got.State != "approved"):
+			t.Errorf("after the list changed = %d %s (%s)", code, out, got.State)
+		}
 	}
 }
 
@@ -232,7 +241,7 @@ func TestRouteApprovalNamesThePort(t *testing.T) {
 				t.Errorf("%s: a route's line leaves out its domain, port or list: %s", what, l)
 			}
 		}
-	}	// A stored spec that can't be read: what goes can't be told, a route
+	} // A stored spec that can't be read: what goes can't be told, a route
 	// among it.
 	damageSpecOf(t, f, org, "office")
 	if r := deploy("name: office\nservices: {}\n"); !strings.Contains(holdSummary(r), "can't be told (a volume, a database, a service, a route)") {

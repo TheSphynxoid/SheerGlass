@@ -434,10 +434,9 @@ type NodeStatus struct {
 	// (WarnGateClosed says what to do).
 	Gate string `json:"gate,omitempty"`
 	// GatePending says, to a reader whose apps have a list with a token on
-	// the node, that a change to who its verifier admits (a gate token set
-	// or deleted, its verifier key replaced) committed and is not composed
-	// into its assignment yet: a token's old value is still admitted until
-	// it is. Its next poll tries again (WarnGatePending).
+	// the node, that the node's gate table is waiting for an update: a
+	// change to what its verifier admits committed and is not composed into
+	// its assignment yet. Its next poll tries again (WarnGatePending).
 	GatePending bool `json:"gate_pending,omitempty"`
 }
 
@@ -636,12 +635,12 @@ const (
 	// Key is the app; Message names the gate word (NodeStatus.Gate) in
 	// parentheses and what to do.
 	WarnGateClosed = "gate-closed"
-	// WarnGatePending: a node where the organisation's apps have a list
-	// with a token was not told of a change to who its verifier admits (a
-	// gate token set or deleted, its verifier key replaced): the old value
-	// is still admitted until it is, and its next poll tries again
-	// (NodeStatus.GatePending). Key is the node; Message names the word
-	// (gate-pending) in parentheses.
+	// WarnGatePending: the gate table of a node where the organisation's
+	// apps have a list with a token is waiting for an update (a change to
+	// what its verifier admits is not composed into its assignment yet), and
+	// its next poll tries again (NodeStatus.GatePending). Key is the node;
+	// Message names the word (gate-pending) in parentheses, and nothing of
+	// whose change it was.
 	WarnGatePending = "gate-pending"
 	// WarnDirectRoute: in direct mode an app domain is not served by the
 	// box itself as it should be, or is served there and not by the

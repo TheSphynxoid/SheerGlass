@@ -24,14 +24,22 @@ import (
 // verifier-key-unreadable), how many apps had their token entries made
 // again under the new key and how many entries that is, and how many
 // tokens were left out (their secret is not set, or is no token): those
-// answer 403 until the token is set. It names no app.
+// answer 403 until the token is set. It names no app. Notice, when not
+// empty, says the node is not composed yet (gate-pending), or, for a retry
+// of a replacement that committed (Was empty then), that the key was
+// replaced already.
 type VerifierKeyReplaced struct {
 	Node    string `json:"node"`
 	Was     string `json:"was"`
 	Apps    int    `json:"apps"`
 	Entries int    `json:"entries"`
 	Left    int    `json:"left"`
+	Notice  string `json:"notice,omitempty"`
 }
+
+// keyNotComposed is what a replacement says when its node could not be
+// composed after it committed.
+const keyNotComposed = "the node is not composed yet: each poll of it tries again, and `sheerglass status` says `gate-pending` until then"
 
 // regatedApp is one app's token entries on a node, made again under a new
 // key, with its secrets as they were read (to see a set meanwhile).
@@ -69,6 +77,23 @@ func (s *Service) ReplaceVerifierKey(ctx context.Context, a Actor, node string) 
 		return VerifierKeyReplaced{}, err
 	}
 	if was == "" {
+		// A replacement that committed and could not compose the node is
+		// done: its retry says so, and composes the node if it can now.
+		if due, err := s.st.RecomposeDue(ctx, nodeID); err != nil {
+			return VerifierKeyReplaced{}, err
+		} else if due > 0 {
+			res := VerifierKeyReplaced{Node: node, Notice: fmt.Sprintf("the verifier key of node %s can be read, so it is not replaced again (it was replaced already, or the node waited for another change), and ", node)}
+			if err := s.keyRecompose(ctx, nodeID); err != nil {
+				log.Printf("sheerglassd: api: recompose node %s, whose verifier key was replaced: %v", nodeID, err)
+				res.Notice += keyNotComposed
+				return res, nil
+			}
+			if err := s.st.ClearRecomposeDue(ctx, nodeID, due); err != nil {
+				return VerifierKeyReplaced{}, err
+			}
+			res.Notice += "the node is composed now"
+			return res, nil
+		}
 		return VerifierKeyReplaced{}, serviceErr(KindConflict,
 			"the verifier key of node %s can be read: there is nothing to replace, and a key that can be read is never replaced", node)
 	}
@@ -135,12 +160,23 @@ func (s *Service) ReplaceVerifierKey(ctx context.Context, a Actor, node string) 
 	// A compose that read the old key and stores after the one below is
 	// made again at the node's next poll.
 	s.recomposeDue.Store(nodeID, true)
-	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+	if err := s.keyRecompose(ctx, nodeID); err != nil {
 		log.Printf("sheerglassd: api: recompose node %s after its verifier key was replaced: %v", nodeID, err)
 		s.markRecomposeDue(ctx, nodeID)
-		return res, serviceErr(KindUnavailable, "the verifier key of node %s is replaced, and the node is not composed yet: it is at its next compose (a deploy, a settings save or the server's start)", node)
+		res.Notice = keyNotComposed
 	}
 	return res, nil
+}
+
+// keyRecompose composes nodeID after its verifier key was replaced.
+func (s *Service) keyRecompose(ctx context.Context, nodeID string) error {
+	if h := s.beforeKeyRecompose.Load(); h != nil {
+		if err := (*h)(); err != nil {
+			return err
+		}
+	}
+	_, err := s.recompose(ctx, []string{nodeID}, nil, false)
+	return err
 }
 
 // regateNode makes, under key, the token entries of every app whose
