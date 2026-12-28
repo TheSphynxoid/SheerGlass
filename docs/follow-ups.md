@@ -1084,12 +1084,28 @@ listed.
   the service secrets; once a deploy or an env override no longer does, the
   old output opens to whoever holds `logs.read`. Fix: record the names of the
   secrets a run's env held when it starts, and decide on them.
-- **`db query`'s session options are the session's.** Its SQL runs as a
-  superuser and can `SET` the log and timeout options back, or `ALTER
-  SYSTEM`; another session's deadlock report and a crashed backend's line
+- **`db query --write`'s session options are the session's.** Its SQL runs
+  as a superuser and can `SET` the log and timeout options back, or `ALTER
+  SYSTEM` (as can a read-only query of postgres 13 and older, which runs as
+  the owner); another session's deadlock report and a crashed backend's line
   can still name the statement; and on postgres 13 and older a stopped run's
-  statement runs to its own end (bounded by the statement timeout). Fix, if
-  wanted: a role for queries that is not the owner.
+  statement runs to its own end (bounded by the statement timeout). The
+  read-only role (v0.20.6) may set only its time back (`SET
+  statement_timeout = 0`), bounded then by the run's own timeout.
+- **The read-only role can still take disk.** With read-only transactions
+  turned off (`SET default_transaction_read_only = off`) it changes none of
+  the app's data, but may make large objects (`lo_create`, which needs no
+  grant) and temporary tables, which take space until removed or the session
+  ends; it may also change its own password, which the next query's setup
+  sets back. Fix, if wanted: a check in the setup that removes large objects
+  the role owns, and `temp_file_limit` on the role.
+- **The read-only role's grants are in the database.** Its `SELECT` on the
+  app's tables shows in `\dp` and is carried by a `pg_dump` (SheerGlass's
+  restores use `--no-acl`; a restore elsewhere names a role that is not
+  there). A read-only query's run still carries the owner's password, for
+  the setup it runs first, in the run container's environment on the node.
+  Fix, if wanted: make and grant the role from the node's agent, outside the
+  query's run.
 
 - **`runs logs` and `logs` print an app's output as it is,** as `docker logs`
   does: a container can put what a terminal acts on into it. Fix: an option

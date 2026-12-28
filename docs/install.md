@@ -871,10 +871,12 @@ It doesn't cover:
 
 A query's own session logs none of its SQL, and its statements end before the
 run's timeout, or when the run is stopped (postgres 14 and newer), unless its
-SQL sets those options otherwise, which a superuser's may; what other
-sessions and the server log can still name a statement (a deadlock's report, a
-crashed process), and a commit that went through before stays (see "Query a
-database" in docs/agents.md).
+SQL sets the time otherwise (the read-only role may not change what is
+logged; the owner, who runs a query that may write, may change both); what
+other sessions and the server log can still name a statement (a deadlock's
+report, a crashed process), and a commit that went through before stays (see
+"Reaching an app's database and secrets" below, and "Query a database" in
+docs/agents.md).
 
 Each value shown, download and query is in the audit log, by name (a query by
 a fingerprint of its SQL), never with a value.
@@ -1047,6 +1049,69 @@ a new one. Plain HTTP stays on until the setting `listen.plain_http` is turned
 off; the web UI and the upgrade health checks work over TLS (the browser
 must trust the certificate or be told to proceed). The self-backup does not
 include the key, so a box rebuilt from backup gets a new pin.
+
+### Reaching an app's database and secrets
+
+Two permissions on an app lead into what it keeps (v0.20.6 on):
+
+- `db.read` reads its database: a read-only query, `sheerglass db query
+  <app> -- "SQL"`, or the **Query…** box in a database's Actions on the
+  app's Resources page, without the **Let it write** tick. Owners, admins and
+  deployers hold it; viewers do not.
+- `secrets.read` reads its secrets: showing one (`sheerglass secret reveal`,
+  **Show** on its Env page), downloading them all as a `.env` file
+  (`sheerglass secret export`, **Download .env**), and a query that may write
+  (`--write`, **Let it write**), which needs `deploy` too. Changing a secret
+  needs `secrets.write`. Owners and admins hold both; deployers and viewers
+  do not.
+
+A read-only query runs as the database's **read-only role**, on postgres 14
+and newer: a role SheerGlass makes in the database the first time one is
+asked for, named `sg_read_<data>_<hash>` after the app's data (a rename or a
+move keeps it). Before each read-only query, the database's owner sets the
+role up again in the same throwaway container: a login with SheerGlass's own
+password for it, no superuser or other power, a member of no role, at most 3
+sessions at once, read-only transactions, nothing of its sessions in the
+server's log, and `SELECT` on the tables, views and sequences of every schema
+that is not postgres's own. It reads the app's data and nothing more: not the
+server's files or programs, not another role's rights, not `pg_authid` (the
+passwords' catalog), and it writes, creates and alters nothing, even with
+read-only transactions turned off. What was done to it in between (a changed
+password, a role granted to it) is undone by the next query. Its password is
+kept in the vault, apart from the app's secrets: no list, export, show, copy
+or deletion of a secret reaches it, and it is set with its SCRAM verifier, so
+it is in no statement, log or answer. The grants show in the database
+(`\dp`) and in a `pg_dump` of it; a restore with `--no-acl`, as SheerGlass's
+own are, leaves them out.
+
+A database where a role that is not its owner may create objects (postgres
+14 lets every role create in schema `public`) is refused for a read-only
+query, with that reason, since the read-only role could then write there: as
+the owner, take that right away first (`sheerglass db query <app> --write --
+"REVOKE CREATE ON SCHEMA public FROM PUBLIC"`, the default from postgres 15
+on). On postgres 13 and older a query with only `db.read` is refused ("this
+database runs postgres 13; a query with only db.read needs postgres 14 or
+newer"); with `secrets.read` it runs as the owner, read-only by default,
+which its SQL can turn off. A query that may write runs as the owner, a
+superuser, on every version.
+
+From a web session each of these needs the **15-minute proof** ("The proof
+of who you are" above): the sign-in or a code from your authenticator within
+the last 15 minutes. A token is never asked. Every value shown, download and
+query is in the audit log, a query by its SQL's fingerprint (`db.query`),
+never its text. A read-only query's run, its command, fingerprint and
+output, is shown to whoever holds `db.read` on the app; a query that may
+write, to whoever holds `secrets.read`; anyone else sees that it ran.
+
+An **agent's** query is held for your approval whatever it asks, read-only or
+not. Give an agent that only reads data the `db.read` scope (`sheerglass
+login --agent --scope db.read`) in place of `secrets`, which would let it
+reveal every password and token of the app. The approval page shows the SQL
+whole, as code, and whether it runs as the read-only role, as the owner
+read-only by default (postgres 13 and older), or may write; approving needs
+`db.read` on the app, and `secrets.read` and `deploy` for one that may
+write. An agent without them is refused at once, never held. An agent's
+reveal or export of a secret is held (and needs `secrets.read`) as before.
 
 ## 11. Settings
 

@@ -1155,33 +1155,64 @@ sheerglass db query galerie db --write -- "update photos set hidden = true where
 
 `db query` runs `psql` in a throwaway run container beside the app: the image
 is the resource's own postgres image, on the network of a service that uses the
-resource, as the app's database user on its database. That user is the
-database's owner, which the postgres image makes a superuser. The password is a
-secret of the run: it is in the run container's environment (as
-`<RESOURCE>_PASSWORD`, then `PGPASSWORD`), sealed on its way to the node, and
-never in the run's command, its recorded env names or the output. The SQL
-reaches psql in a variable, never part of a shell line, and psql takes it as SQL
-only: a line that begins with a backslash (one of psql's own commands, such as
-`\!` or `\o`), past spaces and comments, is refused. Read-only
-(`PGOPTIONS=-c default_transaction_read_only=on`, unless `--write`) is a safety
-default against a slip: SQL run as that role can turn it off, and can reach what
-a superuser reaches. It needs `secrets.read` and `deploy` on the app. An agent's query
-is always held for the person's approval, read-only or not: the approval shows
-the SQL as code and says whether it may write. The SQL waits sealed with the
-run's env until the node fetches it, and is then dropped: the run's record and
-the audit entry `db.query` keep only its keyed fingerprint (`sql_fp`; `runs
-show` prints `query: SQL fingerprint …`). The output is the database's
-content: `runs logs`, `runs show`'s fingerprint and command, and the web UI's
-run page show them only to whoever holds `secrets.read` on the app. Anyone else
-sees that the run exists and its state (`"query": true`).
+resource, on the app's database, with nothing else of the service (none of its
+env, none of its mounts). The SQL reaches psql in a variable, never part of a
+shell line, and psql takes it as SQL only: a line that begins with a backslash
+(one of psql's own commands, such as `\!` or `\o`), past spaces and comments,
+is refused.
+
+- **Read-only** (no `--write`) needs `db.read` on the app (owners, admins and
+  deployers; since v0.20.6). On postgres 14 and newer it runs as the
+  database's read-only role, `sg_read_<data>_<hash>`, which the database's
+  owner sets up again in the same run before each query: no superuser or
+  other power, a member of no role, `SELECT` on the tables, views and
+  sequences of every schema that is not postgres's own, read-only
+  transactions, nothing logged of its sessions. It cannot read the server's
+  files, run its programs, take another role, read `pg_authid`, write,
+  create or alter anything, even with `SET default_transaction_read_only =
+  off`. Its password is SheerGlass's, kept in the vault apart from the app's
+  secrets (no `secret` command reaches it). A database where a role that is
+  not its owner may create objects (postgres 14's schema `public`) is refused
+  with that reason and the fix (`REVOKE CREATE ON SCHEMA public FROM
+  PUBLIC`, as the owner, with `--write`). On postgres 13 and older a
+  read-only query needs `secrets.read` too, and is refused without it ("this
+  database runs postgres 13; a query with only db.read needs postgres 14 or
+  newer"); with it, it runs as the owner, read-only by default
+  (`PGOPTIONS=-c default_transaction_read_only=on`), which its SQL can turn
+  off.
+- **`--write`** needs `secrets.read` and `deploy` too, and runs as the app's
+  database user, the database's owner, which the postgres image makes a
+  superuser: its SQL reaches what a superuser reaches.
+
+The passwords are in the run container's environment (the owner's as
+`<RESOURCE>_PASSWORD`, then `PGPASSWORD`), sealed on their way to the node, and
+never in the run's command, its recorded env names or the output. An agent's
+query is always held for the person's approval, read-only or not: the approval
+shows the SQL as code and says how it runs (as the read-only role, as the
+owner read-only by default, or able to write). An agent's query that it could
+never run (`--write` without `secrets.read`, postgres 13 without it) is refused
+at once with the reason, never held; approving one that may write needs
+`secrets.read` and `deploy` on the app. An agent that only reads data should
+ask for the `db.read` scope (`sheerglass login --agent --scope db.read`), in
+place of `secrets`, which would let it reveal every secret of the app. The SQL
+waits sealed with the run's env until the node fetches it, and is then dropped:
+the run's record and the audit entry `db.query` keep only its keyed fingerprint
+(`sql_fp`; `runs show` prints `query: SQL fingerprint …`). The output is the
+database's content: `runs logs`, `runs show`'s fingerprint and command, and
+the web UI's run page show them only to whoever holds `db.read` on the app for
+a read-only query that ran as the read-only role, and `secrets.read` for any
+other (`"query_needs"` in the run says which). Anyone else sees that the run
+exists and its state (`"query": true`).
 
 What the database logs of a query, and when it ends, unless its own SQL
-sets them otherwise (it runs as a superuser, so `SET log_statement = 'all'`,
-`SET statement_timeout = 0` or `ALTER SYSTEM` undo them, as `SET
-default_transaction_read_only = off` undoes read-only): the session logs no
-statement and no message of its own (`log_statement=none`,
+sets them otherwise (the read-only role may set only the time, `SET
+statement_timeout = 0`; the owner, with `--write` or on postgres 13 and
+older, is a superuser, so `SET log_statement = 'all'` or `ALTER SYSTEM` undo
+them too, as `SET default_transaction_read_only = off` undoes read-only): the
+session logs no statement and no message of its own (`log_statement=none`,
 `log_min_error_statement=panic`, `log_min_messages=panic`,
-`log_min_duration_statement=-1` in its `PGOPTIONS`), so a failed query's SQL
+`log_min_duration_statement=-1`, set on the read-only role, and in the
+owner's `PGOPTIONS`), so a failed query's SQL
 and the values its error quotes stay out of the resource's logs, which
 `logs.read` opens. Statement text can still reach them by what other sessions
 and the server log: a deadlock's report (by the session that finds it) names
@@ -1195,8 +1226,10 @@ before stays: a `--write` query stopped or timed out may have changed the
 database, if its last statement had ended.
 API: `POST /v1/apps/{app}/db/query` with `{"resource", "sql", "write",
 "timeout"}` answers the run; follow it as any run. In the web UI it is
-**Query…** in a database's Actions on `/apps/<app>/resources`, behind the same
-15-minute proof as showing a secret's value, and it opens the run.
+**Query…** in a database's Actions on `/apps/<app>/resources` (to whoever holds
+`db.read`; its **Let it write** tick to whoever holds `secrets.read` and
+`deploy`), behind the same 15-minute proof as showing a secret's value, and it
+opens the run.
 
 **Before v0.20.0** there is no `db query`. Run psql beside a service whose env
 carries the database's URL (as `DATABASE_URL: ${resources.db.url}` in the
@@ -1812,7 +1845,8 @@ Backups page sets a target's repository password, write-only.
   app): `app.read` (the app, its status, deployments, runs, metrics),
   `env.read`, `logs.read`, `audit.read` (the app's audit entries),
   `deploy` (deploy, redeploy, runs, jobs, backup now), `env.write`,
-  `domain.write`, `secrets.read` (reveal, copy out), `secrets.write`,
+  `domain.write`, `db.read` (a read-only `db query`, as the database's
+  read-only role), `secrets.read` (reveal, copy out, `db query --write`), `secrets.write`,
   `data.import`, `app.manage`, `app.move`. At organisation scope only (an
   app binding never holds them): `org.read` (members, nodes, DNS, zones,
   the whole audit chain), `settings.read`, `settings.write`, `dns.write`,
@@ -1831,7 +1865,7 @@ Backups page sets a target's repository password, write-only.
   | Role | Permissions |
   |---|---|
   | viewer | `app.read env.read audit.read notify.read org.read settings.read` |
-  | deployer | viewer's, and `logs.read deploy env.write domain.write` |
+  | deployer | viewer's, and `logs.read deploy env.write domain.write db.read` |
   | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage` |
   | owner | admin's, and `members.manage org.delete app.move` |
 
@@ -1893,7 +1927,8 @@ Backups page sets a target's repository password, write-only.
   `deploy` adds
   `deploy env.write domain.write`; `write` adds `data.import app.manage
   dns.write org.write members.invite tokens.manage`; `secrets` adds
-  `secrets.read secrets.write`; `write` and `secrets` together add
+  `db.read secrets.read secrets.write`; `db.read` adds `db.read` alone (a
+  read-only `db query`, no secret); `write` and `secrets` together add
   `settings.write`; `admin` carries an owner's. `builds` grants nothing yet.
   A token holds the scopes' permissions **limited to its creator's
   access**, never more: a deployer's `admin` token deploys and reads, an
@@ -1939,8 +1974,8 @@ Backups page sets a target's repository password, write-only.
   hours, and is not kept: only its hash is stored, and the audit entry
   (`invite.create`) names the role, the apps and the inviter, never the
   code. Platform invites are audited in the `_platform` log.
-- `tokens create` is open to every member and needs at least one scope (`read`, `deploy`, `write`, `secrets`, `builds`, `admin`;
-  deploy, write and secrets imply read). A scope beyond your role, or
+- `tokens create` is open to every member and needs at least one scope (`read`, `deploy`, `write`, `secrets`, `db.read`, `builds`, `admin`;
+  deploy, write, secrets and db.read imply read). A scope beyond your role, or
   beyond the token you call with, is refused with its name, not quietly cut
   down. A personal token acts as you, within your role, and has no expiry
   unless `--expires` is given (whole seconds). An `--integration` token
