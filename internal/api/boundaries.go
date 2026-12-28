@@ -62,9 +62,12 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org, app
 	}
 	// The edge subnet is refused on every node, not only the ingress node
 	// of now: the ingress may move to another node, and sg-edge with it. So
-	// is the tailnet pair's network beside it.
+	// is the tailnet pair's network beside it, once it is claimed.
 	edge, edgeErr := netip.ParsePrefix(box.Ingress.EdgeSubnet)
 	tail, tailErr := netip.ParsePrefix(box.Tailnet.Subnet)
+	if !tailnetClaimed(box) {
+		tailErr = errors.New("not claimed")
+	}
 	for _, nodeID := range slices.Sorted(maps.Keys(pins)) {
 		own := pins[nodeID]
 		for _, p := range own {

@@ -75,6 +75,21 @@ release you know. The whole story of a release is in
   is held, its approval saying the same lines first. A first list on a
   service that is served cuts everybody else off, live users included.
   `deploy.start` in the audit log keeps the changes (`access`, `routes`).
+- An allow entry may hold `tailnet` (and `tailnet_tags`), and an exposed
+  service `tailnet_dns: public`, in the default organisation alone: a spec,
+  an access override or an agent's request with one in any other
+  organisation is refused, and an app with one is not moved out of the
+  default organisation (clear it first). Until the tailnet edge serves
+  them, a tailnet entry admits nobody: the public edge leaves it out. A
+  tailnet entry's token is checked as any gate token (32 bytes or more).
+- New settings, an operator's: `tailnet.auth_key`, `tailnet.control_url`,
+  `tailnet.image`, `tailnet.hostname`, `tailnet.subnet`. Changing
+  `tailnet.control_url` without a new `tailnet.auth_key` in the same save
+  is refused. Once the key is set, no app pins a network over
+  `tailnet.subnet` (default `10.254.253.0/29`), in any organisation; setting
+  the key, or saving `tailnet.subnet` or `ingress.node`, is refused while an
+  app's network overlaps it. Before the key is set, a pin over it deploys as
+  before.
 
 ## v0.20.5
 

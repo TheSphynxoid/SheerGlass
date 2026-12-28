@@ -157,23 +157,70 @@ func TestTailnetKeyNeverInOutput(t *testing.T) {
 	noneIn(t, "output", seen.String(), []string{key, key[len("tskey-auth-"):]})
 }
 
-// No app pins a network over the tailnet pair's (tailnet.subnet), in any
-// organisation and on any node, as none may over sg-edge's: the pair may run
-// on whichever node becomes the ingress node.
+// The tailnet pair's network (tailnet.subnet) is claimed only once the
+// tailnet is configured (its key set): until then a pin over it, the
+// default's included, deploys as before, so an upgrade refuses nothing.
+// Configuring it, saving tailnet.subnet or ingress.node then, is checked
+// against the networks every organisation's apps have on every node, and
+// refused with one text that names neither the organisation nor its app;
+// once configured, no app pins a network over it, as none may over
+// sg-edge's: the pair may run on whichever node becomes the ingress node.
 func TestPinOverTheTailnetSubnetRefused(t *testing.T) {
 	f, acme := twoOrgs(t, true)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	for _, a := range []Actor{OwnerActor(acme.ID, SourceCLI), OwnerActor(org, SourceCLI)} {
-		_, err := svc.Deploy(ctx, a, "shop", DeployRequest{Spec: netSpec("shop", "", "10.254.253.0/24")})
-		wantBoundary(t, a.Org+": a pin over the default tailnet subnet", err,
-			"network default pins 10.254.253.0/24, which overlaps the box's tailnet network (tailnet.subnet)")
-		wantNothingStored(t, f, a.Org, "shop")
+	op := operatorOf(org)
+	const overlaps = "overlaps a network an app has on node box; save another tailnet.subnet, a private /29 apart from every app's network"
+	// Before: pins over the default tailnet subnet deploy, and deploy again.
+	deployAs(t, f, acme.ID, "shop", netSpec("shop", "", "10.254.253.0/24"), nil)
+	deployAs(t, f, acme.ID, "shop", netSpec("shop", "", "10.254.253.0/24"), nil)
+	deployAs(t, f, org, "blog", netSpec("blog", "", "10.50.0.0/24"), nil)
+	if err := saveAs(t, f, op, map[string]any{"tailnet.control_url": "https://headscale.example.net", "tailnet.hostname": "edge"}, false); err != nil {
+		t.Fatalf("a save that configures nothing: %v", err)
 	}
-	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.subnet": "10.40.0.8/29"}, false); err != nil {
+	// Configuring the tailnet over them is refused.
+	for _, dry := range []bool{true, false} {
+		err := saveAs(t, f, op, map[string]any{"tailnet.auth_key": "tskey-auth-k3y"}, dry)
+		wantBoundary(t, "the key over a pin", err, "tailnet.subnet 10.254.253.0/29 "+overlaps, "acme", "shop", "blog", "10.254.253.0/24", "10.50.0.0/24")
+	}
+	if snap, _ := f.holder.For(ctx, org); snap.Tailnet.AuthKeySet {
+		t.Fatal("a refused key was saved")
+	}
+	err := saveAs(t, f, op, map[string]any{"tailnet.auth_key": "tskey-auth-k3y", "tailnet.subnet": "10.50.0.8/29"}, false)
+	wantBoundary(t, "the key with a subnet over the default organisation's pin", err, "tailnet.subnet 10.50.0.8/29 "+overlaps, "blog")
+	// A subnet apart from every pin, with the key.
+	if err := saveAs(t, f, op, map[string]any{"tailnet.auth_key": "tskey-auth-k3y", "tailnet.subnet": "10.40.0.8/29"}, false); err != nil {
 		t.Fatal(err)
 	}
-	_, err := svc.Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "shop", DeployRequest{Spec: netSpec("shop", "", "10.40.0.0/16")})
-	wantBoundary(t, "a pin over the saved tailnet subnet", err, "network default pins 10.40.0.0/16, which overlaps the box's tailnet network (tailnet.subnet)")
+	// Saving the subnet onto a pin is refused now.
+	err = saveAs(t, f, op, map[string]any{"tailnet.subnet": "10.254.253.8/29"}, false)
+	wantBoundary(t, "a subnet over acme's pin", err, "tailnet.subnet 10.254.253.8/29 "+overlaps, "acme", "shop")
+	// Configured: no pin over the subnet, in any organisation.
+	for _, a := range []Actor{OwnerActor(acme.ID, SourceCLI), OwnerActor(org, SourceCLI)} {
+		_, err := svc.Deploy(ctx, a, "web", DeployRequest{Spec: netSpec("web", "", "10.40.0.0/16")})
+		wantBoundary(t, a.Org+": a pin over the tailnet subnet", err,
+			"network default pins 10.40.0.0/16, which overlaps the box's tailnet network (tailnet.subnet)")
+		wantNothingStored(t, f, a.Org, "web")
+	}
+	// The pins that were there before still deploy where they don't overlap.
 	deployAs(t, f, acme.ID, "shop", netSpec("shop", "", "10.254.253.0/24"), nil)
+
+	// An overlap that came about otherwise (the settings written without
+	// the service's checks) is found when ingress.node is saved.
+	snap, _, err := f.settings.Commit(ctx, "owner", allApps(f.st, org), settingsRequest(t, map[string]any{"tailnet.subnet": "10.254.253.0/29"}).Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.holder.Set(org, snap)
+	err = saveAs(t, f, op, map[string]any{"ingress.node": "box"}, false)
+	wantBoundary(t, "ingress.node over an overlap", err, "tailnet.subnet 10.254.253.0/29 "+overlaps, "acme", "shop")
+	// A record that can't be read is read from what its node was given.
+	damageFragmentOf(t, f, acme.ID, "shop")
+	err = saveAs(t, f, op, map[string]any{"tailnet.subnet": "10.254.253.16/29"}, false)
+	wantBoundary(t, "a record that can't be read", err, "tailnet.subnet 10.254.253.16/29 "+overlaps, "acme", "shop")
+	// And one that the node's assignment can't stand in for can't be told.
+	damageCell(t, f, "assignments", "body_enc", "node_id=?", f.nodeID)
+	err = saveAs(t, f, op, map[string]any{"tailnet.subnet": "10.60.0.8/29"}, false)
+	wantBoundary(t, "a record that can't be told", err, "tailnet.subnet 10.60.0.8/29 can't be checked: the record of an app on node box can't be read, "+
+		"so its networks can't be told; the app's next deploy writes it again", "acme", "shop")
 }
