@@ -826,6 +826,44 @@ func TestHeldAppJustRenamedKeepsServing(t *testing.T) {
 	}
 }
 
+// A held app whose rename was dropped before it was sent: live dials the new
+// name, which nothing runs under yet, with the old one as its fallback; the
+// new config dials the old name alone. The old container serves, and goes
+// on serving under the list through live's fallback alone (which the new
+// config dials too), never a 403.
+func TestHeldAppDroppedRenameServesTheFallback(t *testing.T) {
+	held := func(h string) bool { return h == "sg-erin-shop-web" || h == "sg-erin-shop-web2" }
+	list := allowOf(t, "shop.example.net", spec.AllowEntry{IPs: []string{"192.0.2.0/24"}})
+	live, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web2:80", Fallback: "sg-erin-shop-web:80", Allow: list}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:8080", Allow: list}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := KeepRoutes(conf, live, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Route{Domain: "shop.example.net", Upstream: "sg-erin-shop-web:80", Allow: list}
+	if rs, err := StoredRoutes(stored(got)); err != nil || len(rs) != 1 || !reflect.DeepEqual(rs[0], want) {
+		t.Errorf("%s, %v; want %s", show(rs), err, show([]Route{want}))
+	}
+	// Neither dialled by the new config: closed, as another app's route.
+	other, err := CaddyConfig([]Route{{Domain: "shop.example.net", Upstream: "sg-erin-shop-web3:8080", Allow: list}}, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldToo := func(h string) bool { return held(h) || h == "sg-erin-shop-web3" }
+	if got, err = KeepRoutes(other, live, heldToo); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := StoredRoutes(stored(got)); err != nil || len(rs) != 1 || !rs[0].Closed {
+		t.Errorf("%s, %v; want the domain closed", show(rs), err)
+	}
+}
+
 // A live dial whose container can't be told (not container:port) is never
 // taken for the new config's: no fallback is not a match. The domain is
 // closed while held.
