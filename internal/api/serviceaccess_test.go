@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -859,10 +858,12 @@ func TestUnreadableAccessHasItsWord(t *testing.T) {
 
 // Review M1: an access override that can't be read blocks only what needs
 // the list (the app's deploys). The app's domains are listed and the box's
-// DNS work reads its hosts. A move or a rename is refused by the store alone,
-// as for any value of the app that can't be opened, so that the row can be
-// put back from a backup (internal/store's TestRehomeFailsWhole); nothing
-// about the list stops it, and once the override is cleared both go through.
+// DNS work reads its hosts. A move or a rename is refused, as the store
+// refuses to move any value of the app that can't be opened, so that the
+// row can be put back from a backup (internal/store's TestRehomeFailsWhole):
+// a conflict naming the service and the way out, never an internal error.
+// A run and the env view are refused alike. Once the override is cleared,
+// all of them go through.
 func TestDamagedAccessBlocksOnlyWhatNeedsIt(t *testing.T) {
 	r := newMoveRig(t, nil)
 	ctx := context.Background()
@@ -878,10 +879,30 @@ func TestDamagedAccessBlocksOnlyWhatNeedsIt(t *testing.T) {
 	if hosts, err := r.svc.hostAppsStrict(ctx, org); err != nil || len(hosts) == 0 {
 		t.Errorf("the hosts in use = %v, %v", hosts, err)
 	}
-	_, err = r.svc.RenameApp(ctx, r.op, "galerie", RenameRequest{Name: "gallery"})
-	if !errors.Is(err, atrest.ErrCannotOpen) || strings.Contains(err.Error(), "access override") {
-		t.Errorf("rename: %v, want the store's refusal of a value that can't be opened", err)
+	wayOut := func(what string, err error) {
+		t.Helper()
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Kind != KindConflict {
+			t.Errorf("%s: %v, want a conflict", what, err)
+			return
+		}
+		for _, part := range []string{`"caddy"`, "can't be read", "sheerglass access set galerie caddy", "sheerglass access clear galerie caddy"} {
+			if !strings.Contains(se.Message, part) {
+				t.Errorf("%s: %q does not say %q", what, se.Message, part)
+			}
+		}
 	}
+	_, err = r.svc.RenameApp(ctx, r.op, "galerie", RenameRequest{Name: "gallery"})
+	wayOut("rename", err)
+	p, err := r.svc.PlanMove(ctx, r.op, "galerie", MoveRequest{To: "acme", Name: "perline"})
+	if err == nil {
+		_, err = r.svc.MoveApp(ctx, r.op, "galerie", MoveRequest{To: "acme", Name: "perline", Plan: p.Digest})
+	}
+	wayOut("move", err)
+	_, err = r.svc.StartRun(ctx, r.op, "galerie", RunRequest{Service: "api", Command: []string{"true"}})
+	wayOut("run", err)
+	_, err = r.svc.Env(ctx, OwnerActor(org, SourceCLI), "galerie")
+	wayOut("env", err)
 	if _, err := r.svc.ClearAccess(ctx, r.op, "galerie", "caddy"); err != nil {
 		t.Fatalf("the clear of the unreadable override: %v", err)
 	}
@@ -939,5 +960,52 @@ func TestDeployerClearsBackToAFileWithAToken(t *testing.T) {
 	}
 	if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 2 || !r.Allow.NeedsVerifier() {
 		t.Errorf("after the clear the route is %+v", r)
+	}
+}
+
+// A domain change is still stored before its redeploy (changeDomain), so a
+// compose meanwhile serves the service on its new host. Its list follows
+// it, never wider: the same entries, and none of the verifier's token
+// entries, whose hashes are of the old host until the redeploy, so a token
+// is refused there. A refused redeploy puts the old host back.
+func TestDomainChangeWindowKeepsTheList(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := OwnerActor(org, SourceCLI)
+	const domain, moved = "gate.example.test", "gate2.example.test"
+	deployAs(t, f, org, "gate", exposedSpec("gate", domain), nil)
+	if _, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(officeAndGate...)); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.snapshot(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var served ingress.Route
+	var macs int
+	window := func() {
+		svc.beforeDeployTx.Store(nil)
+		if _, err := svc.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+			t.Error(err)
+		}
+		served = ingressRoutes(t, f)[moved]
+		if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil {
+			macs = len(a.Verify.Routes[moved])
+		}
+		mustSaveSettings(t, f, map[string]any{"ingress.node": "edge"}, false)
+	}
+	svc.beforeDeployTx.Store(&window)
+	_, err = svc.SetDomain(ctx, owner, "gate", "web", moved, false)
+	svc.beforeDeployTx.Store(nil)
+	mustSaveSettings(t, f, map[string]any{"ingress.node": snap.Ingress.Node}, false)
+	if err == nil {
+		t.Fatal("the domain change went through")
+	}
+	if served.Closed || served.Allow == nil || len(served.Allow.Entries) != 2 || macs != 0 {
+		t.Errorf("in the window the new host served %+v with %d token entries, want the same list and none", served, macs)
+	}
+	if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 2 {
+		t.Errorf("afterwards the old host is %+v", r)
 	}
 }

@@ -245,6 +245,9 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 		if err := s.freeOldName(ctx, tx, a, own, to, now); err != nil {
 			return err
 		}
+		if err := unreadAccessRefusal(ctx, own, app, "renamed"); err != nil {
+			return err
+		}
 		moved, err := store.RehomeApp(ctx, own, own, app, to, staleBefore, s.vault)
 		switch {
 		case errors.Is(err, store.ErrAppExists):
@@ -670,6 +673,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		}
 
 		// 6. The rows and the secrets.
+		if err := unreadAccessRefusal(ctx, from, app, "moved"); err != nil {
+			return err
+		}
 		moved, err := store.RehomeApp(ctx, from, to, app, name, staleBefore, s.vault)
 		switch {
 		case errors.Is(err, store.ErrAppExists):

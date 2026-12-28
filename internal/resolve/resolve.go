@@ -461,6 +461,11 @@ func (r *resolver) parseOverrides() error {
 	r.ovr = map[string]map[string]string{}
 	r.domOvr = map[string]string{}
 	for _, o := range r.in.Overrides {
+		if sn, ok := strings.CutSuffix(o.Path, AllowOverrideSuffix); o.Err != nil && ok && sn != "" && !strings.Contains(sn, ".") {
+			app := r.in.App.Name
+			return fmt.Errorf("the stored access override of service %q can't be read, so who may reach it is not known: "+
+				"set it again (`sheerglass access set %s %s ...`) or go back to the spec file's (`sheerglass access clear %s %s`)", sn, app, sn, app, sn)
+		}
 		if o.Err != nil {
 			return fmt.Errorf("the stored override %q can't be read: set it again, or remove it with a reset", o.Path)
 		}

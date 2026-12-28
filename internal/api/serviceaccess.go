@@ -923,3 +923,25 @@ func accessUnreadableWarnings(ctx context.Context, sc *store.Scoped, app string)
 	}
 	return out, nil
 }
+
+// unreadAccessRefusal is why app, read through sc, can't be renamed or moved
+// (done: "renamed" or "moved") while the access override of one of its
+// services can't be read: the store moves no value that can't be opened,
+// so that its row can be put back from a backup where it is. A conflict
+// naming the service and the way out; nil when every one can be read.
+func unreadAccessRefusal(ctx context.Context, sc *store.Scoped, app, done string) error {
+	ovr, err := sc.Overrides(ctx, app)
+	if err != nil {
+		return err
+	}
+	acc := accessOverrides(ovr)
+	for _, sn := range slices.Sorted(maps.Keys(acc)) {
+		if _, err := openAccess(app, sn, acc[sn]); err == nil {
+			continue
+		}
+		return serviceErr(KindConflict, "the stored access override of service %q of app %q can't be read, so the app can't be %s: "+
+			"set who may reach it again (`sheerglass access set %s %s ...`) or go back to the spec file's (`sheerglass access clear %s %s`), then try again",
+			sn, app, done, app, sn, app, sn)
+	}
+	return nil
+}
