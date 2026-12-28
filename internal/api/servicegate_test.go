@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // twoGatesSpec is app gate with three exposed services: admin behind the
@@ -129,4 +131,35 @@ func TestMissingTokenNeverRepeatsWhatWasWritten(t *testing.T) {
 	check("a deploy", err, "the token of entry 3 of service web names no secret of app gate")
 	_, err = svc.Deploy(ctx, deployer, "gate", DeployRequest{Spec: file})
 	check("a deployer's deploy", err, "the token of entry 3 of service web")
+}
+
+// A gate the server closed on a node that can't check tokens at all: the
+// whole host is the fixed 403, so the node's word wins over the app's,
+// which would say only its tokens are refused.
+func TestNodeWordWinsOverAClosedGate(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	const domain = "gate.example.test"
+	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+	q := store.Unscoped(f.st, "alter a fragment, then put it back")
+	var cell []byte
+	if err := q.QueryRowContext(ctx, `SELECT fragment_enc FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`, org, "gate", f.nodeID).Scan(&cell); err != nil {
+		t.Fatal(err)
+	}
+	damageFragmentOf(t, f, org, "gate")
+	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", "n3w-while-closed-0123456789abcdef01234567"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.ExecContext(ctx, `UPDATE app_fragments SET fragment_enc=? WHERE org_id=? AND app=? AND node_id=?`, cell, org, "gate", f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	if got := gatesOf(t, f); got["web"] != GateClosedUntilDeploy {
+		t.Fatalf("the closed gate: gate words %v, want web with %s", got, GateClosedUntilDeploy)
+	}
+	if err := f.srv.noteVerify(ctx, f.nodeID, "node", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := gatesOf(t, f); len(got) != 1 || got["web"] != GateAgentTooOld {
+		t.Errorf("a closed gate on a node too old: gate words %v, want web with %s", got, GateAgentTooOld)
+	}
 }

@@ -599,7 +599,8 @@ type appGate struct {
 // node holds a verifier table (their lists have a token) or whose gate
 // there the server closed (verify_closed), each one's gate word when its
 // gate refuses what its lists name, with the box's ingress node:
-//   - the node's word (gateProblem) when the node can't check tokens;
+//   - the node's word (gateProblem) when the node can't check tokens,
+//     whatever the app's own gate says;
 //   - closed-until-deploy for a gate the server closed;
 //   - token-not-admitted when a token of the deployed lists has no entry.
 //
@@ -650,11 +651,13 @@ func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) 
 		return "", nil, err
 	}
 	for _, g := range gs {
+		// The node's word first: a node that can't check tokens closes the
+		// whole host, which says more than the app's own closed gate.
 		switch {
-		case g.closed:
-			closed = append(closed, appGate{g.app, GateClosedUntilDeploy, nil})
 		case node != "":
 			closed = append(closed, appGate{g.app, node, g.f})
+		case g.closed:
+			closed = append(closed, appGate{g.app, GateClosedUntilDeploy, nil})
 		case tokenNotAdmitted(ctx, sc, g.app, g.f):
 			closed = append(closed, appGate{g.app, GateTokenNotAdmitted, g.f})
 		}
