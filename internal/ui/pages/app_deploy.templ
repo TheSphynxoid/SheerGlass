@@ -276,26 +276,31 @@ templ resourceActions(p AppProps, i int, res ResourceRow) {
 	}
 }
 
-// queryDialog runs SQL in database res, read-only unless asked, and opens
-// the run that shows its output. Without a recent proof it asks for an
-// authenticator code with it.
+// queryDialog runs SQL in database res, read-only unless asked (to whoever
+// may let it write), and opens the run that shows its output. Without a
+// recent proof it asks for an authenticator code with it.
 templ queryDialog(p AppProps, i int, res ResourceRow) {
 	@components.Dialog(resourceDialog(i, "query"), "Query "+res.Name) {
 		<form class="dialog-form" method="post" action={ templ.SafeURL(resourcePath(p.Name, "resources", res.Name, "query")) } autocomplete="off">
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<p class="modal-note">
-				psql runs the SQL in a throwaway container beside { res.Name }, as the app's own database user, and the run shows its output.
-				Every transaction is read-only unless you let it write: a guard against a slip, which the SQL itself can turn off, as it runs as the database's owner.
+				psql runs the SQL in a throwaway container beside { res.Name }, and the run shows its output.
+				It runs as the database's read-only role, which reads the app's tables and changes nothing (postgres 14 and newer; on older, as the owner, read-only by default, which the SQL itself can turn off).
+				if p.Actions.CanQueryWrite {
+					Letting it write runs it as the database's owner.
+				}
 				A line that begins with a backslash (a psql command) is refused. The audit log records the query by a fingerprint, not its text.
 			</p>
 			<label class="field">
 				<span class="label">SQL</span>
 				<textarea class="input" name="sql" rows="6" spellcheck="false" required></textarea>
 			</label>
-			<label class="check">
-				<input type="checkbox" name="write" value="yes"/>
-				<span>Let it write</span>
-			</label>
+			if p.Actions.CanQueryWrite {
+				<label class="check">
+					<input type="checkbox" name="write" value="yes"/>
+					<span>Let it write</span>
+				</label>
+			}
 			if p.Actions.ProvedUntil == "" {
 				<label class="field">
 					<span class="label">Authenticator code</span>

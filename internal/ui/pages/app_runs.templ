@@ -42,6 +42,8 @@ type RunView struct {
 	// shows it (on the Env page).
 	Query            bool
 	QueryFingerprint string
+	// QueryNeeds is the permission the query's SQL and output need.
+	QueryNeeds string
 	Hidden           string
 	ProofNeeded      bool
 }
@@ -179,7 +181,7 @@ templ RunPanel(p AppProps) {
 							if p.Run.QueryFingerprint != "" {
 								SQL fingerprint <code>{ p.Run.QueryFingerprint }</code>
 							} else {
-								<span class="cell-muted">Its SQL and output need the secrets.read permission.</span>
+								<span class="cell-muted">Its SQL and output need the { p.Run.QueryNeeds } permission.</span>
 							}
 						</td>
 					</tr>
