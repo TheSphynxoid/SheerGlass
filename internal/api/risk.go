@@ -1955,7 +1955,7 @@ func maskTargetRepos(v any) any {
 // never their values. On the public listener a save naming a server setting
 // is not held: SaveSettings refuses it whole, as an unknown key
 // (refuseHiddenOnPublic), and so must the gate before it.
-func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
+func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (risk Risk, err error) {
 	var body SettingsRequest
 	if !decodeBody(req, &body) || len(body.Values) == 0 {
 		return Risk{}, nil
@@ -1985,6 +1985,22 @@ func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest)
 	if dryRun(req) {
 		return r, nil // nothing is saved
 	}
+	// The tailnet's key is a masked field: a held save says where it goes.
+	defer func() {
+		if err != nil || !risk.Risky {
+			return
+		}
+		if _, ok := body.Values["tailnet.auth_key"]; !ok && body.Values["tailnet.control_url"] == nil {
+			return
+		}
+		var cur *settings.Snapshot
+		if snap, err := s.snapshot(ctx, s.settings.DefaultOrg()); err == nil {
+			cur = snap
+		}
+		if host := tailnetKeyHost(body.Values, cur); host != "" {
+			risk.Summary += "; the tailnet key goes to " + code(host)
+		}
+	}()
 	stops, err := s.stopsOfSave(ctx, a.Org, body.Values)
 	if err != nil {
 		return Risk{}, err

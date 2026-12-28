@@ -451,6 +451,85 @@ func validPublicMode(s string) error {
 
 // validPublicHostname accepts "" (no hostname) or a lowercase host name of
 // at least two labels.
+// validTailnetControlURL is "" (Tailscale's) or an https URL of a control
+// server: a host name or address, a port maybe, a path maybe, and no user,
+// query or fragment. A refusal never repeats the URL: it may hold a
+// password.
+func validTailnetControlURL(s string) error {
+	if s == "" {
+		return nil
+	}
+	const want = "must be an https:// URL of the control server, like https://headscale.example.net, with no user, query or fragment"
+	u, err := url.Parse(s)
+	if err != nil || len(s) > 255 || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery ||
+		u.Fragment != "" || strings.Contains(s, "#") || u.Hostname() == "" {
+		return errors.New(want)
+	}
+	h := u.Hostname()
+	if _, err := netip.ParseAddr(h); err != nil && validDomain(strings.ToLower(h)) != nil {
+		return errors.New(want)
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return errors.New(want)
+		}
+	}
+	return nil
+}
+
+// TailnetControlHost is the host (and port, when it names one) the
+// tailnet's key is sent to under controlURL, lowercase: Tailscale's for "".
+// It is what a hold shows of the server; "" for a URL that is none.
+func TailnetControlHost(controlURL string) string {
+	if controlURL == "" {
+		return DefaultTailnetControlHost
+	}
+	u, err := url.Parse(controlURL)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
+// TailnetControlServer is controlURL as the key's server compares: its
+// scheme, its host in lowercase and its path without a trailing slash.
+// Two URLs of one server are equal.
+func TailnetControlServer(controlURL string) string {
+	if controlURL == "" {
+		return "https://" + DefaultTailnetControlHost
+	}
+	u, err := url.Parse(controlURL)
+	if err != nil {
+		return controlURL
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/")
+}
+
+// validTailnetHostname is "" (sheerglass-<ingress node>) or one lowercase
+// DNS label, which the tailnet's MagicDNS names the node by.
+func validTailnetHostname(s string) error {
+	if s == "" || dnsLabelRe.MatchString(s) {
+		return nil
+	}
+	return fmt.Errorf("%q must be a lowercase DNS label, like sheerglass-box: letters, digits and hyphens, at most 63, not beginning or ending with a hyphen", s)
+}
+
+// validTailnetSubnet is an IPv4 /29 in a private range, written without
+// host bits: the pair network, sg-tailnet at .2 and its Caddy at .3, as an
+// app's pinned network is checked.
+func validTailnetSubnet(s string) error {
+	p, err := netip.ParsePrefix(s)
+	switch {
+	case err != nil || !p.Addr().Is4() || p.Bits() != 29:
+		return fmt.Errorf("%q must be an IPv4 /29, like %s", s, DefaultTailnetSubnet)
+	case p != p.Masked():
+		return fmt.Errorf("%q has host bits set: write %s", s, p.Masked())
+	case !spec.InPrivateIPv4(p):
+		return fmt.Errorf("%q is not in a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)", s)
+	}
+	return nil
+}
+
 func validPublicHostname(s string) error {
 	if s == "" {
 		return nil

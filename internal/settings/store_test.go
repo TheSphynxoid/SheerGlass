@@ -438,10 +438,10 @@ func TestImported(t *testing.T) {
 }
 
 func TestServerScopeIsIngressPublicTelemetryAndAutoPatch(t *testing.T) {
-	// withServerScope copies the Ingress, Telemetry and auto-patch parts; keep the
-	// registry's scopes in step with it.
+	// withServerScope copies the Ingress, Public, Tailnet, Telemetry and
+	// auto-patch parts; keep the registry's scopes in step with it.
 	for _, e := range All() {
-		server := e.Group == GroupIngress || e.Group == GroupPublic || e.Group == GroupTelemetry || e.Group == GroupCleanup || e.Key == "updates.auto_patch" || e.Key == "listen.plain_http" ||
+		server := e.Group == GroupIngress || e.Group == GroupPublic || e.Group == GroupTailnet || e.Group == GroupTelemetry || e.Group == GroupCleanup || e.Key == "updates.auto_patch" || e.Key == "listen.plain_http" ||
 			e.Key == "notify.allowed_private_hosts"
 		if (e.Scope == ScopeServer) != server {
 			t.Errorf("%s: scope %s in group %s", e.Key, e.Scope, e.Group)

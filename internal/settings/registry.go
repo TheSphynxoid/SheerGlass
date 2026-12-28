@@ -23,6 +23,7 @@ const (
 	GroupCloudflare Group = "cloudflare"
 	GroupIngress    Group = "ingress"
 	GroupPublic     Group = "public"
+	GroupTailnet    Group = "tailnet"
 	GroupBackups    Group = "backups"
 	GroupNotify     Group = "notifications"
 	GroupCleanup    Group = "cleanup"
@@ -35,6 +36,7 @@ var groupTitles = map[Group]string{
 	GroupCloudflare: "Cloudflare",
 	GroupIngress:    "Ingress",
 	GroupPublic:     "Public entry",
+	GroupTailnet:    "Tailnet",
 	GroupBackups:    "Backups",
 	GroupNotify:     "Notifications",
 	GroupCleanup:    "Cleanup",
@@ -412,6 +414,42 @@ var registry = []Entry{
 			"It is kept in the vault and can be replaced but never shown or cleared; saving it recreates that container.",
 	}, "", validSecret, func(s *Snapshot, v string) { s.Public.DNS01TokenSet = true }),
 
+	// Tailnet.
+	def(Entry{
+		Key: "tailnet.auth_key", Title: "Tailnet auth key", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "secret", Secret: true, Default: "", VaultName: TailnetAuthKeyVault,
+		Explain: "The key the box's tailnet node joins your tailnet with, once: a tagged, pre-approved, single-use auth key " +
+			"made in the tailnet's admin (or `headscale preauthkeys create --tags tag:<name>`), whose tag the tailnet's policy " +
+			"lets your people reach on port 443 alone. It is given only to the tailnet node's container and sent only to " +
+			"tailnet.control_url's server: changing that server needs a new key in the same save. " +
+			"It is kept in the vault and can be replaced but never shown.",
+	}, "", validSecret, func(s *Snapshot, v string) { s.Tailnet.AuthKeySet = true }),
+	def(Entry{
+		Key: "tailnet.control_url", Title: "Tailnet control server", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: "", Example: "https://headscale.example.net",
+		Explain: "The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. " +
+			"Empty is Tailscale's own (" + DefaultTailnetControlHost + "). The auth key was made for one server: " +
+			"changing this needs tailnet.auth_key again in the same save.",
+	}, "", validTailnetControlURL, func(s *Snapshot, v string) { s.Tailnet.ControlURL = v }),
+	def(Entry{
+		Key: "tailnet.image", Title: "Tailnet image", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: DefaultTailnetImage, Example: DefaultTailnetImage,
+		Explain: "The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. " +
+			"Changing it restarts that node, which stops the tailnet's routes for a few seconds.",
+	}, "", validImage, func(s *Snapshot, v string) { s.Tailnet.Image = v }),
+	def(Entry{
+		Key: "tailnet.hostname", Title: "Tailnet host name", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: "", Example: "sheerglass-box",
+		Explain: "The name the box's tailnet node takes in the tailnet, a lowercase DNS label. " +
+			"Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-.",
+	}, "", validTailnetHostname, func(s *Snapshot, v string) { s.Tailnet.Hostname = v }),
+	def(Entry{
+		Key: "tailnet.subnet", Title: "Tailnet subnet", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "string", Default: DefaultTailnetSubnet, Example: DefaultTailnetSubnet,
+		Explain: "The private IPv4 /29 of the Docker network between the box's tailnet node and its Caddy, on the ingress node. " +
+			"It must not overlap ingress.edge_subnet, and no app may pin a network over it.",
+	}, "", validTailnetSubnet, func(s *Snapshot, v string) { s.Tailnet.Subnet = v }),
+
 	// Backups.
 	keptIfStored(def(Entry{
 		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
@@ -629,7 +667,7 @@ func GroupKeys(g Group) []string {
 
 // Groups returns every group in display order.
 func Groups() []Group {
-	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
+	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupTailnet, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
 }
 
 // defaultJSON is e's default as JSON, decoded afresh for each snapshot so

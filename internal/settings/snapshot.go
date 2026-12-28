@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -49,6 +50,30 @@ type Public struct {
 	DNS01TokenSet bool
 }
 
+// TailnetAuthKeyVault is the platform vault name of tailnet.auth_key.
+const TailnetAuthKeyVault = "TAILNET_AUTH_KEY"
+
+// The tailnet defaults: the image Task 0's spike ran (stable 1.104.7),
+// pinned by its digest, and the pair network's /29 beside sg-edge's
+// default range.
+const (
+	DefaultTailnetImage  = "tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"
+	DefaultTailnetSubnet = "10.254.253.0/29"
+	// DefaultTailnetControlHost is where the key goes with no
+	// tailnet.control_url: Tailscale's control server.
+	DefaultTailnetControlHost = "controlplane.tailscale.com"
+)
+
+// Tailnet is the box's tailnet node (the tailnet.* keys): the server its
+// key was made for (ControlURL, "" for Tailscale's), the image, the name it
+// takes ("" for sheerglass-<ingress node>) and its pair network's range.
+// The key stays in the vault (TailnetAuthKeyVault); AuthKeySet says
+// whether it is there.
+type Tailnet struct {
+	AuthKeySet                          bool
+	ControlURL, Image, Hostname, Subnet string
+}
+
 // The values of smtp.tls.
 const (
 	SMTPStartTLS = "starttls"
@@ -86,6 +111,7 @@ type Snapshot struct {
 	Cloudflare       Cloudflare
 	Ingress          config.IngressConf
 	Public           Public
+	Tailnet          Tailnet
 	Sizes            map[string]config.Size
 	Backup           config.BackupConf
 	// Telemetry.Node is "" while telemetry is off (the rest of the code
@@ -265,6 +291,12 @@ func (s *Snapshot) Check() error {
 		if s.Public.Mode == PublicDirect && stockCaddyImage(s.Ingress.CaddyImage) {
 			errs = append(errs, fmt.Errorf("public.dns01: ingress.caddy_image %q is the stock Caddy image, which has no Cloudflare DNS module; "+
 				"build one with it (xcaddy build --with github.com/caddy-dns/cloudflare) and set ingress.caddy_image to it", s.Ingress.CaddyImage))
+		}
+	}
+	if p, err := netip.ParsePrefix(s.Tailnet.Subnet); err == nil {
+		if edge, err := netip.ParsePrefix(s.Ingress.EdgeSubnet); err == nil && p.Overlaps(edge) {
+			errs = append(errs, fmt.Errorf("tailnet.subnet: %s overlaps ingress.edge_subnet %s; the tailnet pair's network needs a range of its own",
+				s.Tailnet.Subnet, s.Ingress.EdgeSubnet))
 		}
 	}
 	if s.TelemetryEnabled {

@@ -5247,6 +5247,56 @@ A Cloudflare API token for the certificate's DNS challenge (public.dns01), with 
 
 System setting: an operator saves it.
 
+### Tailnet
+
+#### `tailnet.auth_key`
+
+Tailnet auth key. Type: secret. Default: secret, set-only. Scope: server. Applies: recompose.
+
+The key the box's tailnet node joins your tailnet with, once: a tagged, pre-approved, single-use auth key made in the tailnet's admin (or `headscale preauthkeys create --tags tag:<name>`), whose tag the tailnet's policy lets your people reach on port 443 alone. It is given only to the tailnet node's container and sent only to tailnet.control_url's server: changing that server needs a new key in the same save. It is kept in the vault and can be replaced but never shown.
+
+System setting: an operator saves it.
+
+#### `tailnet.control_url`
+
+Tailnet control server. Type: string. Default: `""`. Scope: server. Applies: recompose.
+
+The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. Empty is Tailscale's own (controlplane.tailscale.com). The auth key was made for one server: changing this needs tailnet.auth_key again in the same save.
+
+System setting: an operator saves it.
+
+Example: `https://headscale.example.net`
+
+#### `tailnet.image`
+
+Tailnet image. Type: string. Default: `"tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"`. Scope: server. Applies: recompose.
+
+The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. Changing it restarts that node, which stops the tailnet's routes for a few seconds.
+
+System setting: an operator saves it.
+
+Example: `tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4`
+
+#### `tailnet.hostname`
+
+Tailnet host name. Type: string. Default: `""`. Scope: server. Applies: recompose.
+
+The name the box's tailnet node takes in the tailnet, a lowercase DNS label. Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-.
+
+System setting: an operator saves it.
+
+Example: `sheerglass-box`
+
+#### `tailnet.subnet`
+
+Tailnet subnet. Type: string. Default: `"10.254.253.0/29"`. Scope: server. Applies: recompose.
+
+The private IPv4 /29 of the Docker network between the box's tailnet node and its Caddy, on the ingress node. It must not overlap ingress.edge_subnet, and no app may pin a network over it.
+
+System setting: an operator saves it.
+
+Example: `10.254.253.0/29`
+
 ### Backups
 
 #### `backup.schedule`

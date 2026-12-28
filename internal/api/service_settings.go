@@ -171,6 +171,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := checkPullToken(req.Values, cur, proposed); err != nil {
 		return SettingsResult{}, err
 	}
+	if err := checkTailnetKey(req.Values, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
 	if _, ok := req.Values["ingress.edge_subnet"]; ok && s.publicListen != "" {
 		if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
 			return SettingsResult{}, serviceErr(KindInvalid,
@@ -264,6 +267,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 			return err
 		}
 		if err := checkPullToken(req.Values, old, proposed); err != nil {
+			return err
+		}
+		if err := checkTailnetKey(req.Values, old, proposed); err != nil {
 			return err
 		}
 		if crossesBoundary(req.Values) {
@@ -755,6 +761,9 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		return s.applyRecompose(ctx, org, "ingress.node", old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
 	case settings.GroupPublic:
 		return s.applyPublic(ctx, org, old, cur, dryRun)
+	case settings.GroupTailnet:
+		// The tailnet pair runs on the ingress node.
+		return s.applyRecompose(ctx, org, "ingress.node", old, cur, []string{cur.Ingress.Node}, dryRun)
 	case settings.GroupTelemetry:
 		return s.applyRecompose(ctx, org, "telemetry.node", old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
 	}

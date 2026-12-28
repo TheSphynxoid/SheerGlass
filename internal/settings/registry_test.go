@@ -116,7 +116,7 @@ func TestRegistryComplete(t *testing.T) {
 	if len(inGroups) != len(seen) {
 		t.Errorf("GroupKeys lists %d keys, All has %d", len(inGroups), len(seen))
 	}
-	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
+	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupTailnet, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
 	if !reflect.DeepEqual(groups, want) {
 		t.Errorf("Groups() = %v, want %v", groups, want)
 	}
@@ -196,6 +196,11 @@ func TestRegistryShape(t *testing.T) {
 		"public.nodes":                      {"bool", GroupPublic, ScopeServer, ApplyRecompose},
 		"public.dns01":                      {"bool", GroupPublic, ScopeServer, ApplyRecompose},
 		"public.dns01_token":                {"secret", GroupPublic, ScopeServer, ApplyRecompose},
+		"tailnet.auth_key":                  {"secret", GroupTailnet, ScopeServer, ApplyRecompose},
+		"tailnet.control_url":               {"string", GroupTailnet, ScopeServer, ApplyRecompose},
+		"tailnet.image":                     {"string", GroupTailnet, ScopeServer, ApplyRecompose},
+		"tailnet.hostname":                  {"string", GroupTailnet, ScopeServer, ApplyRecompose},
+		"tailnet.subnet":                    {"string", GroupTailnet, ScopeServer, ApplyRecompose},
 		"backup.schedule":                   {"string", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.targets":                    {"list", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.self_target":                {"string", GroupBackups, ScopeOrg, ApplyReschedule},

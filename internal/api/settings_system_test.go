@@ -73,6 +73,11 @@ var systemValues = map[string]any{
 	"smtp.password":         "cf-t0ken",
 	"smtp.from":             "notify@example.net",
 	"smtp.tls":              "starttls",
+	"tailnet.auth_key":      "cf-t0ken",
+	"tailnet.control_url":   "https://headscale.example.net",
+	"tailnet.image":         "tailscale/tailscale:v1.104.7",
+	"tailnet.hostname":      "sheerglass-box",
+	"tailnet.subnet":        "10.254.252.0/29",
 }
 
 func TestSystemSettingsNeedOperator(t *testing.T) {

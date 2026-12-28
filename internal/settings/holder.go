@@ -98,6 +98,7 @@ func withServerScope(s, def *Snapshot) *Snapshot {
 	c := *s
 	c.Ingress = def.Ingress
 	c.Public = def.Public
+	c.Tailnet = def.Tailnet
 	c.Telemetry = def.Telemetry
 	c.TelemetryEnabled = def.TelemetryEnabled
 	c.AutoPatchUpdates = def.AutoPatchUpdates

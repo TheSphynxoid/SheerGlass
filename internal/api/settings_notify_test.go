@@ -298,6 +298,7 @@ func TestEverySecretSettingHasItsDestinationChecked(t *testing.T) {
 		"registry.pull_token":  "checkPullToken: needed again when its registry host or user changes",
 		"cloudflare.api_token": "sent to Cloudflare's own address only, which is no setting",
 		"public.dns01_token":   "sent to the DNS provider's own address only, which is no setting",
+		"tailnet.auth_key":     "checkTailnetKey: needed again when its control server (tailnet.control_url) changes",
 	}
 	for _, e := range settings.All() {
 		if e.Secret != (how[e.Key] != "") {

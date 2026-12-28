@@ -23,6 +23,21 @@ var (
 	tailscaleV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
 
+// InPrivateIPv4 reports whether p is an IPv4 range within one of the
+// private ranges a pin may take (10.0.0.0/8, 172.16.0.0/12,
+// 192.168.0.0/16).
+func InPrivateIPv4(p netip.Prefix) bool {
+	if !p.IsValid() || !p.Addr().Is4() {
+		return false
+	}
+	for _, r := range privateV4 {
+		if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
 // Widest pins: a Docker default pool is a /16; IPv6 takes a /48 at most.
 const (
 	widestV4 = 16

@@ -649,6 +649,14 @@ func TestHoldShowsMaskedDestination(t *testing.T) {
 	if err != nil || r.Summary != "add a notification channel `ops`, sending to `slack`" {
 		t.Errorf("slack: %q, %v", r.Summary, err)
 	}
+	// A setting whose secret is sent to the server another setting names:
+	// the held save says that server's host, never the secret.
+	r, err = f.srv.Service().assessRisk(context.Background(), a, "SaveSettings", HeldRequest{Method: "PUT",
+		Body: json.RawMessage(`{"values":{"tailnet.auth_key":"tskey-t0ken","tailnet.control_url":"https://Dest.example.net/hs"}}`)})
+	if err != nil || !slices.Contains(r.SecretFields, "values.tailnet.auth_key") || !strings.Contains(holdSummary(r), "`dest.example.net`") ||
+		strings.Contains(holdSummary(r), "t0ken") {
+		t.Errorf("tailnet key: %q, %v, %v", holdSummary(r), r.SecretFields, err)
+	}
 }
 
 // A summary says what will happen in words and never carries a value of a
