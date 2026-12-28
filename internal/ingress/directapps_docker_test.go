@@ -212,12 +212,14 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 	testwait.For(t, "sg-caddypublic serving its hostname", func() bool {
 		return r.send(r.visitorName(), r.direct(directPanel)).Status == http.StatusNotFound
 	})
+	before := r.running(r.publicName(), r.caddy, r.upstream)
 	events := r.apply(r.directAssignment(routes, true))
 	for _, ev := range events {
 		if (strings.Contains(ev, r.publicName()) || strings.Contains(ev, r.caddy)) && !strings.Contains(ev, "wrote file") {
 			t.Errorf("serving app domains touched a Caddy's container: %q", ev)
 		}
 	}
+	r.keptRunning("serving the app domains", before)
 	r.waitDirect(app)
 	// The two Caddys reload apart: until sg-caddy's own reload, it takes
 	// sg-caddypublic for the client (and an ips entry admits nobody).
@@ -265,6 +267,52 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 	testwait.For(t, app+" no longer served by sg-caddypublic", func() bool {
 		return r.send(r.visitorName(), r.direct(app)).Status != http.StatusOK
 	})
+	r.keptRunning("taking the app domains away", before)
+}
+
+// A list turned on, changed and turned off on an app domain direct mode
+// serves: both Caddys reload, and neither they nor the app are recreated
+// or restarted.
+func TestDirectListOnChangeOffRecreatesNothing(t *testing.T) {
+	r := newRig(t)
+	const app = "app.example.test"
+	own := netip.PrefixFrom(r.visitorAddr(), 32).String()
+	r.startDirect(r.route(app))
+	r.waitDirect(app)
+	before := r.running(r.publicName(), r.caddy, r.upstream)
+	steps := []struct {
+		name          string
+		route         ingress.Route
+		admit, refuse []allowReq
+	}{
+		{"on", r.gated(app, spec.AllowEntry{IPs: []string{own}}),
+			[]allowReq{r.direct(app)}, nil},
+		{"changed", r.gated(app, spec.AllowEntry{IPs: []string{insideRange}}, spec.AllowEntry{Token: "GATE"}),
+			[]allowReq{r.direct(app, bearer(gate))}, []allowReq{r.direct(app)}},
+		{"off", r.route(app), []allowReq{r.direct(app)}, nil},
+	}
+	for _, s := range steps {
+		events := r.apply(r.directAssignment([]ingress.Route{r.route("open.example.test"), s.route}, true))
+		for _, ev := range events {
+			if (strings.Contains(ev, r.publicName()) || strings.Contains(ev, r.caddy) || strings.Contains(ev, r.upstream)) && !strings.Contains(ev, "wrote file") {
+				t.Errorf("the list %s touched a container: %q", s.name, ev)
+			}
+		}
+		testwait.For(t, "the list "+s.name+" through sg-caddypublic", func() bool {
+			for _, q := range s.admit {
+				if r.send(r.visitorName(), q).Status != http.StatusOK {
+					return false
+				}
+			}
+			for _, q := range s.refuse {
+				if !isForbidden(r.send(r.visitorName(), q)) {
+					return false
+				}
+			}
+			return true
+		})
+		r.keptRunning("the list "+s.name, before)
+	}
 }
 
 // Through the hop, an ips entry admits by the visitor's own address (the

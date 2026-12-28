@@ -87,6 +87,7 @@ func TestRouteReachesTheHostPort(t *testing.T) {
 	port := r.port + 2
 	r.listenOnHost(netip.AddrPortFrom(r.inspectedGateway(), uint16(port)))
 	closed := ingress.HostRoutes(&spec.App{Routes: map[string]spec.HostRoute{"x": {Domain: "closed.example.test", Port: port}}}, netip.Addr{})
+	before := r.running(r.caddy, r.upstream)
 	r.apply(r.assignment([]ingress.Route{r.route("open.example.test"), r.hostRoute("back.example.test", port), closed[0].Route}))
 	testwait.For(t, "the route to the host", func() bool {
 		resp := r.send(r.clientName, r.atHost("back.example.test", inside))
@@ -95,6 +96,13 @@ func TestRouteReachesTheHostPort(t *testing.T) {
 	if resp := r.send(r.clientName, r.atHost("closed.example.test", inside)); !isForbidden(resp) {
 		t.Errorf("a route without a gateway: %+v, want the fixed 403", resp)
 	}
+	r.keptRunning("routes added", before)
+	// Taken away again: a reload, and the host is no longer reached.
+	r.apply(r.assignment([]ingress.Route{r.route("open.example.test")}))
+	testwait.For(t, "the route to the host taken away", func() bool {
+		return r.send(r.clientName, r.atHost("back.example.test", inside)).Body != hostBody
+	})
+	r.keptRunning("routes removed", before)
 }
 
 // A route's list stands in front of the host as a service's does: a request

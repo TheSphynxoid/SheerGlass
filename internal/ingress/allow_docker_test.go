@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -915,18 +916,40 @@ func runOutage(arg string) int {
 	return 0
 }
 
-// listOnChangeOff turns a list on, changes it and turns it off on
-// b.example.test: sg-caddy reloads each time and is never recreated or
-// restarted.
-func (r *rig) listOnChangeOff(t *testing.T) {
-	inspect := func() (string, string) {
-		c, err := r.cli.ContainerInspect(r.ctx, r.caddy, client.ContainerInspectOptions{})
+// running is each named container's id and start time, as Docker has them.
+func (r *rig) running(names ...string) map[string]string {
+	r.t.Helper()
+	out := map[string]string{}
+	for _, n := range names {
+		c, err := r.cli.ContainerInspect(r.ctx, n, client.ContainerInspectOptions{})
 		if err != nil {
-			t.Fatal(err)
+			r.t.Fatal(err)
 		}
-		return c.Container.ID, c.Container.State.StartedAt
+		if !c.Container.State.Running {
+			r.t.Errorf("%s is not running", n)
+		}
+		out[n] = c.Container.ID + " " + c.Container.State.StartedAt
 	}
-	id, started := inspect()
+	return out
+}
+
+// keptRunning fails unless every container of before (running's) is the
+// one that ran then, started when it was: neither recreated nor restarted.
+func (r *rig) keptRunning(what string, before map[string]string) {
+	r.t.Helper()
+	now := r.running(slices.Collect(maps.Keys(before))...)
+	for n, was := range before {
+		if now[n] != was {
+			r.t.Errorf("%s: %s was recreated or restarted: %s, was %s", what, n, now[n], was)
+		}
+	}
+}
+
+// listOnChangeOff turns a list on, changes it and turns it off on
+// b.example.test: sg-caddy reloads each time, and neither it nor the app
+// is ever recreated or restarted.
+func (r *rig) listOnChangeOff(t *testing.T) {
+	before := r.running(r.caddy, r.upstream)
 	steps := []struct {
 		name   string
 		route  ingress.Route
@@ -963,7 +986,5 @@ func (r *rig) listOnChangeOff(t *testing.T) {
 			return true
 		})
 	}
-	if nid, nstarted := inspect(); nid != id || nstarted != started {
-		t.Errorf("sg-caddy was recreated or restarted: %s %s, was %s %s", nid, nstarted, id, started)
-	}
+	r.keptRunning("the list on, changed and off", before)
 }
