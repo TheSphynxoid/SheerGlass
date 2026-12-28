@@ -204,19 +204,39 @@ func TestRouteApprovalNamesThePort(t *testing.T) {
 			"route `admin` reaches port `9200` of the ingress host at `admin.example.com`, for requests from `203.0.113.0/24`",
 			"route `back` stays on port `9100` of the ingress host at `back.example.com`, for everybody"}},
 		"moved": {routedSpec("back.example.com", 9300), []string{"deploy `office`",
-			"route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host"}},
+			"route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host, for everybody"}},
+		"moved behind a list": {routedSpec("back.example.com", 9300) + "    allow:\n      - ips: [203.0.113.0/24]\n", []string{"deploy `office`",
+			"route `back`: " + cutOff,
+			"route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host, for requests from `203.0.113.0/24`"}},
 		"another domain": {routedSpec("rear.example.com", 9100), []string{"deploy `office`",
-			"route `back` domain changes from `back.example.com` to `rear.example.com`"}},
+			"route `back` domain changes from `back.example.com` to `rear.example.com`, at port `9100` of the ingress host, for everybody"}},
+		"another domain and port": {routedSpec("rear.example.com", 9300), []string{"deploy `office`",
+			"route `back` at `rear.example.com` moves from port `9100` to port `9300` of the ingress host, for everybody",
+			"route `back` domain changes from `back.example.com` to `rear.example.com`, at port `9300` of the ingress host, for everybody"}},
 		"taken away": {"name: office\nservices: {}\n", []string{"deploy `office`",
-			"route `back` to port `9100` goes, and its domain `back.example.com`"}},
+			"route `back` to port `9100` of the ingress host goes, and its domain `back.example.com`, which admitted everybody"}},
 		"a list": {routedSpec("back.example.com", 9100) + "    allow:\n      - ips: [203.0.113.0/24]\n", []string{"deploy `office`",
 			"route `back`: " + cutOff,
 			"route `back` stays on port `9100` of the ingress host at `back.example.com`, for requests from `203.0.113.0/24`"}},
 	} {
 		r := deploy(c.spec)
-		if got := strings.Split(holdSummary(r), "\n"); !r.Risky || !slices.Equal(got, c.want) {
+		got := strings.Split(holdSummary(r), "\n")
+		if !r.Risky || !slices.Equal(got, c.want) {
 			t.Errorf("%s: risky %v\n%s\nwant\n%s", what, r.Risky, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
 		}
+		// Each line of a route names its domain, the port of the ingress
+		// host and who reaches it, whatever the change.
+		for _, l := range got[1:] {
+			if strings.HasPrefix(l, "route `") && !strings.Contains(l, "`: ") &&
+				(!strings.Contains(l, " port `9") || !strings.Contains(l, ".example.com`") || !strings.Contains(l, "for ") && !strings.Contains(l, "admitted ")) {
+				t.Errorf("%s: a route's line leaves out its domain, port or list: %s", what, l)
+			}
+		}
+	}	// A stored spec that can't be read: what goes can't be told, a route
+	// among it.
+	damageSpecOf(t, f, org, "office")
+	if r := deploy("name: office\nservices: {}\n"); !strings.Contains(holdSummary(r), "can't be told (a volume, a database, a service, a route)") {
+		t.Errorf("an unreadable stored spec:\n%s", holdSummary(r))
 	}
 }
 
@@ -383,8 +403,8 @@ func TestDeployWarnsWhatOpensAndCloses(t *testing.T) {
 	for _, c := range []struct{ spec, want string }{
 		{routedSpec("back.example.com", 9100) + "  admin:\n    domain: admin.example.com\n    port: 9200\n",
 			"app office: route `admin` reaches port `9200` of the ingress host at `admin.example.com`, for everybody"},
-		{routedSpec("back.example.com", 9300), "app office: route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host"},
-		{"name: office\nservices: {}\n", "app office: route `back` to port `9300` goes, and its domain `back.example.com`"},
+		{routedSpec("back.example.com", 9300), "app office: route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host, for everybody"},
+		{"name: office\nservices: {}\n", "app office: route `back` to port `9300` of the ingress host goes, and its domain `back.example.com`, which admitted everybody"},
 	} {
 		resp, err := svc.Deploy(ctx, op, "office", DeployRequest{Spec: c.spec})
 		if err != nil {

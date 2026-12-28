@@ -574,7 +574,8 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   on a service that is served), `` `web`: no longer admits ... ``,
   `` `web`: admits ... `` or `` `web`: opens it to everybody ... ``, and
   each route added, moved, served on another domain or taken away, with
-  its domain and the port of the ingress host. An agent's deploy that
+  its domain, the port of the ingress host and who reaches it (its list,
+  or everybody). An agent's deploy that
   changes a list or a route is held, and its approval says the same lines,
   what is lost first. `deploy.start` in the audit log keeps them: `access`
   (per service, or per `route`: `opens`, `closes`, and `allow`, the list

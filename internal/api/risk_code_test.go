@@ -226,7 +226,7 @@ func TestAgentDeployChangingExposureOrScheduleIsHeld(t *testing.T) {
 	for what, c := range map[string]struct{ spec, says string }{
 		"added": {routedSpec("back.example.com", 9100) + "  admin:\n    domain: admin.example.com\n    port: 9200\n",
 			"route `admin` reaches port `9200` of the ingress host at `admin.example.com`, for everybody"},
-		"taken away": {"name: office\nservices: {}\n", "route `back` to port `9100` goes, and its domain `back.example.com`"},
+		"taken away": {"name: office\nservices: {}\n", "route `back` to port `9100` of the ingress host goes, and its domain `back.example.com`, which admitted everybody"},
 		"moved":      {routedSpec("back.example.com", 9300), "route `back` at `back.example.com` moves from port `9100` to port `9300` of the ingress host"},
 	} {
 		r := assess(t, g, op, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", pathOf("app", "office"), nil, DeployRequest{Spec: c.spec}))

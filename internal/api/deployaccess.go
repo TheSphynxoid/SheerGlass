@@ -120,7 +120,9 @@ func deployAccess(prev, next *spec.App, known bool) ([]listChange, []routeChange
 
 // accessLines are the lines that say access and routes: lost, what is cut off
 // or no longer reached (closes, then routes taken away or moved); added, the
-// routes added; and opened, what a list newly admits. Every name is code.
+// routes added; and opened, what a list newly admits. Every name is code, and
+// each route's line names its domain, the port of the ingress host and who
+// reaches it, whatever the change.
 func accessLines(access []listChange, routes []routeChange) (lost, added, opened []string) {
 	for _, c := range access {
 		if c.unknown {
@@ -138,11 +140,14 @@ func accessLines(access []listChange, routes []routeChange) (lost, added, opened
 	for _, r := range routes {
 		switch r.change {
 		case routeRemoved:
-			lost = append(lost, fmt.Sprintf("route %s to port %s goes, and its domain %s", code(r.name), portText(r.was.Port), codeHost(r.was.Domain)))
+			lost = append(lost, fmt.Sprintf("route %s to port %s of the ingress host goes, and its domain %s, which admitted %s",
+				code(r.name), portText(r.was.Port), codeHost(r.was.Domain), spec.DescribeAllow(r.was.Allow)))
 		case routePort:
-			lost = append(lost, fmt.Sprintf("route %s at %s moves from port %s to port %s of the ingress host", code(r.name), codeHost(r.to.Domain), portText(r.was.Port), portText(r.to.Port)))
+			lost = append(lost, fmt.Sprintf("route %s at %s moves from port %s to port %s of the ingress host, for %s",
+				code(r.name), codeHost(r.to.Domain), portText(r.was.Port), portText(r.to.Port), spec.DescribeAllow(r.to.Allow)))
 		case routeDomain:
-			lost = append(lost, fmt.Sprintf("route %s domain changes from %s to %s", code(r.name), codeHost(r.was.Domain), codeHost(r.to.Domain)))
+			lost = append(lost, fmt.Sprintf("route %s domain changes from %s to %s, at port %s of the ingress host, for %s",
+				code(r.name), codeHost(r.was.Domain), codeHost(r.to.Domain), portText(r.to.Port), spec.DescribeAllow(r.to.Allow)))
 		case routeAdded:
 			added = append(added, fmt.Sprintf("route %s reaches port %s of the ingress host at %s, for %s", code(r.name), portText(r.to.Port), codeHost(r.to.Domain), spec.DescribeAllow(r.to.Allow)))
 		}

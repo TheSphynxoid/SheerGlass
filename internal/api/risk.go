@@ -600,7 +600,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	var lost []string
 	res := resourceChanges(pl.prev, next)
 	if pl.unread {
-		lost = append(lost, "its stored spec can't be read, so what this removes or changes can't be told (a volume, a database, a service)")
+		lost = append(lost, "its stored spec can't be read, so what this removes or changes can't be told (a volume, a database, a service, a route)")
 	}
 	lost = append(lost, slices.Concat(res.databases, res.volumes)...)
 	gone := 0
