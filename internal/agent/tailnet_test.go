@@ -688,3 +688,39 @@ func TestReportTellsTheTailnet(t *testing.T) {
 		}
 	}
 }
+
+// A tailscaled that doesn't answer holds at most tailnetMaxAsks of the
+// checks in flight: the next tailnet check is refused at once without
+// asking, and a token check of the public edge is answered meanwhile.
+func TestTailnetAsksAreBounded(t *testing.T) {
+	f := newFakeLocalAPI(t)
+	f.set(func(f *fakeLocalAPI) { f.whois[aliceV4.String()] = alice().json() })
+	v, _, clk := newTailnetVerifier(t, tailnetTable(), f)
+	wantCode(t, v, "alice", tailReq(aliceV4, nil), 200)
+	asked := make(chan string, tailnetMaxAsks+1)
+	f.set(func(f *fakeLocalAPI) { f.hang, f.asked = true, asked })
+	defer f.set(func(f *fakeLocalAPI) { f.hang, f.asked = false, nil })
+	mark := clk.Mark()
+	got := make(chan int, tailnetMaxAsks)
+	for range tailnetMaxAsks {
+		go func() { got <- code(v, tailReq(aliceV4, nil)) }()
+	}
+	for range tailnetMaxAsks {
+		<-asked
+	}
+	n := f.whoisCalls()
+	wantCode(t, v, "one more", tailReq(aliceV4, nil), 403)
+	if f.whoisCalls() != n {
+		t.Error("a check past the bound asked tailscaled")
+	}
+	wantCode(t, v, "a token of the public edge", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 200)
+	clk.BlockUntilNew(mark, tailnetMaxAsks)
+	clk.Advance(verifyDeadline)
+	for range tailnetMaxAsks {
+		if c := <-got; c != 403 {
+			t.Errorf("a check that waited for tailscaled: %d", c)
+		}
+	}
+	f.set(func(f *fakeLocalAPI) { f.hang = false })
+	wantCode(t, v, "alice, once it answers", tailReq(aliceV4, nil), 200)
+}

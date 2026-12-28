@@ -159,6 +159,7 @@ type Verifier struct {
 	// answers again.
 	tailnet     atomic.Pointer[tailnetSource]
 	tailnetSaid atomic.Bool
+	tailnetAsks chan struct{} // the checks asking tailscaled (tailnetMaxAsks)
 
 	// inCheck, when set, runs while a check holds its slot (tests).
 	inCheck func()
@@ -234,7 +235,8 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 	if peers == nil {
 		peers = noPeers{}
 	}
-	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns}
+	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns,
+		tailnetAsks: make(chan struct{}, tailnetMaxAsks)}
 	v.known.Store(&peerAddrs{})
 	return v
 }

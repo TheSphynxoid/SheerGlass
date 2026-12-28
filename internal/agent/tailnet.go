@@ -55,6 +55,11 @@ const (
 	tailnetSelfFor = 30 * time.Second
 	// tailnetRetryAfter is how long a Self that failed is not asked again.
 	tailnetRetryAfter = time.Second
+	// tailnetMaxAsks bounds the checks that ask tailscaled at once, a
+	// quarter of verifyMaxInFlight: one that does not answer holds no more
+	// of the verifier's checks than these, and the public edge's tokens are
+	// answered meanwhile. A check past them is refused without asking.
+	tailnetMaxAsks = 16
 )
 
 // tailnetStates are the words of a device's state the report may carry,
@@ -427,8 +432,16 @@ func (c *tailnetCheck) holds(tags []string) bool {
 	return slices.ContainsFunc(c.tags, func(t string) bool { return slices.Contains(tags, t) })
 }
 
-// ask asks Self, then WhoIs, and keeps whether the device is a member.
+// ask asks Self, then WhoIs, and keeps whether the device is a member,
+// within tailnetMaxAsks.
 func (c *tailnetCheck) ask() {
+	select {
+	case c.v.tailnetAsks <- struct{}{}:
+		defer func() { <-c.v.tailnetAsks }()
+	default:
+		c.failed = true
+		return
+	}
 	var ctx context.Context
 	ctx, c.cancel = c.v.withDeadline(c.req)
 	self, ok := c.src.selfFor(ctx)
