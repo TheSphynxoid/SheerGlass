@@ -279,8 +279,9 @@ func tokenValueRefusal(place, name, v string) string {
 }
 
 // needsVerifier reports whether a's lists have an entry the verifier
-// decides: one with a token.
-func needsVerifier(a *spec.App) bool { return len(gateTokens(a)) > 0 }
+// decides: one with a token, or one with tailnet (sg-caddytailnet asks the
+// verifier, at sg-edge's gateway as sg-caddy does, of every tailnet entry).
+func needsVerifier(a *spec.App) bool { return a != nil && (len(gateTokens(a)) > 0 || a.UsesTailnet()) }
 
 // gateEntries are the verifier's entries of a, app's spec as deployed:
 // for each exposed domain (the route id), each token entry of its list
@@ -297,8 +298,8 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 			if en.Token == "" {
 				continue
 			}
-			// A tailnet entry's token is checked as any (publicGateEntry
-			// makes it no entry of the public edge's).
+			// A tailnet entry's token is checked as any (gateEntry makes it
+			// the tailnet edge's entry, never the public edge's).
 			v, err := s.vault.Resolve(ctx, sc, app, en.Token)
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, errDeployInvalid{missingTokenRefusal(ownerOf(e), i, app)}
@@ -309,7 +310,7 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 			if msg := tokenValueRefusal(ownerOf(e).place(), en.Token, v); msg != "" {
 				return nil, errDeployInvalid{msg}
 			}
-			if ve, ok := publicGateEntry(e.Route.Domain, en, key, v); ok {
+			if ve, ok := gateEntry(e.Route.Domain, en, key, v); ok {
 				out[e.Route.Domain] = append(out[e.Route.Domain], ve)
 			}
 		}
@@ -317,21 +318,27 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 	return out, nil
 }
 
-// publicGateEntry is the public edge's verifier entry of en, a token entry
-// of route's list, whose token's value is v, under key: marked Public, and
-// named by its secret. It is the only maker of an app's entries (a deploy's,
-// a token's set or deletion, a key's replacement). An entry with tailnet,
-// or with no token, makes none: a tailnet entry's token admits only on the
-// tailnet, whose edge has no verifier entries yet (it closes the list).
-func publicGateEntry(route string, en spec.AllowEntry, key []byte, v string) (model.VerifyEntry, bool) {
-	if en.Token == "" || en.Tailnet {
+// gateEntry is the verifier's entry of en, a token entry of route's list,
+// whose token's value is v, under key, named by its secret: the public
+// edge's, marked Public, or for an entry with tailnet the tailnet edge's,
+// marked Tailnet with its tags and never Public (its token admits only a
+// device of the box's tailnet: matchEntries never gives it to the public
+// edge). It is the only maker of an app's entries (a deploy's, a token's
+// set or deletion, a key's replacement). An entry with no token makes none
+// (a tailnet entry without one has no secret to keep).
+func gateEntry(route string, en spec.AllowEntry, key []byte, v string) (model.VerifyEntry, bool) {
+	if en.Token == "" {
 		return model.VerifyEntry{}, false
 	}
 	h := gateHeader(en)
-	return model.VerifyEntry{
+	e := model.VerifyEntry{
 		Prefixes: slices.Clone(en.IPs), Header: h, Bearer: h == "Authorization",
-		MAC: hex.EncodeToString(model.VerifyMAC(key, route, h, v)), Secret: en.Token, Public: true,
-	}, true
+		MAC: hex.EncodeToString(model.VerifyMAC(key, route, h, v)), Secret: en.Token, Public: !en.Tailnet,
+	}
+	if en.Tailnet {
+		e.Tailnet, e.TailnetTags = true, slices.Clone(en.TailnetTags)
+	}
+	return e, true
 }
 
 // markPublic marks every entry of t Public when t was made before entries
@@ -358,8 +365,8 @@ func markPublic(t *model.VerifyTable) {
 // key replaced meanwhile would leave them under one the node no longer
 // has.
 func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app string, a *spec.App, ingID string, frags map[string]*model.Assignment) ([]byte, error) {
-	if !needsVerifier(a) {
-		return nil, nil
+	if len(gateTokens(a)) == 0 {
+		return nil, nil // a tailnet entry without a token has no secret to keep
 	}
 	f := frags[ingID]
 	if f == nil {
@@ -732,7 +739,7 @@ func gatedLists(ctx context.Context, sc *store.Scoped, app string, f *model.Assi
 	for _, e := range ingress.ExposedDomains(sp) {
 		g, named := gatedList{owner: ownerOf(e)}, false
 		for _, en := range e.List(sp) {
-			if en.Token == "" || en.Tailnet { // a tailnet entry has no entry there (gateEntries)
+			if en.Token == "" {
 				continue
 			}
 			named = true
@@ -854,17 +861,18 @@ func (s *Service) gatePendingWarnings(ctx context.Context, sc *store.Scoped, nod
 
 // matchEntries are those of es (an app's stored entries for a route,
 // marked: markPublic) that are Public and that an entry of l, the route's
-// list as Caddy is given it, has: the same token's name (unless l was read
-// back from Caddy's config, which holds none), the same header and the same
-// address ranges. One the list no longer has (a list changed since the
-// hashes were made) is left out: the verifier never admits more than the
-// list says. One not marked Public (a tailnet entry's) is left out whatever
-// the list: a list read back holds no names to tell it by. The token's name
-// and the mark stay with the fragment: the node is given neither.
+// list as the public edge's Caddy is given it, has: the same token's name
+// (unless l was read back from Caddy's config, which holds none), the same
+// header and the same address ranges. One the list no longer has (a list
+// changed since the hashes were made) is left out: the verifier never
+// admits more than the list says. One not marked Public, or marked Tailnet
+// (a tailnet entry's), is left out whatever the list: a list read back
+// holds no names to tell it by. The token's name and the mark stay with the
+// fragment: the node is given neither.
 func matchEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry {
 	var out []model.VerifyEntry
 	for _, e := range es {
-		if !e.Public || e.Bearer != (e.Header == "Authorization") {
+		if !e.Public || e.Tailnet || len(e.TailnetTags) > 0 || e.Bearer != (e.Header == "Authorization") {
 			continue
 		}
 		if slices.ContainsFunc(l.Entries, func(r ingress.AllowRule) bool {
@@ -887,11 +895,14 @@ func matchEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry 
 	return out
 }
 
-// verifyPeers are the names of a's Caddys that may ask the verifier.
+// verifyPeers are the names of a's containers whose address on sg-edge may
+// ask the verifier: sg-caddy, sg-caddypublic, and sg-tailnet, whose
+// namespace sg-caddytailnet shares (it has no address of its own); a
+// tailnet entry holds only for a check from sg-tailnet's.
 func verifyPeers(a *model.Assignment) []string {
 	var out []string
 	for _, c := range a.Containers {
-		if c.Name == ingress.CaddyName || c.Name == ingress.CaddyPublicName {
+		if c.Name == ingress.CaddyName || c.Name == ingress.CaddyPublicName || c.Name == ingress.TailnetName {
 			out = append(out, c.Name)
 		}
 	}
@@ -1106,7 +1117,7 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 						if en.Token != name {
 							continue
 						}
-						if ve, ok := publicGateEntry(e.Route.Domain, en, key, *value); ok {
+						if ve, ok := gateEntry(e.Route.Domain, en, key, *value); ok {
 							f.Verify.Routes[e.Route.Domain] = append(f.Verify.Routes[e.Route.Domain], ve)
 							o.admitted++
 						}
@@ -1217,8 +1228,8 @@ func (s *Service) recomposeDueNode(ctx context.Context, nodeID string) {
 }
 
 // gateWarning is what a deploy of a, app's spec, says when its lists need
-// the verifier of the ingress node ingID (called node) and the route can't
-// have it yet: the node has not reported sg-edge's gateway, where the
+// the verifier of the ingress node ingID (called node: a token, or a
+// tailnet entry, needsVerifier) and the route can't have it yet: the node has not reported sg-edge's gateway, where the
 // verifier listens, so those services answer the fixed 403 until it does
 // (its report recomposes the node). "" otherwise.
 func (s *Service) gateWarning(app string, a *spec.App, ingID, node string) string {
@@ -1228,6 +1239,6 @@ func (s *Service) gateWarning(app string, a *spec.App, ingID, node string) strin
 	if _, ok := s.edgeGW.get(ingID); ok {
 		return ""
 	}
-	return fmt.Sprintf("app %s: the ingress node %s has not reported sg-edge's gateway yet, where its verifier listens, so the services whose lists have a token answer 403 until it does (its agent reports it once sg-edge is made)",
+	return fmt.Sprintf("app %s: the ingress node %s has not reported sg-edge's gateway yet, where its verifier listens, so the services whose lists have a token or tailnet answer 403 until it does (its agent reports it once sg-edge is made)",
 		app, node)
 }

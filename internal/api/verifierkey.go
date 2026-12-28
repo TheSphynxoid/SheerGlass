@@ -219,7 +219,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 			}
 			for _, e := range ingress.ExposedDomains(sp) {
 				for i, en := range e.List(sp) {
-					if en.Token == "" || en.Tailnet { // publicGateEntry makes none
+					if en.Token == "" { // gateEntry makes none
 						continue
 					}
 					v, err := s.vault.Resolve(ctx, sc, r.app, en.Token)
@@ -230,7 +230,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 					if err != nil {
 						return nil, 0, fmt.Errorf("%s of app %s: %w", ownerOf(e).entryText(i), r.app, err)
 					}
-					if ve, ok := publicGateEntry(e.Route.Domain, en, key, v); ok {
+					if ve, ok := gateEntry(e.Route.Domain, en, key, v); ok {
 						w.routes[e.Route.Domain] = append(w.routes[e.Route.Domain], ve)
 					}
 				}

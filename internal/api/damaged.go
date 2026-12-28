@@ -226,11 +226,13 @@ func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragm
 				if out.Verify == nil {
 					out.Verify = &model.VerifyTable{Routes: map[string][]model.VerifyEntry{}, PublicMarked: true}
 				}
-				// The node's table is the public edge's alone: each entry of
-				// it is public.
+				// Each entry of the node's table is the public edge's, but a
+				// tailnet entry's (the tailnet edge's, which the same route
+				// id holds): that one is never marked public, so the public
+				// edge never takes it (matchEntries).
 				kept := slices.Clone(es)
 				for i := range kept {
-					kept[i].Public = true
+					kept[i].Public = !kept[i].Tailnet && len(kept[i].TailnetTags) == 0
 				}
 				out.Verify.Routes[rt.Domain] = kept
 			}

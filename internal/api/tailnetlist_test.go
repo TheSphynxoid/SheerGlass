@@ -2,11 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -68,11 +75,12 @@ func TestTailnetOnlyInTheDefaultOrg(t *testing.T) {
 	}
 }
 
-// Until the tailnet edge serves them, a tailnet entry is never served by the
-// public edge: sg-caddy drops it, an all-tailnet list answers the fixed 403,
-// and the verifier gets no hash of a tailnet entry's token, so that a token
-// meant for the tailnet alone never admits from the internet. The other
-// entries of the list are served as they are.
+// A tailnet entry is never served by the public edge: sg-caddy drops it, an
+// all-tailnet list answers the fixed 403, and the public edge's verifier
+// gets no hash of a tailnet entry's token (the app's fragment keeps it for
+// the tailnet edge alone, marked so), so that a token meant for the
+// tailnet alone never admits from the internet. The other entries of the
+// list are served as they are.
 func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
 	f, _ := gateBox(t, nil)
 	// An entry of the tailnet and a range: the range alone would be served
@@ -89,8 +97,9 @@ func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
 	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(a.Verify.Routes["gate.example.test"]) != 0 {
 		t.Errorf("the verifier holds a tailnet entry's token: %+v", a.Verify.Routes["gate.example.test"])
 	}
-	if fr := storedFragment(t, f, "gate"); fr.Verify != nil && len(fr.Verify.Routes["gate.example.test"]) != 0 {
-		t.Errorf("the app's fragment keeps a tailnet entry's hash: %+v", fr.Verify.Routes["gate.example.test"])
+	if fr := storedFragment(t, f, "gate"); fr.Verify == nil || len(fr.Verify.Routes["gate.example.test"]) != 1 ||
+		slices.ContainsFunc(fr.Verify.Routes["gate.example.test"], func(e model.VerifyEntry) bool { return e.Public || !e.Tailnet }) {
+		t.Errorf("the app's fragment keeps a tailnet entry's hash for the public edge: %+v", fr.Verify)
 	}
 }
 
@@ -181,7 +190,10 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 			if _, err := svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
 				t.Fatal(err)
 			}
-			if fr := storedFragment(t, f, "gate"); fr.Verify == nil || slices.ContainsFunc(fr.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Secret == "GATE" }) {
+			// Kept for the tailnet edge alone: marked tailnet, never public.
+			if fr := storedFragment(t, f, "gate"); fr.Verify == nil || slices.ContainsFunc(fr.Verify.Routes[domain], func(e model.VerifyEntry) bool {
+				return e.Secret == "GATE" && (e.Public || !e.Tailnet)
+			}) {
 				t.Errorf("after secret set GATE, the fragment's entries are %+v", fr.Verify)
 			}
 			admits("after secret set", next)
@@ -262,5 +274,177 @@ func TestMoveRefusesTailnetOutOfTheDefaultOrg(t *testing.T) {
 				t.Errorf("acme has office: %v", ids)
 			}
 		})
+	}
+}
+
+// A tailnet entry's token is kept in the app's fragment for the tailnet
+// edge: an entry marked Tailnet, with its tags and ranges, never Public, at
+// the deploy, at a secret set and at a verifier key's replacement. The
+// public edge's table never has it.
+func TestTailnetTokenKeptForTheTailnetEdge(t *testing.T) {
+	const domain = "gate.example.test"
+	const next = "tailnet-0nly-t0ken-0123456789abcdef0123"
+	f, k := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain,
+		"        - {tailnet: true, token: GATE, header: X-Tail, ips: [100.64.0.0/10], tailnet_tags: [tag:ci]}\n        - token: OPS\n"), nil)
+	kept := func(what, value string) {
+		t.Helper()
+		a, _ := nodeAssignment(t, f, f.nodeID)
+		key := openVerifyKey(t, k, a.Verify)
+		fr := storedFragment(t, f, "gate")
+		if fr.Verify == nil {
+			t.Fatalf("%s: the fragment has no table", what)
+		}
+		var tail []model.VerifyEntry
+		for _, e := range fr.Verify.Routes[domain] {
+			if e.Secret == "GATE" {
+				tail = append(tail, e)
+			}
+		}
+		want := model.VerifyEntry{Prefixes: []string{"100.64.0.0/10"}, Header: "X-Tail", MAC: macOf(key, domain, "X-Tail", value), Secret: "GATE",
+			Tailnet: true, TailnetTags: []string{"tag:ci"}}
+		if len(tail) != 1 || !reflect.DeepEqual(tail[0], want) {
+			t.Errorf("%s: the fragment's entries of GATE are %+v, want %+v", what, tail, want)
+		}
+		for _, e := range a.Verify.Routes[domain] {
+			if e.Tailnet || e.MAC == want.MAC || e.Header == "X-Tail" {
+				t.Errorf("%s: the public edge's table has the tailnet entry: %+v", what, e)
+			}
+		}
+	}
+	kept("deployed", gateValue)
+	notice, err := svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(notice, "next deploy") {
+		t.Errorf("secret set of a tailnet token says %q", notice)
+	}
+	kept("after secret set", next)
+	if _, err := svc.ReplaceVerifierKey(ctx, operatorOf(org), "box"); err == nil {
+		t.Fatal("a key that can be read was replaced")
+	}
+	damageCell(t, f, "secrets", "value_enc", "app=? AND name=?", backup.PlatformApp, verifierKeyName(f.nodeID))
+	if _, err := svc.ReplaceVerifierKey(ctx, operatorOf(org), "box"); err != nil {
+		t.Fatal(err)
+	}
+	kept("after the key's replacement", next)
+}
+
+// A route carried from the node's stored assignment (its app's spec and
+// fragment can't be read) never gives the public edge an entry the stored table holds for
+// the tailnet: it is not marked public, and the public edge takes none.
+func TestCarriedTailnetEntryNeverPublic(t *testing.T) {
+	const domain = "gate.example.test"
+	f, k := gateBox(t, nil)
+	ctx := context.Background()
+	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain, "        - {tailnet: true, token: GATE}\n        - token: OPS\n"), nil)
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	key := openVerifyKey(t, k, a.Verify)
+	tailMAC := macOf(key, domain, "Authorization", gateValue)
+	// The node's stored table with the tailnet entry the tailnet edge has.
+	body, _, err := f.st.Assignment(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored model.Assignment
+	if err := json.Unmarshal(body, &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Verify.Routes[domain] = append(stored.Verify.Routes[domain], model.VerifyEntry{Header: "Authorization", Bearer: true, MAC: tailMAC, Tailnet: true})
+	b, _ := json.Marshal(&stored)
+	if _, err := f.st.PutAssignment(ctx, f.nodeID, b); err != nil {
+		t.Fatal(err)
+	}
+	// Its part as carried keeps the entry, never marked public.
+	part, err := carriedPart(ctx, f.st, allApps(f.st, org), fragmentRow{app: "gate", node: f.nodeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.Verify == nil || !slices.ContainsFunc(part.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.MAC == tailMAC && e.Tailnet && !e.Public }) ||
+		slices.ContainsFunc(part.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Tailnet && e.Public }) {
+		t.Errorf("the carried part's entries: %+v", part.Verify)
+	}
+	// Its spec and its fragment can't be read: its part is the stored one.
+	damageSpecOf(t, f, org, "gate")
+	damageFragmentOf(t, f, org, "gate")
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	if r := ingressRoutes(t, f)[domain]; r.Closed || r.Allow == nil {
+		t.Fatalf("the carried route is %+v", r)
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	es := a.Verify.Routes[domain]
+	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", opsValue) }) {
+		t.Errorf("OPS no longer admits: %+v", es)
+	}
+	if slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == tailMAC || e.Tailnet }) {
+		t.Errorf("the public edge's table has the tailnet entry: %+v", es)
+	}
+}
+
+// The public edge takes no tailnet entry, whatever it is marked.
+func TestMatchEntriesTakesNoTailnetEntry(t *testing.T) {
+	l, err := ingress.NewAllow("gate.example.test", []spec.AllowEntry{{Token: "OPS"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := []model.VerifyEntry{
+		{Header: "Authorization", Bearer: true, MAC: "aa", Secret: "OPS", Public: true},
+		{Header: "Authorization", Bearer: true, MAC: "bb", Secret: "OPS", Public: true, Tailnet: true},
+	}
+	got := matchEntries(l, es)
+	if len(got) != 1 || got[0].MAC != "aa" {
+		t.Errorf("matchEntries = %+v", got)
+	}
+}
+
+// The verifier answers sg-caddytailnet's checks from sg-tailnet's address:
+// sg-tailnet is a peer once the node has it, sg-caddytailnet (no address of
+// its own) never.
+func TestVerifyPeersNameSgTailnet(t *testing.T) {
+	a := &model.Assignment{Containers: []model.Container{{Name: ingress.CaddyName}, {Name: "sg-x-web"}}}
+	if got := verifyPeers(a); !slices.Equal(got, []string{ingress.CaddyName}) {
+		t.Errorf("without the pair: %v", got)
+	}
+	a.Containers = append(a.Containers, model.Container{Name: ingress.TailnetName}, model.Container{Name: ingress.CaddyTailnetName}, model.Container{Name: ingress.CaddyPublicName})
+	if got := verifyPeers(a); !slices.Equal(got, []string{ingress.CaddyName, ingress.TailnetName, ingress.CaddyPublicName}) {
+		t.Errorf("with the pair: %v", got)
+	}
+}
+
+// A list whose only entry the verifier decides is a tailnet one, with no
+// token, needs the verifier too: until the ingress node reports sg-edge's
+// gateway the deploy says so.
+func TestTailnetListWaitsForTheGateway(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
+	f.keyNode(t)
+	if err := f.srv.noteVerify(context.Background(), f.nodeID, "node", true); err != nil {
+		t.Fatal(err)
+	}
+	res := deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test", "        - tailnet: true\n"), nil)
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.Contains(w, "has not reported sg-edge's gateway yet") && strings.Contains(w, "a token or tailnet")
+	}) {
+		t.Errorf("the deploy's warnings %q do not say the tailnet's services answer 403", res.Warnings)
+	}
+}
+
+// A tailnet token with no entry in the fragment is a token not admitted,
+// as any.
+func TestTailnetTokenMissingIsNotAdmitted(t *testing.T) {
+	const domain = "gate.example.test"
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain, "        - {tailnet: true, token: GATE}\n        - token: OPS\n"), nil)
+	sc := allApps(f.st, org)
+	fr := storedFragment(t, f, "gate")
+	if tokenNotAdmitted(ctx, sc, "gate", fr) {
+		t.Fatal("deployed, a token is not admitted")
+	}
+	fr.Verify.Routes[domain] = slices.DeleteFunc(fr.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Secret == "GATE" })
+	if !tokenNotAdmitted(ctx, sc, "gate", fr) {
+		t.Error("without the tailnet token's entry, every token is said to be admitted")
 	}
 }
