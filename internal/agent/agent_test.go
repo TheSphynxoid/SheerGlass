@@ -1081,7 +1081,7 @@ func TestHTTPClientWithPinsIsPinned(t *testing.T) {
 
 // TestPollSendsRollingCapability: every poll says the agent can roll a
 // container (rolling=1), so the server turns U1 on for its node, and that
-// it runs the verifier (verify=1).
+// it runs the verifier (verify=1) and asks the tailnet (tailnet=1).
 func TestPollSendsRollingCapability(t *testing.T) {
 	fs := newFakeServer(t)
 	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &fakeRuntime{})
@@ -1093,8 +1093,8 @@ func TestPollSendsRollingCapability(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	for _, q := range fs.queries {
-		if !strings.Contains(q, "rolling=1") || !strings.Contains(q, "verify=1") {
-			t.Errorf("poll query %q: want rolling=1 and verify=1", q)
+		if !strings.Contains(q, "rolling=1") || !strings.Contains(q, "verify=1") || !strings.Contains(q, "tailnet=1") {
+			t.Errorf("poll query %q: want rolling=1, verify=1 and tailnet=1", q)
 		}
 	}
 }

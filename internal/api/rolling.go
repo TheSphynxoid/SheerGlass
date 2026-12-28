@@ -40,6 +40,12 @@ const renameCapability = "rename"
 // Assignment.Verify, and an allow list with a token entry may route there.
 const verifyCapability = "verify"
 
+// tailnetCapability is the poll query key (value "1") of an agent that
+// decides a tailnet entry by WhoIs on sg-tailnet, and applies what the
+// pair needs (NetworkOf, Sysctls, GatewayNetwork) (v0.21.0): only its
+// ingress node may be given sg-tailnet and sg-caddytailnet.
+const tailnetCapability = "tailnet"
+
 // statsCapability is the poll query key (value "1") of an agent that
 // measures its containers and sends the figures to VictoriaMetrics itself
 // (v0.20.0): on the telemetry node, sg-otel then loses the Docker socket.
