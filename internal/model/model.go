@@ -247,6 +247,18 @@ type Container struct {
 	// apps by it. It is set when the node's assignment is composed, never
 	// stored in a fragment, and is part of neither config hash.
 	AppID string `json:"app_id,omitempty"`
+	// NetworkOf names the container of the same assignment whose network
+	// namespace this one shares (Docker's container:<id> network mode): it
+	// joins no network, has no address, alias or port of its own, and is
+	// made again whenever that container is made or started again, since
+	// Docker binds it to that container's id. Platform containers only.
+	// Sysctls are namespaced kernel settings (a few, platform containers
+	// only, checked by the runtime). GatewayNetwork is the network of
+	// Networks that holds the default route, whatever else is joined.
+	// All three are part of both config hashes, and omitted when empty.
+	NetworkOf      string            `json:"network_of,omitempty"`
+	Sysctls        map[string]string `json:"sysctls,omitempty"`
+	GatewayNetwork string            `json:"gateway_network,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

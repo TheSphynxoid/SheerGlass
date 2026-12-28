@@ -40,6 +40,11 @@ type deployView struct {
 	IPv4Alt   map[string]string   `json:"ipv4_alt,omitempty"`
 	LogDriver string              `json:"log_driver,omitempty"`
 	Labels    map[string]string   `json:"labels,omitempty"`
+	// What a shared namespace and its kernel settings are (v0.21.0):
+	// omitted when empty, so no container's hash moves.
+	NetworkOf      string            `json:"network_of,omitempty"`
+	Sysctls        map[string]string `json:"sysctls,omitempty"`
+	GatewayNetwork string            `json:"gateway_network,omitempty"`
 }
 
 // DeployHash is the config hash of a container on a rolling node: a change
@@ -62,6 +67,7 @@ func DeployHash(c model.Container) (string, error) {
 		Image: c.Image, Env: c.Env, Mounts: c.Mounts, Aliases: c.Aliases,
 		CPUs: c.CPUs, MemoryMB: c.MemoryMB, Ports: c.Ports, Health: c.Health,
 		Cmd: c.Cmd, IPv4: c.IPv4, IPv4Alt: c.IPv4Alt,
+		NetworkOf: c.NetworkOf, Sysctls: c.Sysctls, GatewayNetwork: c.GatewayNetwork,
 	}
 	if c.Log != nil {
 		v.LogDriver = c.Log.Driver

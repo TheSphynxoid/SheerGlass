@@ -51,6 +51,9 @@ func (d *Driver) Watch(ctx context.Context, changed func()) error {
 		case m := <-res.Messages:
 			if d.watched(ctx, m) {
 				changed()
+				if m.Action == events.ActionStart || m.Action == events.ActionRestart {
+					d.holderStarted(m.Actor.Attributes["name"])
+				}
 			}
 		}
 	}

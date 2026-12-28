@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -47,6 +48,9 @@ const DefaultHealthWait = 120 * time.Second
 // Driver is the Docker runtime.
 type Driver struct {
 	cli *client.Client
+	// holders are the containers of the last assignment another shares the
+	// network namespace of (netns.go): a start of one wakes the agent.
+	holders atomic.Pointer[map[string]bool]
 	// DataRoot holds volume directories under <DataRoot>/volumes and
 	// container files under <DataRoot>/platform.
 	DataRoot string
@@ -356,6 +360,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkStaticIPs(cs, a.Networks); err != nil {
 		return err
 	}
+	if err := checkNamespaces(cs); err != nil {
+		return err
+	}
+	d.noteHolders(cs)
 	// The assignment is sound. Should the apply fail from here on (another
 	// container's image or port, a create), the containers of an app it no
 	// longer has anything of go all the same, as stale would have it at the
@@ -587,6 +595,26 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		if (act == actKeep || act == actStart) && leavesNetworkMode(c, *ex, managedNets) {
 			act, why = actRecreate, "it leaves the network it was created on"
 		}
+		// One that shares another's network namespace is made anew after
+		// that one is made or started anew, or was meanwhile (netns.go).
+		// Its holder comes before it (it depends on it).
+		if c.NetworkOf != "" && (act == actKeep || act == actStart) {
+			j := slices.IndexFunc(cs[:i], func(h model.Container) bool { return h.Name == c.NetworkOf })
+			var holder *container.Summary
+			holderAct := actCreate
+			if j >= 0 && !steps[j].held {
+				holder, holderAct = steps[j].ex, steps[j].act
+			} else if j >= 0 {
+				holder, holderAct = steps[j].ex, actKeep
+			}
+			stale, err := d.sharedNamespaceStale(ctx, *ex, holder, holderAct)
+			if err != nil {
+				return &containerErr{c.Name, err}
+			}
+			if stale != "" {
+				act, why = actRecreate, stale
+			}
+		}
 		st := step{act: act, why: why, ex: ex}
 		if act == actRecreate {
 			// A running container that can run twice is rolled: its
@@ -594,6 +622,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			// Anything else (and a container not running, which serves
 			// nothing) is removed first.
 			startFirst, mode := d.rollMode(c)
+			// One in another's namespace never runs twice (its listener is
+			// the holder's), nor does a holder (its replacement would start
+			// under another name, and the other would follow the old one).
+			startFirst = startFirst && c.NetworkOf == "" && !slices.ContainsFunc(cs, func(o model.Container) bool { return o.NetworkOf == c.Name })
 			st.roll, st.mode = startFirst && ex.State == container.StateRunning, mode
 			if startFirst && !st.roll {
 				st.mode = "not running"
@@ -1722,8 +1754,13 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	if files.dir != "" {
 		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: files.dir, Target: files.mountAt, ReadOnly: true})
 	}
+	hc.Sysctls = maps.Clone(c.Sysctls) // checkNamespaces: allowedSysctls alone
 	var nc *network.NetworkingConfig
-	if len(c.Networks) > 0 {
+	if c.NetworkOf != "" {
+		// checkNamespaces: no network, port or address of its own. Docker
+		// keeps the holder's id.
+		hc.NetworkMode = container.NetworkMode("container:" + c.NetworkOf)
+	} else if len(c.Networks) > 0 {
 		hc.NetworkMode = container.NetworkMode(c.Networks[0])
 		nc = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}
 		for _, n := range c.Networks {
@@ -1753,6 +1790,11 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 // its pinned address there if it has one.
 func endpointSettings(c model.Container, n string) (*network.EndpointSettings, error) {
 	es := &network.EndpointSettings{Aliases: slices.Clone(c.Aliases)}
+	if n == c.GatewayNetwork {
+		// Its default route stays there whatever else it joins (Docker
+		// 28 and later; an older engine ignores it).
+		es.GwPriority = 1
+	}
 	if addr, ok := c.IPv4[n]; ok {
 		ip, err := netip.ParseAddr(addr)
 		if err != nil {
@@ -1773,6 +1815,9 @@ func endpointSettings(c model.Container, n string) (*network.EndpointSettings, e
 // removed either). Leaving is never forced, and Docker's own networks and
 // unmanaged ones are never left.
 func (d *Driver) syncNetworks(ctx context.Context, c model.Container, ex container.Summary, managedNets map[string]bool, event func(string, ...any)) error {
+	if c.NetworkOf != "" {
+		return nil // its networks are its holder's
+	}
 	connect, disconnect := networkDiff(c, ex, managedNets)
 	for _, n := range connect {
 		es, err := endpointSettings(c, n)

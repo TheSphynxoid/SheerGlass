@@ -214,7 +214,8 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				st.Health = &container.Health{Status: c.Health.Status}
 			}
 			ir := container.InspectResponse{ID: c.ID, Name: "/" + containerName(c), State: st,
-				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{Mounts: f.mounts[c.ID]}}
+				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{Mounts: f.mounts[c.ID],
+					NetworkMode: container.NetworkMode(c.HostConfig.NetworkMode)}}
 			if c.NetworkSettings != nil {
 				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks}
 			}
@@ -348,6 +349,12 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				cid = "new-" + strconv.Itoa(f.nextID)
 				s := container.Summary{ID: cid, Names: []string{"/" + r.URL.Query().Get("name")}, Labels: cfg.Labels,
 					State: container.StateCreated, ImageID: "sha256:abc"}
+				// Docker keeps a shared namespace by its holder's id.
+				if hc := body.HostConfig; hc != nil && strings.HasPrefix(string(hc.NetworkMode), "container:") {
+					if j := find(strings.TrimPrefix(string(hc.NetworkMode), "container:")); j >= 0 {
+						s.HostConfig.NetworkMode = "container:" + f.containers[j].ID
+					}
+				}
 				if nc := body.NetworkingConfig; f.netIP.IsValid() && nc != nil {
 					s.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{}}
 					for n := range nc.EndpointsConfig {
