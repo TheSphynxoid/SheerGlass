@@ -118,10 +118,17 @@ type TailnetEntry struct {
 // peers. (127.0.0.3 would be a roll's.)
 var tailnetListen = netip.MustParseAddr("127.0.0.2")
 
-// tailnetSysctls turn forwarding off in sg-tailnet's namespace: on sg-edge
+// tailnetSysctls turn forwarding off in sg-tailnet's namespace (on sg-edge
 // and every app network of the tailnet routes, it would otherwise route
-// between them. Serve needs none (netstack is no kernel forwarding).
-var tailnetSysctls = map[string]string{"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.forwarding": "0"}
+// between them; Serve needs none, netstack is no kernel forwarding), and
+// IPv6 off: sg-edge has no IPv6, so gw-priority can't keep an IPv6 default
+// route off an app network that has IPv6. Docker gives the namespace no
+// IPv6 address there, and a tailnet peer's IPv6 connection is netstack's.
+var tailnetSysctls = map[string]string{
+	"net.ipv4.ip_forward":                "0",
+	"net.ipv6.conf.all.disable_ipv6":     "1",
+	"net.ipv6.conf.default.disable_ipv6": "1",
+}
 
 var tailnetLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 

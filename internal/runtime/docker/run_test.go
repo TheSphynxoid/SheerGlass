@@ -3,6 +3,7 @@ package docker
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,6 +133,25 @@ type fakeEngine struct {
 	execPID     int
 	execStarted chan struct{}
 	execStop    chan struct{}
+	// gateways, live, is each network's IPv4 gateway, given to the
+	// endpoints of a created container. execOut, live, answers an exec
+	// (the container as named in the request, and the command) with its
+	// output and exit code; execRuns holds them by exec id.
+	gateways map[string]netip.Addr
+	execOut  func(container string, cmd []string) (string, int)
+	execRuns map[string]execRun
+}
+
+type execRun struct {
+	out  string
+	code int
+}
+
+// stdFrame is out as one frame of Docker's multiplexed stdout stream.
+func stdFrame(out string) []byte {
+	b := []byte{1, 0, 0, 0, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(b[4:], uint32(len(out)))
+	return append(b, out...)
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -220,6 +240,31 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks}
 			}
 			write(ir)
+		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec") && f.execOut != nil:
+			var body struct{ Cmd []string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			out, code := f.execOut(strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/exec"), body.Cmd)
+			if f.execRuns == nil {
+				f.execRuns = map[string]execRun{}
+			}
+			eid := "exec-o" + strconv.Itoa(len(f.execRuns)+1)
+			f.execRuns[eid] = execRun{out, code}
+			w.WriteHeader(http.StatusCreated)
+			write(map[string]string{"Id": eid})
+		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/exec-o") && r.Header.Get("Upgrade") == "tcp":
+			_, _ = io.Copy(io.Discard, r.Body)
+			run := f.execRuns[strings.Split(strings.TrimPrefix(p, "/exec/"), "/")[0]]
+			conn, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			buf.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			buf.Write(stdFrame(run.out))
+			buf.Flush()
+			conn.Close()
+		case f.live && r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/exec-o"):
+			eid := strings.Split(strings.TrimPrefix(p, "/exec/"), "/")[0]
+			write(map[string]any{"ID": eid, "Running": false, "ExitCode": f.execRuns[eid].code})
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
 			w.WriteHeader(http.StatusCreated)
 			write(map[string]string{"Id": "exec-1"})
@@ -355,10 +400,10 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 						s.HostConfig.NetworkMode = "container:" + f.containers[j].ID
 					}
 				}
-				if nc := body.NetworkingConfig; f.netIP.IsValid() && nc != nil {
+				if nc := body.NetworkingConfig; (f.netIP.IsValid() || f.gateways != nil) && nc != nil {
 					s.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{}}
 					for n := range nc.EndpointsConfig {
-						s.NetworkSettings.Networks[n] = &network.EndpointSettings{IPAddress: f.netIP}
+						s.NetworkSettings.Networks[n] = &network.EndpointSettings{IPAddress: f.netIP, Gateway: f.gateways[n]}
 					}
 				}
 				if hc := cfg.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {

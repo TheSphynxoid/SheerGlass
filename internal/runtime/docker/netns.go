@@ -1,15 +1,27 @@
 package docker
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"fmt"
+	"maps"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/client/pkg/versions"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
 // Shared network namespaces (model.Container.NetworkOf): the tailnet's
@@ -23,10 +35,14 @@ import (
 
 // allowedSysctls are the kernel settings a platform container may be given,
 // each with the one value allowed: forwarding off, so that a container on
-// several networks routes nothing between them.
+// several networks routes nothing between them, and IPv6 off, so that no
+// IPv6 default route (which gw-priority does not hold on an IPv4 gateway
+// network) goes through an app network that has IPv6. Docker gives such a
+// container no IPv6 address on an IPv6 network.
 var allowedSysctls = map[string]string{
-	"net.ipv4.ip_forward":          "0",
-	"net.ipv6.conf.all.forwarding": "0",
+	"net.ipv4.ip_forward":                "0",
+	"net.ipv6.conf.all.disable_ipv6":     "1",
+	"net.ipv6.conf.default.disable_ipv6": "1",
 }
 
 // checkNamespaces refuses, before anything changes, a shared namespace, a
@@ -74,6 +90,8 @@ func checkNamespaces(cs []model.Container) error {
 			return fail("it shares the network namespace of %s, which is no other container of the assignment", c.NetworkOf)
 		case h.NetworkOf != "":
 			return fail("it shares %s's network namespace, which shares another's", c.NetworkOf)
+		case !isPlatform(h) || h.Labels[resolve.LabelOrg] != c.Labels[resolve.LabelOrg]:
+			return fail("it shares the network namespace of %s, which is not a platform container of its organisation", c.NetworkOf)
 		case !slices.Contains(c.DependsOn, c.NetworkOf):
 			return fail("it shares %s's network namespace and does not depend on it", c.NetworkOf)
 		}
@@ -128,26 +146,245 @@ func (d *Driver) sharedNamespaceStale(ctx context.Context, ex container.Summary,
 }
 
 // noteHolders keeps the names of the containers of cs another shares the
-// network namespace of.
-func (d *Driver) noteHolders(cs []model.Container) {
+// network namespace of, and the ids those have now (managed, by name): an
+// old holder put back after a failed update starts under its id, its name
+// perhaps not yet its own again.
+func (d *Driver) noteHolders(cs []model.Container, managed map[string]container.Summary) {
 	m := map[string]bool{}
 	for _, c := range cs {
 		if c.NetworkOf != "" {
 			m[c.NetworkOf] = true
+			if ex, ok := managed[c.NetworkOf]; ok && ex.ID != "" {
+				m[ex.ID] = true
+			}
 		}
 	}
 	d.holders.Store(&m)
 }
 
-// holderStarted wakes the agent (Wake) when name, which another container
-// shares the network namespace of, started: its apply makes that one anew
-// (sharedNamespaceStale). A wake already waiting is enough.
-func (d *Driver) holderStarted(name string) {
-	if m := d.holders.Load(); m == nil || !(*m)[name] {
+// holderStarted wakes the agent (Wake) when container id, called name,
+// which another container shares the network namespace of, started: its
+// apply makes that one anew (sharedNamespaceStale). A wake already waiting
+// is enough.
+func (d *Driver) holderStarted(id, name string) {
+	if m := d.holders.Load(); m == nil || !((*m)[name] || (id != "" && (*m)[id])) {
 		return
 	}
 	select {
 	case d.jobs().wake <- struct{}{}:
 	default:
 	}
+}
+
+// The fixed words a held holder, and what shares its namespace, is said by
+// (Report.Held): the server words each itself.
+const (
+	reasonEngineTooOld = "tailnet-engine-too-old: not started: Docker keeps the default route of its network namespace on its gateway network only from Docker 28 (API 1.48) on"
+	reasonRouteUnsafe  = "tailnet-route-unsafe: stopped: a default route of its network namespace went through another network than its gateway network, or could not be read"
+)
+
+// minGatewayAPI is the first API version whose engine honours gw-priority.
+const minGatewayAPI = "1.48"
+
+// hasIPv6 reports whether the kernel has IPv6 (ProcRoot/sys/net/ipv6).
+func (d *Driver) hasIPv6() bool {
+	_, err := os.Stat(filepath.Join(cmp.Or(d.ProcRoot, "/proc"), "sys", "net", "ipv6"))
+	return err == nil
+}
+
+// sysctlsHere is c's sysctls as this kernel can take them: without IPv6
+// (booted with ipv6.disable=1, say) there is nothing to set for it, and
+// Docker would refuse to start the container. No IPv6, no IPv6 route.
+func (d *Driver) sysctlsHere(want map[string]string) map[string]string {
+	if len(want) == 0 {
+		return nil
+	}
+	out := maps.Clone(want)
+	if !d.hasIPv6() {
+		maps.DeleteFunc(out, func(k, _ string) bool { return strings.HasPrefix(k, "net.ipv6.") })
+	}
+	return out
+}
+
+// gatewayPrint is what a holder's unsafe route is remembered by: its config
+// and its networks. A change of either tries it again.
+func gatewayPrint(c model.Container) string {
+	nets := slices.Sorted(slices.Values(c.Networks))
+	return c.ConfigHash + "\x00" + strings.Join(nets, "\x00")
+}
+
+// pairOff takes out of cs each container with a gateway network that can't
+// run as it must, with every container that shares its namespace, and
+// says why (by name, Report.Held): on an engine before minGatewayAPI, which
+// ignores gw-priority; and one whose default route left its gateway network
+// (checkGateways), until its config or networks change. What is taken out
+// is not made, and an existing one goes as a container the assignment no
+// longer has: nothing serves where the namespace's route can't be trusted.
+// Every other container is applied as ever.
+func (d *Driver) pairOff(cs []model.Container) ([]model.Container, map[string]string) {
+	off := map[string]string{}
+	v := d.cli.ClientVersion()
+	d.mu.Lock()
+	blocked := maps.Clone(d.routeBlocked)
+	d.mu.Unlock()
+	for _, c := range cs {
+		if c.GatewayNetwork == "" {
+			continue
+		}
+		switch {
+		case v == "" || versions.LessThan(v, minGatewayAPI):
+			off[c.Name] = reasonEngineTooOld
+		case blocked[c.Name] != "" && blocked[c.Name] == gatewayPrint(c):
+			off[c.Name] = reasonRouteUnsafe
+		}
+	}
+	for _, c := range cs {
+		if r, ok := off[c.NetworkOf]; ok && c.NetworkOf != "" {
+			off[c.Name] = r
+		}
+	}
+	if len(off) == 0 {
+		return cs, nil
+	}
+	return slices.DeleteFunc(slices.Clone(cs), func(c model.Container) bool { _, ok := off[c.Name]; return ok }), off
+}
+
+// checkGateways reads, after the apply, the default routes (IPv4 and IPv6)
+// of each running container of cs with a gateway network. One through any
+// other network, or routes that can't be read, stop it and every container
+// sharing its namespace, said so in off (reasonRouteUnsafe); pairOff keeps
+// them out until their config or networks change. It fails closed: a
+// gateway Docker did not keep (an engine that ignores gw-priority, an IPv6
+// route of an app network) never carries the namespace's traffic.
+func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, off map[string]string, event func(string, ...any)) {
+	for _, c := range cs {
+		if c.GatewayNetwork == "" {
+			continue
+		}
+		why := d.leavesItsGateway(ctx, c)
+		d.mu.Lock()
+		if why == "" {
+			delete(d.routeBlocked, c.Name)
+		} else {
+			if d.routeBlocked == nil {
+				d.routeBlocked = map[string]string{}
+			}
+			d.routeBlocked[c.Name] = gatewayPrint(c)
+		}
+		d.mu.Unlock()
+		if why == "" {
+			continue
+		}
+		names := []string{c.Name}
+		for _, o := range cs {
+			if o.NetworkOf == c.Name {
+				names = append(names, o.Name)
+			}
+		}
+		for _, n := range slices.Backward(names) { // the sharers first
+			timeout := 0
+			if _, err := d.cli.ContainerStop(ctx, n, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !cerrdefs.IsNotFound(err) {
+				event("container %s could not be stopped", n)
+			}
+		}
+		for _, n := range names {
+			off[n] = reasonRouteUnsafe
+		}
+		event("stopped container %s and those in its network namespace: %s", c.Name, why)
+	}
+}
+
+// leavesItsGateway says why a default route of running container c's
+// namespace goes elsewhere than its gateway network's gateway, or can't be
+// told ("" when every one goes there, or it does not run).
+func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) string {
+	r, err := d.cli.ContainerInspect(ctx, c.Name, client.ContainerInspectOptions{})
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return ""
+		}
+		return "its state could not be read"
+	}
+	if r.Container.State == nil || !r.Container.State.Running {
+		return ""
+	}
+	allowed := map[netip.Addr]bool{}
+	if ns := r.Container.NetworkSettings; ns != nil && ns.Networks[c.GatewayNetwork] != nil {
+		ep := ns.Networks[c.GatewayNetwork]
+		for _, a := range []netip.Addr{ep.Gateway, ep.IPv6Gateway} {
+			if a.IsValid() && !a.IsUnspecified() {
+				allowed[a] = true
+			}
+		}
+	}
+	var v4, v6 strings.Builder
+	if err := d.run(ctx, r.Container.ID, c.Name, []string{"cat", "/proc/net/route"}, nil, nil, &v4); err != nil {
+		return "its IPv4 routes could not be read"
+	}
+	gws, ok := defaultRoutes4(v4.String())
+	if !ok {
+		return "its IPv4 routes could not be read"
+	}
+	if err := d.run(ctx, r.Container.ID, c.Name, []string{"cat", "/proc/net/ipv6_route"}, nil, nil, &v6); err != nil {
+		if d.hasIPv6() {
+			return "its IPv6 routes could not be read"
+		}
+	} else {
+		gws = append(gws, defaultRoutes6(v6.String())...)
+	}
+	for _, gw := range gws {
+		if !allowed[gw] {
+			return "a default route goes through another network than " + c.GatewayNetwork
+		}
+	}
+	return ""
+}
+
+// defaultRoutes4 are the gateways of the default routes in a
+// /proc/net/route (the unspecified address for one with none); ok is false
+// when it is no such file.
+func defaultRoutes4(text string) (gws []netip.Addr, ok bool) {
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "Iface") {
+		return nil, false
+	}
+	for _, l := range lines[1:] {
+		f := strings.Fields(l)
+		if len(f) < 8 || f[1] != "00000000" || f[7] != "00000000" {
+			continue
+		}
+		b, err := hex.DecodeString(f[2])
+		flags, ferr := strconv.ParseUint(f[3], 16, 32)
+		if err != nil || ferr != nil || len(b) != 4 {
+			return nil, false
+		}
+		if flags&0x1 == 0 { // not up
+			continue
+		}
+		gws = append(gws, netip.AddrFrom4([4]byte{b[3], b[2], b[1], b[0]}))
+	}
+	return gws, true
+}
+
+// defaultRoutes6 are the next hops of the IPv6 default routes in a
+// /proc/net/ipv6_route, the loopback's reject route left out.
+func defaultRoutes6(text string) []netip.Addr {
+	var gws []netip.Addr
+	for _, l := range strings.Split(text, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 10 || f[0] != strings.Repeat("0", 32) || f[1] != "00" {
+			continue
+		}
+		flags, err := strconv.ParseUint(f[8], 16, 32)
+		if err != nil || flags&0x0200 != 0 { // RTF_REJECT
+			continue
+		}
+		b, err := hex.DecodeString(f[4])
+		if err != nil || len(b) != 16 {
+			gws = append(gws, netip.IPv6Unspecified())
+			continue
+		}
+		gws = append(gws, netip.AddrFrom16([16]byte(b)))
+	}
+	return gws
 }

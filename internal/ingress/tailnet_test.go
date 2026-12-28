@@ -161,7 +161,7 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 	if !slices.Equal(ts.Networks, []string{EdgeNetwork, "sg-shop-net"}) || len(ts.IPv4) != 0 || ts.GatewayNetwork != EdgeNetwork || ts.NetworkOf != "" {
 		t.Errorf("sg-tailnet is on %v at %v, its gateway on %q", ts.Networks, ts.IPv4, ts.GatewayNetwork)
 	}
-	if !maps.Equal(ts.Sysctls, map[string]string{"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.forwarding": "0"}) {
+	if !maps.Equal(ts.Sysctls, map[string]string{"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.disable_ipv6": "1", "net.ipv6.conf.default.disable_ipv6": "1"}) {
 		t.Errorf("sg-tailnet's sysctls %v", ts.Sysctls)
 	}
 	want := map[string]string{

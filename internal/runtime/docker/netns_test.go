@@ -3,8 +3,14 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +19,48 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
+
+// nsSysctls are sg-tailnet's: no forwarding, no IPv6.
+var nsSysctls = map[string]string{
+	"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.disable_ipv6": "1", "net.ipv6.conf.default.disable_ipv6": "1",
+}
+
+// nsGateways are the fake networks' gateways: sg-egress is the holder's
+// gateway network.
+var nsGateways = map[string]netip.Addr{
+	"sg-egress": netip.MustParseAddr("10.0.1.1"), "sg-aa-shop-default": netip.MustParseAddr("10.0.2.1"),
+}
+
+// procRoute is a namespace's /proc/net/route with its default route via gw
+// (little-endian hex, as the kernel writes it).
+func procRoute(gw netip.Addr) string {
+	b := gw.As4()
+	return "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
+		fmt.Sprintf("eth0\t00000000\t%02X%02X%02X%02X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", b[3], b[2], b[1], b[0]) +
+		"eth0\t0001000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+}
+
+// procRoute6NoDefault is /proc/net/ipv6_route with IPv6 off: only the
+// loopback's reject route.
+const procRoute6NoDefault = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n"
+
+// nsFake is a live fake engine whose holder's routes are as they should
+// be: its default route through sg-egress, none for IPv6.
+func nsFake() *fakeEngine {
+	f := &fakeEngine{images: true, live: true, startedAt: map[string]string{}, gateways: nsGateways}
+	f.execOut = func(_ string, cmd []string) (string, int) {
+		switch strings.Join(cmd, " ") {
+		case "cat /proc/net/route":
+			return procRoute(nsGateways["sg-egress"]), 0
+		case "cat /proc/net/ipv6_route":
+			return procRoute6NoDefault, 0
+		}
+		return "", 127
+	}
+	return f
+}
 
 // nsPair is a platform container holding a network namespace (on the edge
 // network, its gateway, and an app network, forwarding off) and one that
@@ -25,7 +72,7 @@ func nsPair() *model.Assignment {
 	}
 	holder := model.Container{Name: "sg-holder", Image: "ts:1", ConfigHash: "h-holder", Labels: labels("holder", "h-holder"),
 		Networks: []string{"sg-egress", "sg-aa-shop-default"}, GatewayNetwork: "sg-egress",
-		Sysctls: map[string]string{"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.forwarding": "0"}}
+		Sysctls: maps.Clone(nsSysctls)}
 	shared := model.Container{Name: "sg-shared", Image: "caddy:2", ConfigHash: "h-shared", Labels: labels("shared", "h-shared"),
 		NetworkOf: "sg-holder", DependsOn: []string{"sg-holder"}}
 	return &model.Assignment{
@@ -38,6 +85,11 @@ func nsDriver(t *testing.T, f *fakeEngine) *Driver {
 	t.Helper()
 	d := newDriver(f.client(t), t.TempDir())
 	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	// A kernel with IPv6, whatever the test runs on.
+	d.ProcRoot = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(d.ProcRoot, "sys", "net", "ipv6"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return d
 }
 
@@ -58,7 +110,7 @@ func createdNamed(f *fakeEngine, name string) []client.ContainerCreateOptions {
 // holder gets its sysctls, and its default route on its gateway network
 // (the highest gw-priority) whatever networks it joins.
 func TestNetworkOfJoinsTheHolderNamespace(t *testing.T) {
-	f := &fakeEngine{images: true, live: true}
+	f := nsFake()
 	d := nsDriver(t, f)
 	if _, err := d.Apply(context.Background(), nsPair()); err != nil {
 		t.Fatal(err)
@@ -77,7 +129,7 @@ func TestNetworkOfJoinsTheHolderNamespace(t *testing.T) {
 		t.Errorf("the shared container has sysctls %v, ports %v", s[0].HostConfig.Sysctls, s[0].HostConfig.PortBindings)
 	}
 	hc := h[0].HostConfig
-	if hc.Sysctls["net.ipv4.ip_forward"] != "0" || hc.Sysctls["net.ipv6.conf.all.forwarding"] != "0" || len(hc.Sysctls) != 2 {
+	if !maps.Equal(hc.Sysctls, nsSysctls) {
 		t.Errorf("the holder's sysctls are %v", hc.Sysctls)
 	}
 	eps := h[0].NetworkingConfig.EndpointsConfig
@@ -118,10 +170,20 @@ func TestNetworkOfRefusals(t *testing.T) {
 		"a gateway not joined": func(a *model.Assignment) {
 			a.Containers[1].GatewayNetwork = "sg-other"
 		},
+		"IPv6 left on": func(a *model.Assignment) { a.Containers[1].Sysctls["net.ipv6.conf.all.disable_ipv6"] = "0" },
+		"v6 forwarding": func(a *model.Assignment) {
+			a.Containers[1].Sysctls["net.ipv6.conf.all.forwarding"] = "0"
+		},
+		// The holder alone: neither its sysctls nor its gateway refuse it.
+		"a holder that is an app's": func(a *model.Assignment) {
+			h := &a.Containers[1]
+			h.Labels[resolve.LabelApp], h.Sysctls, h.GatewayNetwork = "shop", nil, ""
+		},
+		"a holder of another organisation": func(a *model.Assignment) { a.Containers[1].Labels[resolve.LabelOrg] = "other" },
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := &fakeEngine{images: true, live: true}
+			f := nsFake()
 			d := nsDriver(t, f)
 			a := nsPair()
 			change(a)
@@ -142,7 +204,7 @@ func TestNetworkOfRefusals(t *testing.T) {
 // at the next apply, which the agent's reconcile tick runs.
 func TestNetworkOfRecreatedWithItsHolder(t *testing.T) {
 	ctx := context.Background()
-	f := &fakeEngine{images: true, live: true, startedAt: map[string]string{}}
+	f := nsFake()
 	d := nsDriver(t, f)
 	if _, err := d.Apply(ctx, nsPair()); err != nil {
 		t.Fatal(err)
@@ -240,7 +302,7 @@ func TestHolderStartWakes(t *testing.T) {
 		return true
 	})
 	d := newDriver(cli, t.TempDir())
-	d.noteHolders(nsPair().Containers)
+	d.noteHolders(nsPair().Containers, nil)
 	wakes := func() int {
 		n := 0
 		for {
@@ -256,7 +318,7 @@ func TestHolderStartWakes(t *testing.T) {
 	if n := wakes(); n != 1 {
 		t.Errorf("%d wakes for a holder's restart, want 1", n)
 	}
-	d.noteHolders(nil)
+	d.noteHolders(nil, nil)
 	d.Watch(context.Background(), func() {})
 	if n := wakes(); n != 0 {
 		t.Errorf("%d wakes once no container shares a namespace", n)
@@ -268,7 +330,7 @@ func TestHolderStartWakes(t *testing.T) {
 // would follow the old one.
 func TestHolderNeverRolls(t *testing.T) {
 	ctx := context.Background()
-	f := &fakeEngine{images: true, live: true}
+	f := nsFake()
 	d := nsDriver(t, f)
 	a := nsPair()
 	a.Containers[1].Health = &model.Health{Cmd: []string{"CMD", "true"}, Interval: time.Second}
@@ -288,5 +350,194 @@ func TestHolderNeverRolls(t *testing.T) {
 		if c.Name != "sg-holder" && c.Name != "sg-shared" {
 			t.Errorf("made %s: a holder rolled", c.Name)
 		}
+	}
+}
+
+// A kernel without IPv6 has no /proc/sys/net/ipv6: Docker could not set an
+// IPv6 sysctl there, and the container would never start. There the
+// IPv6 ones are left out (no IPv6, no IPv6 route), the others kept.
+func TestSysctlsWithoutIPv6(t *testing.T) {
+	for _, v6 := range []bool{true, false} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Join(root, "sys", "net", "ipv4"), 0o755)
+		if v6 {
+			os.MkdirAll(filepath.Join(root, "sys", "net", "ipv6"), 0o755)
+		}
+		f := nsFake()
+		d := nsDriver(t, f)
+		d.ProcRoot = root
+		if _, err := d.Apply(context.Background(), nsPair()); err != nil {
+			t.Fatal(err)
+		}
+		want := maps.Clone(nsSysctls)
+		if !v6 {
+			want = map[string]string{"net.ipv4.ip_forward": "0"}
+		}
+		if got := createdNamed(f, "sg-holder")[0].HostConfig.Sysctls; !maps.Equal(got, want) {
+			t.Errorf("IPv6 %v: the holder's sysctls %v, want %v", v6, got, want)
+		}
+	}
+}
+
+// heldWord is rep.Held's reason of name, up to its first colon: the
+// fixed word the server says it by.
+func heldWord(rep runtime.Report, name string) string {
+	w, _, _ := strings.Cut(rep.Held[name], ":")
+	return w
+}
+
+// On an engine before API 1.48 (Docker 28), which ignores gw-priority, a
+// holder with a gateway network and what shares its namespace are neither
+// made nor started, and are said so (tailnet-engine-too-old); an existing
+// pair is taken away. Every other container of the assignment is applied:
+// the platform's and the apps'.
+func TestPairNeedsAnEngineThatKeepsItsGateway(t *testing.T) {
+	ctx := context.Background()
+	withOthers := func() *model.Assignment {
+		a := nsPair()
+		a.Containers = append(a.Containers,
+			model.Container{Name: "sg-edgecaddy", Image: "caddy:2", ConfigHash: "h-c", Networks: []string{"sg-egress"},
+				Labels: map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "default", resolve.LabelApp: "_platform",
+					resolve.LabelService: "caddy", resolve.LabelConfigHash: "h-c"}},
+			model.Container{Name: "sg-aa-shop-web", Image: "shop:1", ConfigHash: "h-w", Networks: []string{"sg-aa-shop-default"},
+				Labels: map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "default", resolve.LabelApp: "shop",
+					resolve.LabelService: "web", resolve.LabelConfigHash: "h-w"}})
+		return a
+	}
+	f := nsFake()
+	if _, err := nsDriver(t, f).Apply(ctx, withOthers()); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.api = "1.47"
+	f.mu.Unlock()
+	d := nsDriver(t, f) // a client of its own: the version is negotiated anew
+	rep, err := d.Apply(ctx, withOthers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"sg-holder", "sg-shared"} {
+		if w := heldWord(rep, n); w != "tailnet-engine-too-old" {
+			t.Errorf("%s held as %q", n, rep.Held[n])
+		}
+	}
+	if len(rep.Held) != 2 {
+		t.Errorf("held %v", rep.Held)
+	}
+	f.mu.Lock()
+	var names []string
+	for _, c := range f.containers {
+		names = append(names, containerName(c))
+	}
+	f.mu.Unlock()
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"sg-aa-shop-web", "sg-edgecaddy"}) {
+		t.Errorf("on the old engine: %v, want the pair taken away and the others kept", names)
+	}
+	// A fresh node on the old engine never makes the pair.
+	g := nsFake()
+	g.api = "1.47"
+	if _, err := nsDriver(t, g).Apply(ctx, withOthers()); err != nil {
+		t.Fatal(err)
+	}
+	if h, s := createdNamed(g, "sg-holder"), createdNamed(g, "sg-shared"); len(h)+len(s) != 0 {
+		t.Errorf("made the pair on an engine before 1.48")
+	}
+}
+
+// After every apply, the holder's default routes are read: one, IPv4 or
+// IPv6, through any network but its gateway network stops the pair, said
+// so (tailnet-route-unsafe), and the pair is not made again until its
+// config or its networks change. One that can't be read stops it too.
+func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
+	ctx := context.Background()
+	appGW := nsGateways["sg-aa-shop-default"]
+	routes := map[string]func(cmd string) (string, int){
+		"IPv4 through an app network": func(cmd string) (string, int) {
+			if cmd == "cat /proc/net/route" {
+				return procRoute(appGW), 0
+			}
+			return procRoute6NoDefault, 0
+		},
+		"IPv6 through an app network": func(cmd string) (string, int) {
+			if cmd == "cat /proc/net/route" {
+				return procRoute(nsGateways["sg-egress"]), 0
+			}
+			return "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fd000249000200000000000000000001 00000400 00000001 00000000 00000003     eth1\n" + procRoute6NoDefault, 0
+		},
+		"routes that can't be read": func(cmd string) (string, int) { return "", 1 },
+	}
+	for name, out := range routes {
+		t.Run(name, func(t *testing.T) {
+			f := nsFake()
+			f.execOut = func(_ string, cmd []string) (string, int) { return out(strings.Join(cmd, " ")) }
+			d := nsDriver(t, f)
+			rep, err := d.Apply(ctx, nsPair())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []string{"sg-holder", "sg-shared"} {
+				if w := heldWord(rep, n); w != "tailnet-route-unsafe" {
+					t.Errorf("%s held as %q", n, rep.Held[n])
+				}
+			}
+			running := func() []string {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				var out []string
+				for _, c := range f.containers {
+					if c.State == container.StateRunning {
+						out = append(out, containerName(c))
+					}
+				}
+				return out
+			}
+			if r := running(); len(r) != 0 {
+				t.Errorf("still running: %v", r)
+			}
+			// Applied again, as its stop wakes nothing and a tick may: the
+			// pair is not started again.
+			before := len(f.created)
+			rep, err = d.Apply(ctx, nsPair())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := running(); len(r) != 0 || len(f.created) != before || heldWord(rep, "sg-holder") != "tailnet-route-unsafe" {
+				t.Errorf("applied again: running %v, %d made, held %v", r, len(f.created)-before, rep.Held)
+			}
+			// Its networks change: it is tried again.
+			f.execOut = nsFake().execOut
+			a := nsPair()
+			a.Containers[1].Networks = []string{"sg-egress"}
+			if rep, err = d.Apply(ctx, a); err != nil || len(rep.Held) != 0 {
+				t.Fatalf("with another network: %v, held %v", err, rep.Held)
+			}
+			if r := running(); len(r) != 2 {
+				t.Errorf("with another network, running %v", r)
+			}
+		})
+	}
+}
+
+// A holder put back after a failed update starts under its own id, whatever
+// name it has then: that start wakes the agent too.
+func TestHolderStartWakesUnderAnotherName(t *testing.T) {
+	cli := apiDaemon(t, func(w http.ResponseWriter, r *http.Request, p string) bool {
+		if r.Method != http.MethodGet || p != "/events" {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		b, _ := json.Marshal(map[string]any{"Type": "container", "Action": "start",
+			"Actor": map[string]any{"ID": "h-1", "Attributes": map[string]string{resolve.LabelManaged: "true", "name": "sg-holder-old-1a2b"}}})
+		w.Write(append(b, '\n'))
+		return true
+	})
+	d := newDriver(cli, t.TempDir())
+	d.noteHolders(nsPair().Containers, map[string]container.Summary{"sg-holder": {ID: "h-1"}})
+	d.Watch(context.Background(), func() {})
+	select {
+	case <-d.Wake():
+	default:
+		t.Error("the holder's start under another name woke nothing")
 	}
 }

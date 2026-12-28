@@ -48,9 +48,15 @@ const DefaultHealthWait = 120 * time.Second
 // Driver is the Docker runtime.
 type Driver struct {
 	cli *client.Client
+	// ProcRoot is where the host's proc filesystem is ("" for /proc): an
+	// IPv6 sysctl is set only where the kernel has IPv6 (netns.go).
+	ProcRoot string
 	// holders are the containers of the last assignment another shares the
 	// network namespace of (netns.go): a start of one wakes the agent.
 	holders atomic.Pointer[map[string]bool]
+	// routeBlocked is, by name, each holder whose default route left its
+	// gateway network, and what it is remembered by (gatewayPrint).
+	routeBlocked map[string]string
 	// DataRoot holds volume directories under <DataRoot>/volumes and
 	// container files under <DataRoot>/platform.
 	DataRoot string
@@ -363,7 +369,17 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkNamespaces(cs); err != nil {
 		return err
 	}
-	d.noteHolders(cs)
+	// A namespace whose route can't be trusted is not served (netns.go).
+	cs, pairHeld := d.pairOff(cs)
+	defer func() {
+		for n, why := range pairHeld {
+			if rep.Held == nil {
+				rep.Held = map[string]string{}
+			}
+			rep.Held[n] = why
+		}
+	}()
+	d.noteHolders(cs, managed)
 	// The assignment is sound. Should the apply fail from here on (another
 	// container's image or port, a create), the containers of an app it no
 	// longer has anything of go all the same, as stale would have it at the
@@ -735,6 +751,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		d.keepRoutesAfter(ctx, cs, liveBefore, files, heldHosts(cs, managed, hold, d.recordedApp), event)
 		rep.Held = hold.reasons(cs)
 	}
+
+	// The routes of a namespace that must keep its gateway, as they are now.
+	if pairHeld == nil {
+		pairHeld = map[string]string{}
+	}
+	d.checkGateways(ctx, cs, pairHeld, event)
 
 	// The new containers are up: retire what the assignment no longer has.
 	// A roll's old container left by a crash drains with its service's
@@ -1754,7 +1776,7 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	if files.dir != "" {
 		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: files.dir, Target: files.mountAt, ReadOnly: true})
 	}
-	hc.Sysctls = maps.Clone(c.Sysctls) // checkNamespaces: allowedSysctls alone
+	hc.Sysctls = d.sysctlsHere(c.Sysctls) // checkNamespaces: allowedSysctls alone
 	var nc *network.NetworkingConfig
 	if c.NetworkOf != "" {
 		// checkNamespaces: no network, port or address of its own. Docker
