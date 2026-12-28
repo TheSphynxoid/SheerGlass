@@ -26,6 +26,12 @@ release you know. The whole story of a release is in
   composed right then, the set, deletion or fill-in still succeeds, with a
   notice that the old value is admitted until the node is told, and
   `status` warns `gate-pending` until it is (each poll tries again).
+- An agent's set, copy (`from`), fill-in request or deletion of a secret
+  that a list names as a token, the spec file's or an access override's,
+  is held for its person, whether the secret is set or not; the approval
+  names the service or route, the entry and the domain. While an override
+  of an app's access or domain can't be read, an agent's set, copy or
+  fill-in of any secret of that app is held.
 - `status` and the app's page warn `gate-closed` when the ingress node
   can't check tokens, naming why in parentheses; the node's status has the
   same word in `gate`.
