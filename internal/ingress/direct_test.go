@@ -412,11 +412,11 @@ func TestCaddyValidateGeneratedConfigs(t *testing.T) {
 	}
 	// sg-caddytailnet with its internal CA (DNS-01 needs a Caddy with the
 	// Cloudflare module, which the stock image lacks), and with no route.
-	tail, err := CaddyTailnetConfig(tailRoutes(t), tailFrom, tailAt, testVerifier, nil)
+	tail, err := CaddyTailnetConfig(tailRoutes(t), testVerifier, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tailNone, err := CaddyTailnetConfig(nil, tailFrom, tailAt, testVerifier, nil)
+	tailNone, err := CaddyTailnetConfig(nil, testVerifier, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

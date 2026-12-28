@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -23,22 +24,29 @@ import (
 //     mode: a device of the tailnet of its own, with no capability, device,
 //     port or Docker socket, never the host's tailscaled. Its Serve config
 //     (ServeConfig) passes TCP 443 to sg-caddytailnet with the peer's
-//     tailnet address in a PROXY v2 header.
-//   - sg-caddytailnet is a Caddy of its own that serves those routes alone
-//     (CaddyTailnetConfig), on its pinned address of sg-tailedge only. Its
-//     PROXY wrapper takes a header from sg-tailnet's pinned address alone,
-//     and a request whose peer is no tailnet address is refused before any
-//     route. A tailnet entry is decided by the verifier, which asks
+//     tailnet address in a PROXY v2 header. It holds the pair's network
+//     namespace: on sg-edge (its way out, with the default route, and to
+//     the verifier) and on the routes' app networks, forwarding off.
+//   - sg-caddytailnet is a Caddy of its own, in sg-tailnet's namespace, that
+//     serves those routes alone (CaddyTailnetConfig) on 127.0.0.2:8443.
+//     Nothing outside the namespace reaches a loopback address there (the
+//     kernel drops one from any other interface), and netstack hands a
+//     tailnet peer 127.0.0.1 alone, so only Serve, dialling from
+//     127.0.0.1, reaches it. Its PROXY wrapper takes a header from
+//     127.0.0.1 alone, and a request whose peer is no tailnet address is
+//     refused before any route. Nothing of it listens on 127.0.0.1: no
+//     admin API. A tailnet entry is decided by the verifier, which asks
 //     sg-tailnet's LocalAPI who the peer is (WhoIs).
+//
+// Docker binds the shared namespace to sg-tailnet's id: whenever
+// sg-tailnet is made or started anew, sg-caddytailnet is made anew after
+// it (the runtime's NetworkOf), a short stop of the tailnet routes alone.
 //
 // The platform names have a single hyphen after "sg", which no app's
 // object can have (see CaddyPublicName).
 const (
 	TailnetName      = "sg-tailnet"
 	CaddyTailnetName = "sg-caddytailnet"
-	// TailnetNetwork is the pair's network: the two of them alone, each at
-	// its pinned address (TailnetAddresses), on tailnet.subnet.
-	TailnetNetwork = "sg-tailedge"
 	// TailnetStateVolume is sg-tailnet's state: the node's identity. Losing
 	// it needs a new auth key (TS_AUTH_ONCE: a spent key is never used
 	// again), so it is kept when the pair is removed.
@@ -57,6 +65,8 @@ const (
 	// config.
 	CaddyTailnetConfigPath = "/etc/sheerglass/caddytailnet.json"
 	caddyTailnetPort       = 8443
+	// tailnetServeFrom is where Serve dials sg-caddytailnet from.
+	tailnetServeFrom = "127.0.0.1/32"
 
 	tailnetStateDir = "/var/lib/tailscale"
 	tailnetRunDir   = "/run/sg"
@@ -96,12 +106,22 @@ var tailnetListenerEnv = map[string]string{
 // the served domains in DNS01Zone (the token's zone) by DNS-01; every
 // other domain's comes from Caddy's internal CA.
 type TailnetEntry struct {
-	AuthKey, ControlURL, Hostname, Image, Subnet string
-	DNS01                                        bool
-	CFToken                                      string
-	DNS01Zone                                    string
-	Verifier                                     string
+	AuthKey, ControlURL, Hostname, Image string
+	DNS01                                bool
+	CFToken                              string
+	DNS01Zone                            string
+	Verifier                             string
 }
+
+// tailnetListen is sg-caddytailnet's address in sg-tailnet's namespace: a
+// loopback address that is not 127.0.0.1, which netstack hands to tailnet
+// peers. (127.0.0.3 would be a roll's.)
+var tailnetListen = netip.MustParseAddr("127.0.0.2")
+
+// tailnetSysctls turn forwarding off in sg-tailnet's namespace: on sg-edge
+// and every app network of the tailnet routes, it would otherwise route
+// between them. Serve needs none (netstack is no kernel forwarding).
+var tailnetSysctls = map[string]string{"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.forwarding": "0"}
 
 var tailnetLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -112,31 +132,10 @@ func printableASCII(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e })
 }
 
-// TailnetAddresses are the pinned addresses on the pair's subnet, an IPv4
-// /29: sg-tailnet at its second address (.2) and sg-caddytailnet at its
-// third (.3), after the gateway. The network's dynamic range is its upper
-// half (tailnetDynamic), so Docker gives neither to anything else.
-func TailnetAddresses(subnet string) (tailnet, caddy netip.Addr, err error) {
-	p, err := netip.ParsePrefix(subnet)
-	if err != nil || !p.Addr().Is4() || p.Bits() != 29 || p != p.Masked() {
-		return netip.Addr{}, netip.Addr{}, fmt.Errorf("ingress: the tailnet subnet %q must be an IPv4 /29 without host bits", subnet)
-	}
-	tailnet = p.Addr().Next().Next()
-	return tailnet, tailnet.Next(), nil
-}
-
-// tailnetDynamic is the upper half of the pair's /29, where Docker places
-// a container that pins no address.
-func tailnetDynamic(subnet string) string {
-	p := netip.MustParsePrefix(subnet)
-	b := p.Addr().As4()
-	b[3] |= 4
-	return netip.PrefixFrom(netip.AddrFrom4(b), 30).String()
-}
-
 // ServeConfig is sg-tailnet's Serve config: TCP 443 forwarded to
-// sg-caddytailnet's port at caddy with a PROXY v2 header, and nothing else
-// (no Web handler, no Funnel: the routes never leave the tailnet).
+// sg-caddytailnet's port at caddy (tailnetListen, in sg-tailnet's own
+// namespace) with a PROXY v2 header, and nothing else (no Web handler, no
+// Funnel: the routes never leave the tailnet).
 func ServeConfig(caddy netip.Addr) []byte {
 	type handler struct {
 		TCPForward    string
@@ -149,14 +148,16 @@ func ServeConfig(caddy netip.Addr) []byte {
 }
 
 // CaddyTailnetConfig is sg-caddytailnet's JSON config. It pins:
-//   - one server listening on listen:8443 alone (the pinned address on
-//     sg-tailedge, never the networks it joins), its listener wrapped by
-//     proxy_protocol, which takes a header from from (sg-tailnet's pinned
-//     address) alone and refuses one from any other peer, then TLS. A
-//     connection without a header keeps its own address, so the first
-//     route refuses (the fixed 403) every request whose peer is no tailnet
-//     address (tailnetRanges). Only HTTP/1.1 and HTTP/2; no redirect server
-//     (nothing on :80);
+//   - one server listening on 127.0.0.2:8443 alone (tailnetListen), its
+//     listener wrapped by proxy_protocol, which takes a header from
+//     127.0.0.1 (Serve) alone and refuses one from any other peer, then
+//     TLS. A connection without a header keeps its own address, so the
+//     first route refuses (the fixed 403) every request whose peer is no
+//     tailnet address (tailnetRanges). Only HTTP/1.1 and HTTP/2; no
+//     redirect server (nothing on :80);
+//   - no admin API: on 127.0.0.1 a tailnet peer would reach it (netstack
+//     forwards there), whatever Host it sends. The config is reloaded by
+//     the file watch (--watch);
 //   - the routes whose list has a tailnet entry (Allow.HasTailnet, a list
 //     of NewTailnetAllow), each as on sg-caddy (listRoutes), but with the
 //     peer as the client: no proxy is trusted. An entry of addresses alone
@@ -171,11 +172,8 @@ func ServeConfig(caddy netip.Addr) []byte {
 //   - TLS for the served domains: by DNS-01 through Cloudflare for those
 //     in dns01 (the token is the placeholder {env.CF_API_TOKEN}), every
 //     other's from Caddy's internal CA. None takes a public ACME challenge;
-//   - logs and the admin API as on sg-caddy.
-func CaddyTailnetConfig(routes []Route, from, listen netip.Addr, verifier string, dns01 []string) ([]byte, error) {
-	if !from.Is4() || !listen.Is4() || from == listen {
-		return nil, fmt.Errorf("ingress: the tailnet pair's addresses %s and %s are not two IPv4 addresses", from, listen)
-	}
+//   - logs as on sg-caddy.
+func CaddyTailnetConfig(routes []Route, verifier string, dns01 []string) ([]byte, error) {
 	if verifier != "" && !hostPort(verifier) {
 		return nil, fmt.Errorf("ingress: the verifier %q is not address:port", verifier)
 	}
@@ -243,11 +241,11 @@ func CaddyTailnetConfig(routes []Route, from, listen netip.Addr, verifier string
 		}
 	}
 	srv := map[string]any{
-		"listen": []string{netip.AddrPortFrom(listen, caddyTailnetPort).String()},
+		"listen": []string{netip.AddrPortFrom(tailnetListen, caddyTailnetPort).String()},
 		"listener_wrappers": []any{
 			map[string]any{
 				"wrapper": "proxy_protocol", "timeout": tailnetProxyTimeout,
-				"allow": []string{netip.PrefixFrom(from, 32).String()}, "fallback_policy": "reject",
+				"allow": []string{tailnetServeFrom}, "fallback_policy": "reject",
 			},
 			map[string]any{"wrapper": "tls"},
 		},
@@ -291,7 +289,7 @@ func CaddyTailnetConfig(routes []Route, from, listen netip.Addr, verifier string
 		httpApp["pki"] = map[string]any{"certificate_authorities": map[string]any{"local": map[string]any{"install_trust": false}}}
 	}
 	cfg := map[string]any{
-		"admin":   map[string]any{"listen": adminListen},
+		"admin":   map[string]any{"disabled": true},
 		"logging": map[string]any{"logs": logs},
 		"apps":    httpApp,
 	}
@@ -342,27 +340,28 @@ func tailnetListRoutes(r Route, proxy map[string]any, verifier string) []any {
 	return append(out, closedRoute(r.Domain))
 }
 
-// TailnetPlatform is the tailnet pair of org's deployment, its network and
-// its volumes:
+// TailnetPlatform is the tailnet pair of org's deployment and its volumes:
 //   - sg-tailnet: t.Image in userspace mode (TS_USERSPACE), joined once
 //     with t.AuthKey (TS_AUTH_ONCE; the key in its env alone, a secret),
 //     its state in TailnetStateVolume and its LocalAPI socket in
 //     TailnetRunVolume, its Serve config a Reload file (ServeConfig), no
 //     log sent to Tailscale (TS_NO_LOGS_NO_SUPPORT), every listener of
 //     containerboot's off (tailnetListenerEnv), and the control server
-//     (TS_EXTRA_ARGS) only with t.ControlURL; on sg-tailedge alone, pinned;
+//     (TS_EXTRA_ARGS) only with t.ControlURL. It holds the pair's
+//     network namespace: on sg-edge, which keeps the default route
+//     (GatewayNetwork), and on appNets (the upstreams' networks, joined
+//     live), with forwarding off (tailnetSysctls), and no address pinned;
 //   - sg-caddytailnet: caddyImage serving routes (CaddyTailnetConfig, a
-//     Reload file) on sg-tailedge, pinned, on sg-edge (to reach the
-//     verifier) and on appNets (its upstreams' networks, joined live);
-//     its data in CaddyTailnetVolume, and with t.DNS01 the Cloudflare
-//     token in its env alone, a secret;
+//     Reload file) in sg-tailnet's namespace (NetworkOf), on no network of
+//     its own; its data in CaddyTailnetVolume, and with t.DNS01 the
+//     Cloudflare token in its env alone, a secret;
 //   - neither has a port, a capability, a device or the Docker socket.
 //
 // A change of routes or app networks changes no container's hash: the
 // configs are Reload files and networks are joined live.
-func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, appNets []string, caddyImage string) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
-	fail := func(format string, a ...any) ([]model.Container, []model.NetworkSpec, []model.VolumeSpec, error) {
-		return nil, nil, nil, fmt.Errorf("ingress: "+format, a...)
+func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, appNets []string, caddyImage string) ([]model.Container, []model.VolumeSpec, error) {
+	fail := func(format string, a ...any) ([]model.Container, []model.VolumeSpec, error) {
+		return nil, nil, fmt.Errorf("ingress: "+format, a...)
 	}
 	// Errors never quote the key, the token or the control server.
 	switch {
@@ -386,10 +385,6 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 			return fail("the tailnet control server is not an https URL in printable ASCII")
 		}
 	}
-	tsIP, caddyIP, err := TailnetAddresses(t.Subnet)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	var dns01 []string
 	if t.DNS01 {
 		zone := hostname.Canonical(t.DNS01Zone)
@@ -399,9 +394,9 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 			}
 		}
 	}
-	conf, err := CaddyTailnetConfig(routes, tsIP, caddyIP, t.Verifier, dns01)
+	conf, err := CaddyTailnetConfig(routes, t.Verifier, dns01)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	labels := func(kindKey, kindVal string) map[string]string {
 		return map[string]string{
@@ -434,41 +429,44 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 			return fail("sg-tailnet's %s is not printable ASCII", k)
 		}
 	}
+	nets := slices.Clone(appNets)
+	slices.Sort(nets)
+	nets = slices.Compact(nets)
+	nets = slices.DeleteFunc(nets, func(n string) bool { return n == EdgeNetwork })
 	ts := model.Container{
-		Name:     TailnetName,
-		Image:    t.Image,
-		Env:      env,
-		Networks: []string{TailnetNetwork},
-		IPv4:     map[string]string{TailnetNetwork: tsIP.String()},
-		Labels:   labels(resolve.LabelService, "tailnet"),
+		Name:  TailnetName,
+		Image: t.Image,
+		Env:   env,
+		// sg-edge first: the network it is made on, never left.
+		Networks:       append([]string{EdgeNetwork}, nets...),
+		GatewayNetwork: EdgeNetwork,
+		Sysctls:        maps.Clone(tailnetSysctls),
+		Labels:         labels(resolve.LabelService, "tailnet"),
 		Mounts: []model.Mount{
 			{Volume: TailnetStateVolume, ContainerPath: tailnetStateDir},
 			{Volume: TailnetRunVolume, ContainerPath: tailnetRunDir},
 		},
-		Files: []model.File{{Path: TailnetServePath, Content: ServeConfig(caddyIP), Mode: 0o644, Reload: true}},
+		Files: []model.File{{Path: TailnetServePath, Content: ServeConfig(tailnetListen), Mode: 0o644, Reload: true}},
 		// Sealed to a keyed node's key like any secret env. Only the name
 		// is outside the hash: the value is in it, so a new key recreates
 		// sg-tailnet.
 		SecretEnv: []string{"TS_AUTHKEY"},
 	}
-	nets := slices.Clone(appNets)
-	slices.Sort(nets)
-	nets = slices.Compact(nets)
-	nets = slices.DeleteFunc(nets, func(n string) bool { return n == TailnetNetwork || n == EdgeNetwork })
 	caddyEnv := map[string]string{}
 	if t.DNS01 {
 		caddyEnv[CFTokenEnv] = t.CFToken
 	}
 	ct := model.Container{
-		Name:     CaddyTailnetName,
-		Image:    caddyImage,
-		Cmd:      []string{"caddy", "run", "--config", CaddyTailnetConfigPath, "--watch"},
-		Env:      caddyEnv,
-		Networks: append([]string{TailnetNetwork, EdgeNetwork}, nets...),
-		IPv4:     map[string]string{TailnetNetwork: caddyIP.String()},
-		Labels:   labels(resolve.LabelService, "caddytailnet"),
-		Mounts:   []model.Mount{{Volume: CaddyTailnetVolume, ContainerPath: "/data"}},
-		Files:    []model.File{{Path: CaddyTailnetConfigPath, Content: conf, Mode: 0o644, Reload: true}},
+		Name:  CaddyTailnetName,
+		Image: caddyImage,
+		Cmd:   []string{"caddy", "run", "--config", CaddyTailnetConfigPath, "--watch"},
+		Env:   caddyEnv,
+		// In sg-tailnet's namespace: made anew whenever it is.
+		NetworkOf: TailnetName,
+		DependsOn: []string{TailnetName},
+		Labels:    labels(resolve.LabelService, "caddytailnet"),
+		Mounts:    []model.Mount{{Volume: CaddyTailnetVolume, ContainerPath: "/data"}},
+		Files:     []model.File{{Path: CaddyTailnetConfigPath, Content: conf, Mode: 0o644, Reload: true}},
 	}
 	if t.DNS01 {
 		ct.SecretEnv = []string{CFTokenEnv}
@@ -476,16 +474,14 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 	cs := []model.Container{ts, ct}
 	for i := range cs {
 		if err := resolve.SetConfigHash(&cs[i]); err != nil {
-			return nil, nil, nil, fmt.Errorf("ingress: %w", err)
+			return nil, nil, fmt.Errorf("ingress: %w", err)
 		}
 	}
-	net := model.NetworkSpec{Name: TailnetNetwork, IPv4Subnet: t.Subnet, IPv4Range: tailnetDynamic(t.Subnet),
-		Labels: labels(resolve.LabelNetwork, "tailedge")}
 	base := org + "/" + PlatformApp + "/"
 	vols := []model.VolumeSpec{
 		{Name: TailnetStateVolume, Path: base + "tailnetstate"},
 		{Name: TailnetRunVolume, Path: base + "tailnetrun"},
 		{Name: CaddyTailnetVolume, Path: base + "tailnetcerts"},
 	}
-	return cs, []model.NetworkSpec{net}, vols, nil
+	return cs, vols, nil
 }

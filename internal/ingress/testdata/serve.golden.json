@@ -1,1 +1,1 @@
-{"TCP":{"443":{"TCPForward":"10.254.253.3:8443","ProxyProtocol":2}}}
+{"TCP":{"443":{"TCPForward":"127.0.0.2:8443","ProxyProtocol":2}}}

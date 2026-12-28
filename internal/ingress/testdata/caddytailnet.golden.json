@@ -1,6 +1,6 @@
 {
   "admin": {
-    "listen": "localhost:2019"
+    "disabled": true
   },
   "apps": {
     "http": {
@@ -47,12 +47,12 @@
           },
           "idle_timeout": "5m",
           "listen": [
-            "10.254.253.3:8443"
+            "127.0.0.2:8443"
           ],
           "listener_wrappers": [
             {
               "allow": [
-                "10.254.253.2/32"
+                "127.0.0.1/32"
               ],
               "fallback_policy": "reject",
               "timeout": "5s",
