@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -42,6 +43,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
@@ -51,6 +53,7 @@ const (
 	dialArg     = "sg-dial"      // TCP connections to the addresses given (dialReq) as JSON
 	udpRecvArg  = "sg-udp-recv"  // print each datagram to the port given
 	udpSendArg  = "sg-udp-send"  // send a datagram to an address
+	udpProbeArg = "sg-udp-probe" // a datagram to each address (dialReq), and which answered
 	tailPeer    = "100.64.0.2"   // a device of the tailnet the fake verifier knows
 	tailOther   = "100.64.0.3"   // a device it does not
 	tailOutside = "100.64.1.9"   // outside the ips entry's range
@@ -69,6 +72,9 @@ func init() {
 	}
 	if len(os.Args) == 4 && os.Args[1] == udpSendArg {
 		os.Exit(runUDPSend(os.Args[2], os.Args[3]))
+	}
+	if len(os.Args) == 3 && os.Args[1] == udpProbeArg {
+		os.Exit(runUDPProbe(os.Args[2]))
 	}
 }
 
@@ -131,6 +137,40 @@ func runUDPRecv(port string) int {
 		}
 		fmt.Println(string(b[:n]))
 	}
+}
+
+// runUDPProbe prints, as JSON, each address of the request and whether
+// anything answered a datagram sent there within dialBound.
+func runUDPProbe(arg string) int {
+	var q dialReq
+	if err := json.Unmarshal([]byte(arg), &q); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	out := make(map[string]bool, len(q.To))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, to := range q.To {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answered := false
+			if c, err := net.Dial("udp", to); err == nil {
+				c.SetDeadline(time.Now().Add(dialBound))
+				c.Write([]byte("sg-probe"))
+				_, err := c.Read(make([]byte, 512))
+				answered = err == nil
+				c.Close()
+			}
+			mu.Lock()
+			out[to] = answered
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	b, _ := json.Marshal(out)
+	fmt.Println(string(b))
+	return 0
 }
 
 func runUDPSend(to, payload string) int {
@@ -232,6 +272,12 @@ func (r *rig) tailCaddy() string  { return "sg-t" + r.id + "-caddytailnet" }
 func (r *rig) app2Net() string    { return "sg-a" + r.id + "-app2" }
 func (r *rig) app2Subnet() string { return strings.Replace(r.appSubnet, "10.252.", "10.250.", 1) }
 
+// app2Subnet6 is app2Net's IPv6 subnet: it is dual-stack, as an app's
+// network may be (ipv6_subnet).
+func (r *rig) app2Subnet6() string {
+	return "fd00:250:" + strings.Split(r.appSubnet, ".")[2] + "::/64"
+}
+
 // platformLabels are the rig's labels as the platform's (its app
 // _platform): the runtime shares a namespace and sets sysctls only there.
 func (r *rig) platformLabels(svc string) map[string]string {
@@ -308,7 +354,7 @@ func (r *rig) tailnetAssignment(app2 bool) *model.Assignment {
 	}
 	a.Containers = append(a.Containers, holder, ct)
 	if app2 {
-		a.Networks = append(a.Networks, model.NetworkSpec{Name: r.app2Net(), IPv4Subnet: r.app2Subnet(), Labels: r.labels("net2")})
+		a.Networks = append(a.Networks, model.NetworkSpec{Name: r.app2Net(), IPv4Subnet: r.app2Subnet(), IPv6Subnet: r.app2Subnet6(), Labels: r.labels("net2")})
 	}
 	return a
 }
@@ -501,19 +547,26 @@ func (r *rig) listeners(in string, raw bool) []netip.AddrPort {
 		if len(f) < 4 || f[3] != "0A" { // TCP_LISTEN
 			continue
 		}
-		host, port, ok := strings.Cut(f[1], ":")
-		b, err := hex.DecodeString(host)
-		p, perr := strconv.ParseUint(port, 16, 16)
-		if !ok || err != nil || perr != nil || (len(b) != 4 && len(b) != 16) {
-			r.t.Fatalf("a line of /proc/net/tcp: %q", line)
-		}
-		for i := 0; i < len(b); i += 4 { // each word in host order
-			b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
-		}
-		a, _ := netip.AddrFromSlice(b)
-		ls = append(ls, netip.AddrPortFrom(a.Unmap(), uint16(p)))
+		ls = append(ls, procAddrPort(r.t, f[1]))
 	}
 	return ls
+}
+
+// procAddrPort is an address of /proc/net/{tcp,udp}{,6} ("0100007F:1F90"),
+// each 32-bit word in host order.
+func procAddrPort(t *testing.T, s string) netip.AddrPort {
+	t.Helper()
+	host, port, ok := strings.Cut(s, ":")
+	b, err := hex.DecodeString(host)
+	p, perr := strconv.ParseUint(port, 16, 16)
+	if !ok || err != nil || perr != nil || (len(b) != 4 && len(b) != 16) {
+		t.Fatalf("an address of /proc/net: %q", s)
+	}
+	for i := 0; i < len(b); i += 4 {
+		b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return netip.AddrPortFrom(a.Unmap(), uint16(p))
 }
 
 // dockerDNS is where Docker's embedded resolver listens in a container's
@@ -655,46 +708,192 @@ func TestTailnetForwardsNothing(t *testing.T) {
 	}
 }
 
+// defaultRoutes are the default routes in container name's namespace,
+// IPv4 and IPv6, as `ip route` words them.
+func (r *rig) defaultRoutes(name string, raw bool) (v4, v6 []string) {
+	r.t.Helper()
+	for _, fam := range []string{"-4", "-6"} {
+		cmd := []string{"ip", fam, "route"}
+		var out string
+		if raw {
+			_, out = r.rawExec(name, cmd...)
+		} else {
+			var sb strings.Builder
+			if err := r.d.Exec(r.ctx, name, cmd, &sb); err != nil {
+				r.t.Fatalf("routes of %s: %v", name, err)
+			}
+			out = sb.String()
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "default") {
+				if fam == "-4" {
+					v4 = append(v4, l)
+				} else {
+					v6 = append(v6, l)
+				}
+			}
+		}
+	}
+	return v4, v6
+}
+
 // sg-tailnet keeps its default route on sg-edge when it joins a network
-// Docker would otherwise take it from (gw-priority), live, without a
-// restart of either container of the pair.
+// Docker would otherwise give it to (gw-priority), and takes none for
+// IPv6 from a dual-stack app network (IPv6 off in its namespace): live,
+// without a restart of either container of the pair. A container of the
+// test's own, joined the same way without either, shows both would move.
 func TestTailnetKeepsItsGatewayOnSgEdge(t *testing.T) {
 	r := newRig(t)
 	r.startTailnet()
-	route := func(name string, raw bool) string {
-		t.Helper()
-		if raw {
-			_, out := r.rawExec(name, "ip", "route", "show", "default")
-			return strings.TrimSpace(out)
-		}
-		var out strings.Builder
-		if err := r.d.Exec(r.ctx, name, []string{"ip", "route", "show", "default"}, &out); err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(out.String())
-	}
-	edgeGW := "default via " + r.gatewayOf(r.edgeNet).String()
-	if got := route(r.tailHolder(), false); !strings.HasPrefix(got, edgeGW) {
-		t.Fatalf("sg-tailnet's default route %q, want %s", got, edgeGW)
+	edgeGW := "default via " + r.gatewayOf(r.edgeNet).String() + " "
+	onEdge := func(v4 []string) bool { return len(v4) == 1 && strings.HasPrefix(v4[0]+" ", edgeGW) }
+	if v4, v6 := r.defaultRoutes(r.tailHolder(), false); !onEdge(v4) || len(v6) != 0 {
+		t.Fatalf("sg-tailnet's default routes %q %q, want %s alone", v4, v6, edgeGW)
 	}
 	pair := r.running(r.tailHolder(), r.tailCaddy())
 	r.apply(r.tailnetAssignment(true))
 	r.keptRunning("sg-tailnet joining a network", pair)
 	r.addrOn(r.tailHolder(), r.app2Net())
-	if got := route(r.tailHolder(), false); !strings.HasPrefix(got, edgeGW) {
-		t.Errorf("after joining %s, sg-tailnet's default route %q, want %s", r.app2Net(), got, edgeGW)
-	}
-	// Without gw-priority it moves: the test's own container, the same way.
-	ctl := r.outsider("gw", []string{r.edgeNet}, nil)
-	if _, err := r.cli.NetworkConnect(r.ctx, r.app2Net(), client.NetworkConnectOptions{Container: ctl}); err != nil {
-		t.Fatal(err)
-	}
-	if got := route(ctl, true); strings.HasPrefix(got, edgeGW) {
-		t.Logf("this Docker kept the default route without gw-priority too (%q): the check above shows less here", got)
+	if v4, v6 := r.defaultRoutes(r.tailHolder(), false); !onEdge(v4) || len(v6) != 0 {
+		t.Errorf("after joining %s, sg-tailnet's default routes %q %q, want %s alone", r.app2Net(), v4, v6, edgeGW)
 	}
 	testwait.For(t, "sg-caddytailnet serving after the join", func() bool {
 		return r.viaTailnet(tailPeer, "ips.example.test").Status == http.StatusOK
 	})
+	ctl := r.outsider("gw", []string{r.edgeNet}, nil)
+	if _, err := r.cli.NetworkConnect(r.ctx, r.app2Net(), client.NetworkConnectOptions{Container: ctl}); err != nil {
+		t.Fatal(err)
+	}
+	v4, v6 := r.defaultRoutes(ctl, true)
+	if onEdge(v4) || len(v6) == 0 {
+		t.Skipf("this Docker gives a container joined without gw-priority and with IPv6 the routes %q %q: the checks above can't fail here", v4, v6)
+	}
+}
+
+// applyHeld applies a, waiting for images as apply does, and returns the
+// report, held containers and all.
+func (r *rig) applyHeld(a *model.Assignment) runtime.Report {
+	r.t.Helper()
+	for {
+		rep, err := r.d.Apply(r.ctx, a)
+		if err != nil {
+			r.t.Fatalf("apply: %v (events %v)", err, rep.Events)
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(rep.Held)), runtime.Waits) {
+			return rep
+		}
+		select {
+		case <-r.d.Wake():
+		case <-r.ctx.Done():
+			r.t.Fatalf("apply: waited for an image: %v", r.ctx.Err())
+		}
+	}
+}
+
+// A namespace whose default route goes through an app network is not
+// served: here the kernel says it has no IPv6 (a ProcRoot without it), so
+// sg-tailnet starts without the IPv6 sysctls (it still starts), and takes
+// its IPv6 default route from the dual-stack app network. The apply reads
+// it, stops the pair and says so; the next apply does not start it again;
+// nothing else is touched. Once its networks change it serves again.
+func TestTailnetStoppedWhenItsRouteLeaves(t *testing.T) {
+	r := newRig(t)
+	r.d.ProcRoot = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(r.d.ProcRoot, "sys", "net", "ipv4"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep := r.applyHeld(r.tailnetAssignment(true))
+	for _, n := range []string{r.tailHolder(), r.tailCaddy()} {
+		if !strings.HasPrefix(rep.Held[n], "tailnet-route-unsafe:") {
+			t.Errorf("%s held as %q", n, rep.Held[n])
+		}
+	}
+	c, err := r.cli.ContainerInspect(r.ctx, r.tailHolder(), client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Container.HostConfig.Sysctls; len(got) != 1 || got["net.ipv4.ip_forward"] != "0" {
+		t.Errorf("without IPv6, sg-tailnet's sysctls %v, want ip_forward alone", got)
+	}
+	if c.Container.State.Running {
+		t.Error("sg-tailnet runs with a default route through an app network")
+	}
+	r.waitServed("open.example.test")
+	others := r.running(r.caddy, r.upstream, r.verifierName())
+	rep = r.applyHeld(r.tailnetAssignment(true))
+	if !strings.HasPrefix(rep.Held[r.tailHolder()], "tailnet-route-unsafe:") {
+		t.Errorf("applied again: held %v", rep.Held)
+	}
+	for _, n := range []string{r.tailHolder(), r.tailCaddy()} {
+		if c, err := r.cli.ContainerInspect(r.ctx, n, client.ContainerInspectOptions{}); err == nil && c.Container.State.Running {
+			t.Errorf("applied again: %s runs", n)
+		}
+	}
+	r.keptRunning("the pair stopped", others)
+	// Off the dual-stack network: it serves again.
+	r.apply(r.tailnetAssignment(false))
+	testwait.For(t, "the tailnet routes again", func() bool {
+		return r.viaTailnet(tailPeer, "ips.example.test").Status == http.StatusOK
+	})
+}
+
+// withHolder is a with sg-tailnet changed by change, its hash new.
+func (r *rig) withHolder(a *model.Assignment, hash string, change func(c *model.Container)) *model.Assignment {
+	i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == r.tailHolder() })
+	change(&a.Containers[i])
+	a.Containers[i].ConfigHash = hash
+	return a
+}
+
+// sg-tailnet made anew (a new key or image): sg-caddytailnet is made anew
+// after it, in the same apply, and the tailnet routes serve again.
+// Nothing else is touched.
+func TestCaddyTailnetFollowsItsHolderMadeAnew(t *testing.T) {
+	r := newRig(t)
+	r.startTailnet()
+	others := r.running(r.caddy, r.upstream, r.verifierName())
+	pair := r.running(r.tailHolder(), r.tailCaddy())
+	r.apply(r.withHolder(r.tailnetAssignment(false), "tailnet2", func(c *model.Container) {}))
+	now := r.running(r.tailHolder(), r.tailCaddy())
+	for n := range pair {
+		if now[n] == pair[n] {
+			t.Errorf("%s was not made anew", n)
+		}
+	}
+	testwait.For(t, "the tailnet routes again", func() bool {
+		return r.viaTailnet(tailPeer, "ips.example.test").Status == http.StatusOK
+	})
+	r.keptRunning("sg-tailnet made anew", others)
+}
+
+// A new sg-tailnet that does not run is taken back: the old one is put
+// back and started, in a namespace of its own again. Its start wakes the
+// agent, and the tailnet routes serve again, the update not tried again.
+func TestCaddyTailnetBackAfterItsHolderIsPutBack(t *testing.T) {
+	r := newRig(t)
+	r.startTailnet()
+	others := r.running(r.caddy, r.upstream, r.verifierName())
+	oldID := strings.Fields(r.running(r.tailHolder())[r.tailHolder()])[0]
+	wctx, stop := context.WithCancel(r.ctx)
+	defer stop()
+	go r.d.Watch(wctx, func() {})
+	bad := func() *model.Assignment {
+		return r.withHolder(r.tailnetAssignment(false), "tailnet-bad", func(c *model.Container) { c.Cmd = []string{"sh", "-c", "exit 3"} })
+	}
+	rep, err := r.d.Apply(r.ctx, bad())
+	t.Logf("the failed update: %v, held %v", err, rep.Held)
+	if id := strings.Fields(r.running(r.tailHolder())[r.tailHolder()])[0]; id != oldID {
+		t.Fatalf("sg-tailnet is %s, want the old one (%s) put back", id, oldID)
+	}
+	testwait.For(t, "the tailnet routes again", func() bool {
+		select {
+		case <-r.d.Wake():
+			r.d.Apply(r.ctx, bad())
+		default:
+		}
+		return r.viaTailnet(tailPeer, "ips.example.test").Status == http.StatusOK
+	})
+	r.keptRunning("sg-tailnet put back", others)
 }
 
 // When sg-tailnet starts again (Docker's restart policy, or a hand),

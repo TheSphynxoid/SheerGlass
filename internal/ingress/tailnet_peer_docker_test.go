@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -320,27 +321,58 @@ func TestTailnetPeerEndToEnd(t *testing.T) {
 		t.Errorf("the verifier saw %+v, want one check of %s", seen, tailPeer)
 	}
 
-	// Nothing else of the namespace: every port a peer could name is
-	// handed to 127.0.0.1, where nothing of Caddy's or containerboot's is.
-	var ports []string
-	for _, p := range []uint16{80, 2019, 8443, 9002, 9090, 8080, 5252, 1055} {
-		ports = append(ports, netip.AddrPortFrom(box, p).String())
+	// Every socket that listens in the namespace, TCP or UDP, on any
+	// address, dialled from the device at the same port (netstack hands a
+	// peer's connection to 127.0.0.1:<port>). Two are tailscaled's own and
+	// allowed, each named by its port:
+	//   - its peer API (TCP, on 0.0.0.0 bound to lo): it knows the peer by
+	//     WireGuard, never by anything the peer sends, and has no path to
+	//     Caddy (it dials nothing on 127.0.0.2), so it can't make a request
+	//     there under another device's address. It answers the device,
+	//     naming it: checked below;
+	//   - magicsock (UDP): the tailnet's own transport, which takes only
+	//     authenticated WireGuard and disco packets. It answers no probe.
+	// Docker's resolver on 127.0.0.11 and Caddy's 127.0.0.2:8443 are not
+	// on 127.0.0.1: the device reaches neither. Any other socket fails.
+	peerAPI, magic := r.tailscaledPorts(r.tailHolder())
+	tcp, udp := r.sockets(r.tailHolder())
+	if len(tcp) == 0 || len(udp) == 0 {
+		t.Fatalf("sockets %v %v: none read", tcp, udp)
 	}
-	noneMade(t, "the device", r.dial(in, true, dialReq{To: ports}))
-	if got := r.dial(in, true, dialReq{To: []string{netip.AddrPortFrom(box, 443).String()}}); !got[netip.AddrPortFrom(box, 443).String()] {
-		t.Error("the device does not reach Serve's port: the check above says nothing")
-	}
-	own := r.ownSockets(r.tailHolder())
-	for _, l := range r.listenersWithInode(r.tailHolder()) {
+	var tcpTo, udpTo []string
+	for _, l := range tcp {
 		switch {
-		case l.at == netip.MustParseAddrPort(tailListen) || l.at.Addr() == dockerDNS:
-		case own[l.inode] && !l.at.Addr().IsLoopback():
-			// tailscaled's own (its peer API, on 0.0.0.0 bound to lo):
-			// authenticated by peer, named in the docs.
-			t.Logf("tailscaled listens on %s", l.at)
+		case l == netip.MustParseAddrPort(tailListen) || l.Addr() == dockerDNS || l.Port() == peerAPI:
 		default:
-			t.Errorf("%s listens in sg-tailnet's namespace", l.at)
+			t.Errorf("TCP %s listens in sg-tailnet's namespace", l)
 		}
+		tcpTo = append(tcpTo, netip.AddrPortFrom(box, l.Port()).String())
+	}
+	for _, l := range udp {
+		if l.Addr() != dockerDNS && !magic[l.Port()] {
+			t.Errorf("UDP %s listens in sg-tailnet's namespace", l)
+		}
+		udpTo = append(udpTo, netip.AddrPortFrom(box, l.Port()).String())
+	}
+	tcpTo = append(tcpTo, netip.AddrPortFrom(box, 2019).String(), netip.AddrPortFrom(box, 80).String())
+	slices.Sort(tcpTo)
+	tcpTo = slices.Compact(tcpTo)
+	peerAt := netip.AddrPortFrom(box, peerAPI).String()
+	for to, made := range r.dial(in, true, dialReq{To: tcpTo}) {
+		if made != (to == peerAt) {
+			t.Errorf("from the device, a connection to %s: made %v", to, made)
+		}
+	}
+	if page := r.rawSend(in, allowReq{URL: "http://" + peerAt + "/"}); page.Status != http.StatusOK || !strings.Contains(page.Body, tailPeer) {
+		t.Errorf("the peer API's page: %d, naming the device %v", page.Status, strings.Contains(page.Body, tailPeer))
+	}
+	for to, replied := range r.udpProbe(in, udpTo) {
+		if replied {
+			t.Errorf("from the device, UDP %s answered", to)
+		}
+	}
+	if got := r.dial(in, true, dialReq{To: []string{netip.AddrPortFrom(box, 443).String()}}); !got[netip.AddrPortFrom(box, 443).String()] {
+		t.Error("the device does not reach Serve's port: the checks above say nothing")
 	}
 
 	// No app network through sg-tailnet, even with a route to it.
@@ -383,43 +415,85 @@ func TestTailnetPeerEndToEnd(t *testing.T) {
 	r.keptRunning("sg-tailnet restarted", others)
 }
 
-// listened is a listening socket and its inode.
-type listened struct {
-	at    netip.AddrPort
-	inode string
+// tailscaledPorts are sg-tailnet's peer API port and its magicsock UDP
+// ports, as `tailscale status --json` says them (Self.PeerAPIURL, and the
+// ports of Self.Addrs, its endpoints).
+func (r *rig) tailscaledPorts(name string) (peerAPI uint16, magic map[uint16]bool) {
+	r.t.Helper()
+	code, out := r.rawExec(name, "tailscale", "--socket=/run/sg/"+ingress.TailnetSocket, "status", "--json")
+	var st struct {
+		Self struct {
+			PeerAPIURL []string
+			Addrs      []string
+		}
+	}
+	if code != 0 || json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &st) != nil {
+		r.t.Fatalf("tailscale status: %d", code)
+	}
+	magic = map[uint16]bool{}
+	for _, a := range st.Self.Addrs {
+		if ap, err := netip.ParseAddrPort(a); err == nil {
+			magic[ap.Port()] = true
+		}
+	}
+	for _, u := range st.Self.PeerAPIURL {
+		if i := strings.LastIndex(u, ":"); i >= 0 {
+			if p, err := strconv.ParseUint(u[i+1:], 10, 16); err == nil {
+				peerAPI = uint16(p)
+			}
+		}
+	}
+	if peerAPI == 0 || len(magic) == 0 {
+		r.t.Fatalf("tailscale status names peer API %v and endpoints %v", st.Self.PeerAPIURL, st.Self.Addrs)
+	}
+	return peerAPI, magic
 }
 
-// listenersWithInode is listeners' with each socket's inode.
-func (r *rig) listenersWithInode(in string) []listened {
+// sockets are the TCP sockets listening in container name's namespace, and
+// its UDP sockets bound to no peer (which take datagrams from anyone).
+func (r *rig) sockets(name string) (tcp, udp []netip.AddrPort) {
 	r.t.Helper()
-	code, out := r.rawExec(in, "cat", "/proc/net/tcp", "/proc/net/tcp6")
+	tcp = r.listeners(name, true)
+	code, out := r.rawExec(name, "cat", "/proc/net/udp", "/proc/net/udp6")
 	if code != 0 {
-		r.t.Fatalf("/proc/net/tcp in %s: %q", in, out)
+		r.t.Fatalf("/proc/net/udp in %s: %q", name, out)
 	}
-	ats := r.listeners(in, true)
-	var ls []listened
-	i := 0
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line)
-		if len(f) < 10 || f[3] != "0A" {
+		if len(f) < 4 || f[0] == "sl" {
 			continue
 		}
-		ls = append(ls, listened{at: ats[i], inode: f[9]})
-		i++
+		if strings.Trim(strings.ReplaceAll(f[2], ":", ""), "0") != "" {
+			continue // connected: it takes datagrams from its peer alone
+		}
+		udp = append(udp, procAddrPort(r.t, f[1]))
 	}
-	return ls
+	return tcp, udp
 }
 
-// ownSockets are the inodes of the sockets the processes of container in
-// hold (its own pid namespace: none of a container sharing its network).
-func (r *rig) ownSockets(in string) map[string]bool {
+// rawSend runs q in container in, which the driver need not manage.
+func (r *rig) rawSend(in string, q allowReq) allowResp {
 	r.t.Helper()
-	_, out := r.rawExec(in, "sh", "-c", "ls -l /proc/[0-9]*/fd 2>/dev/null")
-	own := map[string]bool{}
-	for _, f := range strings.Fields(out) {
-		if ino, ok := strings.CutPrefix(f, "socket:["); ok {
-			own[strings.TrimSuffix(ino, "]")] = true
-		}
+	b, _ := json.Marshal(q)
+	_, out := r.rawExec(in, binDir+"/ingress.test", allowReqArg, string(b))
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var resp allowResp
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &resp); err != nil {
+		r.t.Fatalf("bad answer %q: %v", out, err)
 	}
-	return own
+	return resp
+}
+
+// udpProbe sends a datagram to each address from container in, and says
+// which answered within dialBound.
+func (r *rig) udpProbe(in string, to []string) map[string]bool {
+	r.t.Helper()
+	b, _ := json.Marshal(dialReq{To: to})
+	_, out := r.rawExec(in, binDir+"/ingress.test", udpProbeArg, string(b))
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	got := map[string]bool{}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &got); err != nil || len(got) != len(to) {
+		r.t.Fatalf("udp probe from %s: %q", in, out)
+	}
+	return got
 }
