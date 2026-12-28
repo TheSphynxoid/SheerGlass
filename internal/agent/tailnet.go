@@ -519,7 +519,19 @@ func (a *Agent) syncTailnet(as *model.Assignment) {
 		v.setTailnet(nil)
 		return
 	}
-	v.setTailnet(newTailnetClient(a.DataRoot, dir))
+	v.AskTailnet(a.DataRoot, dir)
+}
+
+// AskTailnet makes v ask the tailscaled whose socket is in dir,
+// sg-tailnet's run volume's directory under dataRoot (volume.Dir of the
+// volume's record), who a device is; dir "" asks none, and no tailnet
+// entry holds.
+func (v *Verifier) AskTailnet(dataRoot, dir string) {
+	if dir == "" {
+		v.setTailnet(nil)
+		return
+	}
+	v.setTailnet(newTailnetClient(dataRoot, dir))
 }
 
 // tailnetFacts are what the box's tailnet device tells of itself, for the
