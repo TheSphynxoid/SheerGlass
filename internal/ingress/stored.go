@@ -198,6 +198,7 @@ func readGroup(d string, rs []any, trusted edgeTrust, loud map[string]any) (Rout
 	} else {
 		rt.Allow = &Allow{RouteID: d, Entries: ipsRules}
 	}
+	rt.Allow.StripHeaders = stripHeadersOf(proxy, rt.Allow)
 	if err := rt.Allow.check(d); err != nil {
 		return Route{}, "", false, errNotOurs
 	}

@@ -1005,7 +1005,8 @@ func TestPublicEdgeDropsTailnetEntries(t *testing.T) {
 		spec.AllowEntry{Tailnet: true, IPs: []string{"192.0.2.0/24"}},
 		spec.AllowEntry{Tailnet: true, Token: "A"},
 		spec.AllowEntry{IPs: []string{"198.51.100.0/24"}})
-	want := &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, Slot: -1}}}
+	want := &Allow{RouteID: "a.example.net", Entries: []AllowRule{{Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, Slot: -1}},
+		StripHeaders: []string{"Authorization"}}
 	if !reflect.DeepEqual(a, want) || a.NeedsVerifier() {
 		t.Errorf("NewAllow = %+v, want %+v", a, want)
 	}
@@ -1022,5 +1023,56 @@ func TestPublicEdgeDropsTailnetEntries(t *testing.T) {
 	}
 	if _, err := NewAllow("a.example.net", []spec.AllowEntry{{Tailnet: true, TailnetTags: []string{"ci"}}}); err == nil {
 		t.Error("a tailnet entry the spec refuses is taken")
+	}
+}
+
+// A tailnet entry's token is never one the public edge checks, but its
+// header is still removed before the app, whichever entry admitted the
+// request (Decision 3): a device of the tailnet that is let in by a range
+// sends its token to the public route too. The headers come back from the
+// stored config, so that a route carried keeps removing them.
+func TestPublicEdgeStripsTailnetTokenHeaders(t *testing.T) {
+	a := allowOf(t, "a.example.net",
+		spec.AllowEntry{Tailnet: true, Token: "T", Header: "X-Tail-Gate"},
+		spec.AllowEntry{IPs: []string{"198.51.100.0/24"}},
+		spec.AllowEntry{Tailnet: true, Token: "U"},
+		spec.AllowEntry{Token: "P", Header: "X-Pub"},
+		spec.AllowEntry{Tailnet: true, Token: "V", Header: "x-pub"})
+	if !slices.Equal(a.StripHeaders, []string{"X-Tail-Gate", "Authorization"}) || !slices.Equal(a.TokenHeaders, []string{"X-Pub"}) {
+		t.Errorf("token headers %v, headers removed alone %v", a.TokenHeaders, a.StripHeaders)
+	}
+	del := tokenHeaderDeletes(a)
+	for _, h := range []string{"X-Tail-Gate", "X_tail_gate", "X-Tail_gate", "Authorization", "X-Pub", "X_pub", "Sg-*"} {
+		if !slices.Contains(del, http.CanonicalHeaderKey(h)) && !slices.Contains(del, h) {
+			t.Errorf("%s is not deleted: %v", h, del)
+		}
+	}
+	// With no token the public edge checks.
+	b := allowOf(t, "b.example.net", spec.AllowEntry{Tailnet: true, Token: "T", Header: "X-Tail-Gate"}, spec.AllowEntry{IPs: []string{"198.51.100.0/24"}})
+	if b.NeedsVerifier() || !slices.Contains(tokenHeaderDeletes(b), "X_tail_gate") {
+		t.Errorf("an ips list with a tailnet token removes %v", tokenHeaderDeletes(b))
+	}
+	routes := []Route{{Domain: "a.example.net", Upstream: "sg-a:80", Allow: a}, {Domain: "b.example.net", Upstream: "sg-b:80", Allow: b}}
+	conf, err := CaddyConfig(routes, allowOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := StoredRoutes(stored(conf))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("StoredRoutes = %s, %v", show(got), err)
+	}
+	for i, r := range got {
+		if !slices.Equal(r.Allow.StripHeaders, routes[i].Allow.StripHeaders) {
+			t.Errorf("%s read back removes %v, was written to remove %v", r.Domain, r.Allow.StripHeaders, routes[i].Allow.StripHeaders)
+		}
+	}
+	// A header a tailnet entry names, if the stored config stops removing
+	// it, is no route read back.
+	cut := strings.Replace(string(conf), `"X_tail_gate",`, "", 1)
+	if cut == string(conf) {
+		t.Fatal("no X_tail_gate in the config")
+	}
+	if _, err := StoredRoutes(stored([]byte(cut))); err == nil {
+		t.Error("a stored route that no longer removes a tailnet token's header is read back")
 	}
 }

@@ -51,6 +51,11 @@ type Allow struct {
 	RouteID      string      // what Sg-Route says: the canonical domain
 	Entries      []AllowRule // the spec's order
 	TokenHeaders []string    // distinct canonical headers, Authorization first when used; header H goes to the verifier as Sg-Token-H
+	// StripHeaders are the headers of the list's tailnet entries' tokens
+	// that are no token header here (none of them is checked on the public
+	// edge), canonical, in the list's order: removed before the app all the
+	// same, as every token header is (Decision 3).
+	StripHeaders []string
 }
 
 // AllowRule is one entry of a list: it admits a request when each of its
@@ -125,6 +130,11 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 		}
 		a.Entries = append(a.Entries, rule)
 	}
+	for _, e := range l {
+		if h := header(e); e.Tailnet && e.Token != "" && !slices.Contains(a.TokenHeaders, h) && !slices.Contains(a.StripHeaders, h) {
+			a.StripHeaders = append(a.StripHeaders, h)
+		}
+	}
 	if prefixes > spec.MaxAllowPrefixes {
 		return nil, fmt.Errorf("ingress: %s: the allow list holds %d address ranges; at most %d", routeID, prefixes, spec.MaxAllowPrefixes)
 	}
@@ -162,6 +172,15 @@ func (a *Allow) check(domain string) error {
 		}
 		if strings.Count(h, "-") > spec.MaxGateHeaderHyphens {
 			return fmt.Errorf("its list's token header %d has more than %d hyphens", i, spec.MaxGateHeaderHyphens)
+		}
+	}
+	if len(a.StripHeaders) > spec.MaxAllowTokens {
+		return fmt.Errorf("its list removes %d headers of tailnet tokens; at most %d", len(a.StripHeaders), spec.MaxAllowTokens)
+	}
+	for i, h := range a.StripHeaders {
+		if !tokenHeaderRe.MatchString(h) || spec.CanonicalHeader(h) != h || slices.Index(a.StripHeaders, h) != i ||
+			slices.Contains(a.TokenHeaders, h) || strings.Count(h, "-") > spec.MaxGateHeaderHyphens {
+			return fmt.Errorf("its list's tailnet token header %d is not a distinct canonical header name of its own", i)
 		}
 	}
 	prefixes := 0
@@ -269,19 +288,41 @@ func spellings(h string) []string {
 }
 
 // tokenHeaderDeletes are the headers a route's proxy to its app deletes
-// when its list has token conditions (Decision 3): each token header in
-// every spelling, and every Sg- header (and Sg_), whichever entry admitted
-// the request. Caddy deletes a name as Go keeps it (http.Header.Del), which
-// is the form spellings gives.
+// when its list has token conditions (Decision 3): each token header, and
+// each header of a tailnet entry's token (StripHeaders), in every spelling,
+// and every Sg- header (and Sg_), whichever entry admitted the request.
+// Caddy deletes a name as Go keeps it (http.Header.Del), which is the form
+// spellings gives.
 func tokenHeaderDeletes(a *Allow) []string {
-	if a == nil || len(a.TokenHeaders) == 0 {
+	if a == nil || len(a.TokenHeaders) == 0 && len(a.StripHeaders) == 0 {
 		return nil
 	}
 	var out []string
-	for _, h := range a.TokenHeaders {
+	for _, h := range append(slices.Clone(a.TokenHeaders), a.StripHeaders...) {
 		out = append(out, spellings(h)...)
 	}
 	return append(out, "Sg-*", "Sg_*")
+}
+
+// stripHeadersOf are the headers proxy, a stored route's proxy to its app
+// whose list is a, deletes besides a's token headers and the ones every
+// route deletes: what tokenHeaderDeletes wrote of a's StripHeaders (their
+// first spelling, without _). The route written again from them must be
+// what is stored (readGroup).
+func stripHeadersOf(proxy map[string]any, a *Allow) []string {
+	hs, _ := proxy["headers"].(map[string]any)
+	req, _ := hs["request"].(map[string]any)
+	del, _ := req["delete"].([]any)
+	var out []string
+	for _, d := range del {
+		h, _ := d.(string)
+		if strings.ContainsAny(h, "_*") || !tokenHeaderRe.MatchString(h) || slices.Contains(untrustedClientIPHeaders, h) ||
+			slices.Contains(a.TokenHeaders, h) || slices.Contains(out, h) {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // listRoutes are the routes of r, which has a list, after its redirect to
