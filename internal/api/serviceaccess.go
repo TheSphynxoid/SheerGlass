@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -271,6 +273,7 @@ func accessOverrideWarnings(prev, next *spec.App, ovr []store.Override) []string
 type serviceAccessWire struct {
 	Allow     json.RawMessage `json:"allow"`
 	Everybody bool            `json:"everybody"`
+	From      string          `json:"from"`
 }
 
 // UnmarshalJSON reads a ServiceAccessRequest, its keys in their own case
@@ -282,15 +285,21 @@ func (r *ServiceAccessRequest) UnmarshalJSON(b []byte) error {
 		return errors.New("the body is not an object of allow and everybody")
 	}
 	for k := range fields {
-		if k != "allow" && k != "everybody" {
-			return fmt.Errorf("the body names an unknown key %s: give allow and everybody, in lowercase", jsonKeyShown(k))
+		if k != "allow" && k != "everybody" && k != "from" {
+			return fmt.Errorf("the body names an unknown key %s: give allow, everybody and from, in lowercase", jsonKeyShown(k))
+		}
+	}
+	if f, ok := fields["from"]; ok {
+		var v string
+		if json.Unmarshal(f, &v) != nil {
+			return errors.New("from is not a string: give the digest of the plan shown")
 		}
 	}
 	var w serviceAccessWire
 	if err := json.Unmarshal(b, &w); err != nil {
 		return errors.New("everybody is not true or false")
 	}
-	*r = ServiceAccessRequest{Everybody: w.Everybody}
+	*r = ServiceAccessRequest{Everybody: w.Everybody, From: w.From}
 	switch t := string(bytes.TrimSpace(w.Allow)); t {
 	case "", "null":
 	case "[]":
@@ -371,7 +380,41 @@ func accessOf(app, service string, sv spec.Service, ovr []store.Override) servic
 	}
 	x.Everybody = x.list == nil && !x.Unreadable
 	x.Allow = wireList(x.list)
+	x.Digest = accessDigest(x.version, x.Overridden, x.file)
 	return x
+}
+
+// accessDigest names who may reach a service: its override (version, its
+// overrideVersion) when overridden, else the file's list. Opaque, and
+// telling nothing of either.
+func accessDigest(version string, overridden bool, file []spec.AllowEntry) string {
+	h := sha256.New()
+	if overridden {
+		h.Write([]byte("override\x00" + version))
+	} else {
+		b, _ := json.Marshal(file)
+		h.Write([]byte("file\x00"))
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// nowText names who may reach x's service now, as a refusal says it.
+func (x serviceAccess) nowText() string {
+	switch {
+	case x.Unreadable:
+		return "a list that can't be read"
+	case x.Overridden:
+		return describeList(x.list)
+	}
+	return "the spec file's, " + describeList(x.file)
+}
+
+// accessMeanwhile is the refusal of a change of app's service planned on
+// who may reach it before x, as it is now.
+func accessMeanwhile(app, service, now string) string {
+	return fmt.Sprintf("who may reach service %q of app %q was changed meanwhile, so nothing was changed: it is now %s; plan the change again from that",
+		service, app, now)
 }
 
 // readAccessApp is app's stored spec and overrides, read through sc.
@@ -434,7 +477,7 @@ type accessChange struct {
 // planAccess checks and plans app's service's list becoming req's (nil:
 // the file's again, the clear). It writes nothing, and reads no secret's
 // value: a token's size is checked when the change is made (SetAccess).
-func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest) (accessChange, error) {
+func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest, from string) (accessChange, error) {
 	var ch accessChange
 	if err := checkApp(app); err != nil {
 		return ch, err
@@ -468,12 +511,15 @@ func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, 
 	}
 	sv, ok := sp.Services[service]
 	if !ok {
-		return ch, serviceErr(KindInvalid, "app %q has no service %q", app, service)
+		return ch, serviceErr(KindNotFound, "app %q has no service %q", app, service)
 	}
 	if sv.Expose == nil {
-		return ch, serviceErr(KindInvalid, "service %q of app %q has no expose in its spec; only an exposed service is reached through the edge", service, app)
+		return ch, serviceErr(KindNotFound, "service %q of app %q has no expose in its spec; only an exposed service is reached through the edge", service, app)
 	}
 	ch.from = accessOf(app, service, sv, ovr)
+	if from != "" && from != ch.from.Digest {
+		return ch, serviceErrCode(KindConflict, CodePlanChanged, "%s", accessMeanwhile(app, service, ch.from.nowText()))
+	}
 	_, domainOverridden := domainOverrides(ovr)[service]
 	if ch.from.Domain == "" && !domainOverridden {
 		return ch, serviceErr(KindInvalid, "service %q of app %q has no domain, so nothing reaches it through the edge: "+
@@ -567,8 +613,10 @@ func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, 
 // writes nothing. The checks are SetAccess's: the service is exposed on a
 // domain, the list is one a file may hold, the app has a deployment to
 // redeploy, and a token can be checked on the ingress node.
-func (s *Service) PlanAccessChange(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest) (AccessPlan, error) {
-	ch, err := s.planAccess(ctx, a, app, service, req)
+// from, when not "", is the digest of the plan shown: the plan is refused,
+// CodePlanChanged, if who may reach the service is no longer that.
+func (s *Service) PlanAccessChange(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest, from string) (AccessPlan, error) {
+	ch, err := s.planAccess(ctx, a, app, service, req, from)
 	return ch.plan, err
 }
 
@@ -580,14 +628,17 @@ func (s *Service) PlanAccessChange(ctx context.Context, a Actor, app, service st
 // naming the list as it is now). A token must be a secret of the app, long
 // enough to be one, as a deploy checks.
 func (s *Service) SetAccess(ctx context.Context, a Actor, app, service string, req ServiceAccessRequest) (AccessChangeResponse, error) {
-	return s.changeAccess(ctx, a, app, service, &req)
+	return s.changeAccess(ctx, a, app, service, &req, req.From)
 }
 
 // ClearAccess removes the access override of app's exposed service
 // (audited access.clear) and redeploys the latest deployment's images with
 // the spec file's list, as SetAccess does. KindNotFound if there is none.
-func (s *Service) ClearAccess(ctx context.Context, a Actor, app, service string) (AccessChangeResponse, error) {
-	return s.changeAccess(ctx, a, app, service, nil)
+// from, when not "", is the digest of the plan shown (ServiceAccess.Digest):
+// the clear is refused, CodePlanChanged, if who may reach the service is no
+// longer that.
+func (s *Service) ClearAccess(ctx context.Context, a Actor, app, service, from string) (AccessChangeResponse, error) {
+	return s.changeAccess(ctx, a, app, service, nil, from)
 }
 
 // auditList is l as the audit log keeps it: each entry by its kinds, its
@@ -644,10 +695,10 @@ func (s *Service) accessTokenRefusal(ctx context.Context, sc *store.Scoped, app,
 // deploy of the app as it would become meets (who may deploy it, its
 // routes, its holds, its secrets, its hosts); one refused stores nothing,
 // and no compose ever serves the list.
-func (s *Service) changeAccess(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest) (AccessChangeResponse, error) {
+func (s *Service) changeAccess(ctx context.Context, a Actor, app, service string, req *ServiceAccessRequest, from string) (AccessChangeResponse, error) {
 	ctx = a.with(ctx)
 	s.heldHook(heldRead, app)
-	ch, err := s.planAccess(ctx, a, app, service, req)
+	ch, err := s.planAccess(ctx, a, app, service, req, from)
 	if err != nil {
 		return AccessChangeResponse{}, err
 	}
@@ -664,7 +715,7 @@ func (s *Service) changeAccess(ctx context.Context, a Actor, app, service string
 	if !ch.from.Unreadable {
 		was = auditList(ch.from.list)
 	}
-	w := &accessWrite{app: app, service: service, value: ch.value, was: ch.from.version, file: ch.from.file,
+	w := &accessWrite{app: app, service: service, value: ch.value, was: ch.from.version, from: from, file: ch.from.file,
 		audit: map[string]any{"entries": auditList(ch.to), "was": was}}
 	res, err := s.redeployApp(ctx, a, app, RedeployRequest{}, redeploy{access: w})
 	if err != nil {
@@ -683,6 +734,7 @@ type accessWrite struct {
 	app, service string
 	value        string
 	was          string
+	from         string            // the digest the caller was shown, "" when not given
 	file         []spec.AllowEntry // the file's list, to name the list when no override replaces it
 	audit        map[string]any
 }
@@ -744,7 +796,27 @@ func (w *accessWrite) changedIn(ctx context.Context, txs *store.Scoped) (string,
 	if err != nil {
 		return "", err
 	}
-	return w.changed(w.current(ovr)), nil
+	if msg := w.changed(w.current(ovr)); msg != "" || w.from == "" {
+		return msg, nil
+	}
+	// The digest the caller was shown covers the file's list too: a file
+	// deploy since may have changed it.
+	raw, _, err := txs.LatestSpec(ctx, w.app)
+	if err != nil {
+		return "", err
+	}
+	sp, err := spec.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	sv, ok := sp.Services[w.service]
+	if !ok || sv.Expose == nil {
+		return fmt.Sprintf("service %q of app %q is no longer exposed, so nothing was changed", w.service, w.app), nil
+	}
+	if x := accessOf(w.app, w.service, sv, ovr); x.Digest != w.from {
+		return accessMeanwhile(w.app, w.service, x.nowText()), nil
+	}
+	return "", nil
 }
 
 // storeAccess writes w through txs, the deploy's transaction on the app,
@@ -794,7 +866,7 @@ func (s *Server) handleSetAccess(w http.ResponseWriter, r *http.Request, p princ
 	if !readJSON(w, r, &req) {
 		return
 	}
-	s.answerAccess(w, r, p, dryRun, &req)
+	s.answerAccess(w, r, p, dryRun, &req, req.From)
 }
 
 // handleClearAccess answers DELETE /v1/apps/{app}/access/{service}
@@ -804,14 +876,15 @@ func (s *Server) handleClearAccess(w http.ResponseWriter, r *http.Request, p pri
 	if !ok {
 		return
 	}
-	s.answerAccess(w, r, p, dryRun, nil)
+	s.answerAccess(w, r, p, dryRun, nil, r.URL.Query().Get("from"))
 }
 
-// answerAccess is the plan or the change of req (nil: the clear).
-func (s *Server) answerAccess(w http.ResponseWriter, r *http.Request, p principal, dryRun bool, req *ServiceAccessRequest) {
+// answerAccess is the plan or the change of req (nil: the clear), from the
+// digest from ("" when not given).
+func (s *Server) answerAccess(w http.ResponseWriter, r *http.Request, p principal, dryRun bool, req *ServiceAccessRequest, from string) {
 	app, service := r.PathValue("app"), r.PathValue("service")
 	if dryRun {
-		plan, err := s.PlanAccessChange(r.Context(), p.as(r.Context()), app, service, req)
+		plan, err := s.PlanAccessChange(r.Context(), p.as(r.Context()), app, service, req, from)
 		if err != nil {
 			serviceError(w, err)
 			return
@@ -822,7 +895,7 @@ func (s *Server) answerAccess(w http.ResponseWriter, r *http.Request, p principa
 	var res AccessChangeResponse
 	var err error
 	if req == nil {
-		res, err = s.ClearAccess(r.Context(), p.as(r.Context()), app, service)
+		res, err = s.ClearAccess(r.Context(), p.as(r.Context()), app, service, from)
 	} else {
 		res, err = s.SetAccess(r.Context(), p.as(r.Context()), app, service, *req)
 	}

@@ -104,10 +104,14 @@ type AccessEntry struct {
 // list that replaces the file's (Allow), or Everybody, which lets anyone
 // reach the service whatever the file says. One of the two, never both.
 // Each entry is checked as a file's is; an empty condition (null, "", [])
-// or entry is refused, never read as none.
+// or entry is refused, never read as none. From, when given, is the
+// Digest of who may reach the service in the plan the caller was shown
+// (AccessPlan.From.Digest, or ServiceAccess.Digest): the change is refused,
+// plan_changed, if who may reach it is no longer that.
 type ServiceAccessRequest struct {
 	Allow     []AccessEntry `json:"allow"`
 	Everybody bool          `json:"everybody"`
+	From      string        `json:"from,omitempty"`
 }
 
 // ServiceAccess is who may reach an exposed service: Everybody, or the
@@ -115,7 +119,10 @@ type ServiceAccessRequest struct {
 // are the spec file's; Overridden says a person's override replaces them.
 // Unreadable: the override can't be read, so who may reach the service
 // is not known here; the route keeps the list it was served with, and the
-// app's deploys are refused until it is set again or cleared.
+// app's deploys are refused until it is set again or cleared. Digest
+// names who may reach the service now (the stored override, or the file's
+// list when there is none), opaque: send it as from to change the list
+// only from what was shown. It is empty on a plan's To.
 type ServiceAccess struct {
 	Service       string        `json:"service"`
 	Domain        string        `json:"domain"`
@@ -125,6 +132,7 @@ type ServiceAccess struct {
 	FileAllow     []AccessEntry `json:"file_allow"`
 	Overridden    bool          `json:"overridden"`
 	Unreadable    bool          `json:"unreadable,omitempty"`
+	Digest        string        `json:"digest,omitempty"`
 }
 
 // AccessPlan is what changing who may reach a service does: From and To,

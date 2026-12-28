@@ -28,6 +28,25 @@ func everybodyOn(service, domain string) ServiceAccess {
 // officeAndGate is a list of an office's range and the gate's Bearer token.
 var officeAndGate = []AccessEntry{{IPs: []string{"203.0.113.0/24"}}, {Token: "GATE"}}
 
+// undigested is l with each Digest blanked, to compare with a value
+// written out (TestAccessFromRefusesAChangeMadeMeanwhile checks digests).
+func undigested(l []ServiceAccess) []ServiceAccess {
+	out := slices.Clone(l)
+	for i := range out {
+		out[i].Digest = ""
+	}
+	return out
+}
+
+// undigestedExposed is l with each Access.Digest blanked.
+func undigestedExposed(l []ExposedDomain) []ExposedDomain {
+	out := slices.Clone(l)
+	for i := range out {
+		out[i].Access.Digest = ""
+	}
+	return out
+}
+
 func listOf(es ...AccessEntry) ServiceAccessRequest { return ServiceAccessRequest{Allow: es} }
 
 // hashesOnNode are the config hashes of the node's containers, by name.
@@ -61,10 +80,10 @@ func TestAccessSetClearShow(t *testing.T) {
 	was, deps := hashesOnNode(t, f), deploymentCount(t, f, "gate")
 
 	got, err := svc.AppAccess(ctx, owner, "gate")
-	if err != nil || !reflect.DeepEqual(got, []ServiceAccess{everybodyOn("web", domain)}) {
+	if err != nil || !reflect.DeepEqual(undigested(got), []ServiceAccess{everybodyOn("web", domain)}) {
 		t.Fatalf("access = %+v, %v", got, err)
 	}
-	plan, err := svc.PlanAccessChange(ctx, owner, "gate", "web", &ServiceAccessRequest{Allow: officeAndGate})
+	plan, err := svc.PlanAccessChange(ctx, owner, "gate", "web", &ServiceAccessRequest{Allow: officeAndGate}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +119,10 @@ func TestAccessSetClearShow(t *testing.T) {
 		t.Errorf("containers changed: %v, were %v", now, was)
 	}
 	want := ServiceAccess{Service: "web", Domain: domain, Allow: officeAndGate, FileEverybody: true, FileAllow: []AccessEntry{}, Overridden: true}
-	if got, err := svc.AppAccess(ctx, owner, "gate"); err != nil || !reflect.DeepEqual(got, []ServiceAccess{want}) {
+	if got, err := svc.AppAccess(ctx, owner, "gate"); err != nil || !reflect.DeepEqual(undigested(got), []ServiceAccess{want}) {
 		t.Errorf("access = %+v, %v", got, err)
 	}
-	if det, err := svc.App(ctx, owner, "gate"); err != nil || len(det.Exposed) != 1 || !reflect.DeepEqual(det.Exposed[0].Access, want) {
+	if det, err := svc.App(ctx, owner, "gate"); err != nil || len(det.Exposed) != 1 || !reflect.DeepEqual(undigestedExposed(det.Exposed)[0].Access, want) {
 		t.Errorf("the app's exposed = %+v, %v", det.Exposed, err)
 	}
 	if _, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(officeAndGate...)); kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "already") {
@@ -114,7 +133,7 @@ func TestAccessSetClearShow(t *testing.T) {
 	tok := f.owner.Token
 	code, body := gateCall(t, f, "GET", "/v1/apps/gate/access", tok, "")
 	var shown []ServiceAccess
-	if code != http.StatusOK || json.Unmarshal([]byte(body), &shown) != nil || !reflect.DeepEqual(shown, []ServiceAccess{want}) {
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &shown) != nil || !reflect.DeepEqual(undigested(shown), []ServiceAccess{want}) {
 		t.Errorf("GET access = %d %s", code, body)
 	}
 	code, body = gateCall(t, f, "PUT", "/v1/apps/gate/access/web?dry_run=true", tok, `{"everybody": true}`)
@@ -137,13 +156,13 @@ func TestAccessSetClearShow(t *testing.T) {
 	if r := ingressRoutes(t, f)[domain]; r.Allow != nil || r.Closed {
 		t.Errorf("the route after the clear is %+v", r)
 	}
-	if got, err := svc.AppAccess(ctx, owner, "gate"); err != nil || !reflect.DeepEqual(got, []ServiceAccess{everybodyOn("web", domain)}) {
+	if got, err := svc.AppAccess(ctx, owner, "gate"); err != nil || !reflect.DeepEqual(undigested(got), []ServiceAccess{everybodyOn("web", domain)}) {
 		t.Errorf("access after the clear = %+v, %v", got, err)
 	}
 	if now := hashesOnNode(t, f); !reflect.DeepEqual(now, was) {
 		t.Errorf("containers changed: %v, were %v", now, was)
 	}
-	if _, err := svc.ClearAccess(ctx, owner, "gate", "web"); kindOf(err) != KindNotFound {
+	if _, err := svc.ClearAccess(ctx, owner, "gate", "web", ""); kindOf(err) != KindNotFound {
 		t.Errorf("a second clear: %v", err)
 	}
 	code, body = gateCall(t, f, "PUT", "/v1/apps/gate/access/web", tok, `{"allow":[{"ips":["198.51.100.0/24"]}]}`)
@@ -343,7 +362,7 @@ func TestAccessRefusedDeployLeavesTheOldList(t *testing.T) {
 			_, err := svc.SetAccess(ctx, owner, "galerie", "caddy", ServiceAccessRequest{Everybody: true})
 			return err
 		}},
-		{"the clear", func() error { _, err := svc.ClearAccess(ctx, owner, "galerie", "caddy"); return err }},
+		{"the clear", func() error { _, err := svc.ClearAccess(ctx, owner, "galerie", "caddy", ""); return err }},
 	} {
 		served = ingress.Route{}
 		svc.beforeDeployTx.Store(&refuse)
@@ -412,7 +431,7 @@ func TestAccessNeedsWhatItsDeployNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, _ := allApps(f.st, org).Overrides(ctx, "gate")
-	_, err = svc.ClearAccess(ctx, member, "gate", "web")
+	_, err = svc.ClearAccess(ctx, member, "gate", "web", "")
 	wantRouteRefused(t, "a member's clear", err, KindForbidden, "an app with routes is deployed by an operator")
 	if o, _ := allApps(f.st, org).Overrides(ctx, "gate"); len(o) != 1 || o[0].Value != stored[0].Value {
 		t.Errorf("after the refused clear overrides = %+v", o)
@@ -565,7 +584,7 @@ func TestAccessAuditNamesKindsNeverTokens(t *testing.T) {
 	if _, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(AccessEntry{IPs: []string{"198.51.100.0/24"}, Token: "OPS", Header: "X-Ops-Token"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ClearAccess(ctx, owner, "gate", "web"); err != nil {
+	if _, err := svc.ClearAccess(ctx, owner, "gate", "web", ""); err != nil {
 		t.Fatal(err)
 	}
 	set, clear := auditActions(t, f, "access.set"), auditActions(t, f, "access.clear")
@@ -746,7 +765,7 @@ func TestAccessTokenNeedsSecretsRead(t *testing.T) {
 	if kindOf(err) != KindForbidden || !strings.Contains(err.Error(), "GATE") || !strings.Contains(err.Error(), "secrets.read") {
 		t.Errorf("a deployer's token list: %v", err)
 	}
-	if _, err := svc.PlanAccessChange(ctx, deployer, "gate", "web", &ServiceAccessRequest{Allow: officeAndGate}); kindOf(err) != KindForbidden {
+	if _, err := svc.PlanAccessChange(ctx, deployer, "gate", "web", &ServiceAccessRequest{Allow: officeAndGate}, ""); kindOf(err) != KindForbidden {
 		t.Errorf("a deployer's plan of a token list: %v", err)
 	}
 	if o, _ := allApps(f.st, org).Overrides(ctx, "gate"); len(o) != 0 {
@@ -903,7 +922,7 @@ func TestDamagedAccessBlocksOnlyWhatNeedsIt(t *testing.T) {
 	wayOut("run", err)
 	_, err = r.svc.Env(ctx, OwnerActor(org, SourceCLI), "galerie")
 	wayOut("env", err)
-	if _, err := r.svc.ClearAccess(ctx, r.op, "galerie", "caddy"); err != nil {
+	if _, err := r.svc.ClearAccess(ctx, r.op, "galerie", "caddy", ""); err != nil {
 		t.Fatalf("the clear of the unreadable override: %v", err)
 	}
 	markDone(t, r.fixture, "galerie")
@@ -952,10 +971,10 @@ func TestDeployerClearsBackToAFileWithAToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployer := Actor{Org: org, Name: "dee", Account: "dee", Access: testAccess(org, "dee", RoleDeployer)}
-	if _, err := svc.PlanAccessChange(ctx, deployer, "gate", "web", nil); err != nil {
+	if _, err := svc.PlanAccessChange(ctx, deployer, "gate", "web", nil, ""); err != nil {
 		t.Errorf("a deployer's plan of the clear: %v", err)
 	}
-	if _, err := svc.ClearAccess(ctx, deployer, "gate", "web"); err != nil {
+	if _, err := svc.ClearAccess(ctx, deployer, "gate", "web", ""); err != nil {
 		t.Errorf("a deployer's clear: %v", err)
 	}
 	if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 2 || !r.Allow.NeedsVerifier() {
@@ -1007,5 +1026,140 @@ func TestDomainChangeWindowKeepsTheList(t *testing.T) {
 	}
 	if r := ingressRoutes(t, f)[domain]; r.Allow == nil || len(r.Allow.Entries) != 2 {
 		t.Errorf("afterwards the old host is %+v", r)
+	}
+}
+
+// A change sent with the digest of the plan it was shown (from) is refused,
+// plan_changed with the list as it is now, when who may reach the service
+// changed since: by another person's change between the dry run and the
+// change, for a set and a clear, or by a file deploy during the redeploy.
+// Nothing is stored or audited then; with the current digest it goes
+// through.
+func TestAccessFromRefusesAChangeMadeMeanwhile(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := OwnerActor(org, SourceCLI)
+	const domain, office, other = "gate.example.test", "203.0.113.0/24", "198.51.100.0/24"
+	deployAs(t, f, org, "gate", exposedSpec("gate", domain), nil)
+	digest := func() string {
+		t.Helper()
+		got, err := svc.AppAccess(ctx, owner, "gate")
+		if err != nil || len(got) != 1 || got[0].Digest == "" {
+			t.Fatalf("access = %+v, %v", got, err)
+		}
+		return got[0].Digest
+	}
+	planned := func(req *ServiceAccessRequest) string {
+		t.Helper()
+		p, err := svc.PlanAccessChange(ctx, owner, "gate", "web", req, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.From.Digest == "" || p.To.Digest != "" {
+			t.Fatalf("the plan's digests: from %q, to %q", p.From.Digest, p.To.Digest)
+		}
+		return p.From.Digest
+	}
+	refused := func(what string, err error, now string) {
+		t.Helper()
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Kind != KindConflict || se.Code != CodePlanChanged || !strings.Contains(se.Message, now) ||
+			!strings.Contains(se.Message, "nothing was changed") {
+			t.Errorf("%s: %v, want plan_changed naming %s", what, err, now)
+		}
+	}
+	file := digest()
+	if planned(&ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{other}}}}) != file {
+		t.Error("the plan's from is not the shown digest")
+	}
+
+	// Set: another person narrows between the dry run and the change.
+	if _, err := svc.SetAccess(ctx, owner, "gate", "web", listOf(AccessEntry{IPs: []string{office}})); err != nil {
+		t.Fatal(err)
+	}
+	narrowed := digest()
+	if narrowed == file {
+		t.Fatal("the digest did not change with the override")
+	}
+	sets := len(auditActions(t, f, "access.set"))
+	_, err := svc.SetAccess(ctx, owner, "gate", "web", ServiceAccessRequest{Everybody: true, From: file})
+	refused("a set planned on the file's list", err, office)
+	code, body := gateCall(t, f, "PUT", "/v1/apps/gate/access/web", f.owner.Token, `{"everybody": true, "from": "`+file+`"}`)
+	if code != http.StatusConflict || !strings.Contains(body, CodePlanChanged) {
+		t.Errorf("PUT with a stale from = %d %s", code, body)
+	}
+	if n := len(auditActions(t, f, "access.set")); n != sets || digest() != narrowed {
+		t.Errorf("a refused set stored something: %d access.set, was %d", n, sets)
+	}
+
+	// Clear: the same, with ?from=.
+	if _, err := svc.SetAccess(ctx, owner, "gate", "web", ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{office}}, {IPs: []string{other}}}, From: narrowed}); err != nil {
+		t.Fatalf("a set from the current digest: %v", err)
+	}
+	widened := digest()
+	_, err = svc.ClearAccess(ctx, owner, "gate", "web", narrowed)
+	refused("a clear planned on a replaced list", err, other)
+	code, body = gateCall(t, f, "DELETE", "/v1/apps/gate/access/web?from="+narrowed, f.owner.Token, "")
+	if code != http.StatusConflict || !strings.Contains(body, CodePlanChanged) {
+		t.Errorf("DELETE with a stale from = %d %s", code, body)
+	}
+	if digest() != widened || len(auditActions(t, f, "access.clear")) != 0 {
+		t.Error("a refused clear changed the override")
+	}
+	code, body = gateCall(t, f, "DELETE", "/v1/apps/gate/access/web?from="+widened, f.owner.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("DELETE with the current from = %d %s", code, body)
+	}
+	if digest() != file {
+		t.Error("back to the file's list, the digest is not the file's")
+	}
+
+	// Under the save lock: a file deploy during the redeploy changes the
+	// file's list, which the change was planned on.
+	hook := func() {
+		svc.beforeDeployTx.Store(nil)
+		deployAs(t, f, org, "gate", ipsSpec("gate", domain), nil)
+	}
+	svc.beforeDeployTx.Store(&hook)
+	_, err = svc.SetAccess(ctx, owner, "gate", "web", ServiceAccessRequest{Allow: []AccessEntry{{IPs: []string{other}}}, From: file})
+	svc.beforeDeployTx.Store(nil)
+	refused("a set whose file changed during its redeploy", err, "the spec file's")
+	if got, _ := svc.AppAccess(ctx, owner, "gate"); len(got) != 1 || got[0].Overridden {
+		t.Errorf("the refused set stored %+v", got)
+	}
+
+	// A from that is no string is refused as the body it is.
+	if code, body := gateCall(t, f, "PUT", "/v1/apps/gate/access/web?dry_run=true", f.owner.Token, `{"everybody": true, "from": 3}`); code != http.StatusBadRequest {
+		t.Errorf("a from that is a number = %d %s", code, body)
+	}
+}
+
+// A service the app does not have, or does not expose, is not found to
+// every access change, as to the access list (the CLI exits 3 alike).
+func TestAccessUnknownServiceIsNotFound(t *testing.T) {
+	f, _ := gateBox(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	owner := OwnerActor(org, SourceCLI)
+	deployAs(t, f, org, "gate", `name: gate
+services:
+  web:
+    image: nginx:1.27
+    expose:
+      port: 8080
+      domain: gate.example.test
+  worker:
+    image: nginx:1.27
+`, nil)
+	for _, service := range []string{"nope", "worker"} {
+		_, err := svc.PlanAccessChange(ctx, owner, "gate", service, &ServiceAccessRequest{Everybody: true}, "")
+		_, errSet := svc.SetAccess(ctx, owner, "gate", service, ServiceAccessRequest{Everybody: true})
+		_, errClear := svc.ClearAccess(ctx, owner, "gate", service, "")
+		for what, e := range map[string]error{"plan": err, "set": errSet, "clear": errClear} {
+			if kindOf(e) != KindNotFound {
+				t.Errorf("%s %s: %v, want not found", what, service, e)
+			}
+		}
 	}
 }

@@ -97,10 +97,13 @@ var routeTable = []route{
 	{pattern: "PUT /v1/apps/{app}/access/{service}", access: needsApp(authz.Deploy, authz.AppRead), class: ClassPublic, method: "SetAccess", h: (*Server).handleSetAccess,
 		doc: routeDoc{Summary: "Change who may reach a service, outside the spec file: the list (or everybody) is stored as an override and the app redeployed.",
 			In: ServiceAccessRequest{}, Out: []any{AccessChangeResponse{}, AccessPlan{}}, Query: []queryParam{qDryRun},
-			Note: "With dry_run the answer is the plan (AccessPlan): what the change opens and closes. An agent's change is held for a person's approval."}},
+			Note: "With dry_run the answer is the plan (AccessPlan): what the change opens and closes. Give from, the plan's from.digest, " +
+				"to make the change only from the list shown: it is refused (409 plan_changed, naming the list as it is now) if who may reach the service changed since. " +
+				"An agent's change is held for a person's approval."}},
 	{pattern: "DELETE /v1/apps/{app}/access/{service}", access: needsApp(authz.Deploy, authz.AppRead), class: ClassPublic, method: "ClearAccess", h: (*Server).handleClearAccess,
 		doc: routeDoc{Summary: "Go back to the spec file's list of who may reach a service, and redeploy the app.",
-			Out: []any{AccessChangeResponse{}, AccessPlan{}}, Query: []queryParam{qDryRun},
+			Out: []any{AccessChangeResponse{}, AccessPlan{}}, Query: []queryParam{qDryRun,
+				q("from", "string", "the digest of the plan shown (from.digest): the clear, or its plan, is refused, 409 plan_changed, if who may reach the service changed since.")},
 			Note: "With dry_run the answer is the plan (AccessPlan). An agent's clear is held for a person's approval."}},
 	{pattern: "PUT /v1/apps/{app}/secrets/{name}", access: needsApp(authz.SecretsWrite), class: ClassPublic, method: "SetSecret", h: (*Server).handleSetSecret,
 		doc: routeDoc{Summary: "Set a secret, from a value or piped from another app's secret.", In: SecretValueRequest{},

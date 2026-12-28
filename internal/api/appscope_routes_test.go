@@ -208,7 +208,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"DELETE /v1/apps/{app}/domains/{service}":   {kind: scopeApp, held: true, query: "dry_run=true"},
 		"GET /v1/apps/{app}/access":                 {kind: scopeApp, held: true},
 		"PUT /v1/apps/{app}/access/{service}":       {kind: scopeApp, held: true, query: "dry_run=true", body: func(string) string { return `{"allow":[{"ips":["203.0.113.0/24"]}]}` }},
-		"DELETE /v1/apps/{app}/access/{service}":    {kind: scopeApp, held: true, query: "dry_run=true", vars: map[string]string{"service": "worker"}}, // x's web has no override to clear: 404
+		"DELETE /v1/apps/{app}/access/{service}":    {kind: scopeApp, held: true, query: "dry_run=true&from=stale"}, // x's web has no override to clear (404): a stale from is refused first, 409
 		"PUT /v1/apps/{app}/secrets/{name}":         {kind: scopeApp, body: value},
 		"GET /v1/apps/{app}/secrets/{name}/delete":  {kind: scopeApp},
 		"DELETE /v1/apps/{app}/secrets/{name}":      {kind: scopeApp, query: "plan=sha256:x"},

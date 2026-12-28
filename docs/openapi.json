@@ -3838,13 +3838,16 @@
         "type": "object"
       },
       "ServiceAccess": {
-        "description": "ServiceAccess is who may reach an exposed service: Everybody, or the entries of Allow (any one admits a request). FileEverybody and FileAllow are the spec file's; Overridden says a person's override replaces them. Unreadable: the override can't be read, so who may reach the service is not known here; the route keeps the list it was served with, and the app's deploys are refused until it is set again or cleared.",
+        "description": "ServiceAccess is who may reach an exposed service: Everybody, or the entries of Allow (any one admits a request). FileEverybody and FileAllow are the spec file's; Overridden says a person's override replaces them. Unreadable: the override can't be read, so who may reach the service is not known here; the route keeps the list it was served with, and the app's deploys are refused until it is set again or cleared. Digest names who may reach the service now (the stored override, or the file's list when there is none), opaque: send it as from to change the list only from what was shown. It is empty on a plan's To.",
         "properties": {
           "allow": {
             "items": {
               "$ref": "#/components/schemas/AccessEntry"
             },
             "type": "array"
+          },
+          "digest": {
+            "type": "string"
           },
           "domain": {
             "type": "string"
@@ -3874,7 +3877,7 @@
         "type": "object"
       },
       "ServiceAccessRequest": {
-        "description": "ServiceAccessRequest is the body of PUT /v1/apps/{app}/access/{service}: the list that replaces the file's (Allow), or Everybody, which lets anyone reach the service whatever the file says. One of the two, never both. Each entry is checked as a file's is; an empty condition (null, \"\", []) or entry is refused, never read as none.",
+        "description": "ServiceAccessRequest is the body of PUT /v1/apps/{app}/access/{service}: the list that replaces the file's (Allow), or Everybody, which lets anyone reach the service whatever the file says. One of the two, never both. Each entry is checked as a file's is; an empty condition (null, \"\", []) or entry is refused, never read as none. From, when given, is the Digest of who may reach the service in the plan the caller was shown (AccessPlan.From.Digest, or ServiceAccess.Digest): the change is refused, plan_changed, if who may reach it is no longer that.",
         "properties": {
           "allow": {
             "items": {
@@ -3884,6 +3887,9 @@
           },
           "everybody": {
             "type": "boolean"
+          },
+          "from": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -6133,6 +6139,14 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "description": "the digest of the plan shown (from.digest): the clear, or its plan, is refused, 409 plan_changed, if who may reach the service changed since.",
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6176,7 +6190,7 @@
         ]
       },
       "put": {
-        "description": "With dry_run the answer is the plan (AccessPlan): what the change opens and closes. An agent's change is held for a person's approval.",
+        "description": "With dry_run the answer is the plan (AccessPlan): what the change opens and closes. Give from, the plan's from.digest, to make the change only from the list shown: it is refused (409 plan_changed, naming the list as it is now) if who may reach the service changed since. An agent's change is held for a person's approval.",
         "operationId": "SetAccess",
         "parameters": [
           {

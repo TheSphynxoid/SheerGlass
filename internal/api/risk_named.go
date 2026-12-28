@@ -71,15 +71,16 @@ func accessRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		return Risk{}, nil
 	}
 	var body *ServiceAccessRequest
+	from := req.Query.Get("from")
 	if req.Method != "DELETE" {
 		var b ServiceAccessRequest
 		if err := readHeld(req, &b); err != nil {
 			return Risk{}, err
 		}
-		body = &b
+		body, from = &b, b.From
 	}
 	app, service := req.Path["app"], req.Path["service"]
-	ch, err := s.planAccess(ctx, a, app, service, body)
+	ch, err := s.planAccess(ctx, a, app, service, body, from)
 	if err != nil {
 		return Risk{}, err
 	}
