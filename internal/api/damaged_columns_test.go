@@ -117,6 +117,10 @@ func columnCases() map[string]columnCase {
 				settings.SMTPPasswordVault, // its mail alone
 				"CLOUDFLARE_API_TOKEN":     // the calls to Cloudflare alone
 				return stopsNothing, ""
+			case settings.TailnetAuthKeyVault:
+				// Nothing reads it yet: the tailnet pair (Task 15) is composed
+				// with it, and its case says then what a damaged key stops.
+				return stopsNothing, ""
 			}
 			return notListed, ""
 		}},
@@ -223,6 +227,7 @@ func newColumnBox(t *testing.T) *columnBox {
 		{org, map[string]any{"public.mode": "direct", "public.hostname": publicHost, "public.dns01": true, "public.dns01_token": dnsToken}},
 		{org, map[string]any{"smtp.host": "hooks.example.net", "smtp.from": "box@example.net", "smtp.username": "box", "smtp.password": "mail-passw0rd"}},
 		{org, map[string]any{"registry.username": "puller", "registry.pull_token": "pull-t0ken-value"}},
+		{org, map[string]any{"tailnet.auth_key": "tskey-auth-t0ken-value"}},
 		{acme.ID, map[string]any{"registry.username": "puller", "registry.pull_token": "acme-pull-t0ken"}},
 		{acme.ID, map[string]any{"smtp.host": "ntfy.example.net", "smtp.from": "acme@acme.test", "smtp.username": "acme", "smtp.password": "acme-mail-passw0rd"}},
 	} {
