@@ -449,8 +449,6 @@ func validPublicMode(s string) error {
 	return fmt.Errorf("%q must be %s, %s or %s", s, PublicOff, PublicTunnel, PublicDirect)
 }
 
-// validPublicHostname accepts "" (no hostname) or a lowercase host name of
-// at least two labels.
 // validTailnetControlURL is "" (Tailscale's) or an https URL of a control
 // server: a host name or address, a port maybe, a path maybe, and no user,
 // query or fragment. A refusal never repeats the URL: it may hold a
@@ -530,6 +528,8 @@ func validTailnetSubnet(s string) error {
 	return nil
 }
 
+// validPublicHostname accepts "" (no hostname) or a lowercase host name of
+// at least two labels.
 func validPublicHostname(s string) error {
 	if s == "" {
 		return nil

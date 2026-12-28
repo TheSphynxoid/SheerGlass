@@ -5261,7 +5261,7 @@ System setting: an operator saves it.
 
 Tailnet control server. Type: string. Default: `""`. Scope: server. Applies: recompose.
 
-The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. Empty is Tailscale's own (controlplane.tailscale.com). The auth key was made for one server: changing this needs tailnet.auth_key again in the same save.
+The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. Empty is Tailscale's own (controlplane.tailscale.com). The auth key was made for one server: changing this needs tailnet.auth_key again in the same save. Only operators see its value.
 
 System setting: an operator saves it.
 
@@ -5281,7 +5281,7 @@ Example: `tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b43685644
 
 Tailnet host name. Type: string. Default: `""`. Scope: server. Applies: recompose.
 
-The name the box's tailnet node takes in the tailnet, a lowercase DNS label. Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-.
+The name the box's tailnet node takes in the tailnet, a lowercase DNS label. Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-. Only operators see its value.
 
 System setting: an operator saves it.
 

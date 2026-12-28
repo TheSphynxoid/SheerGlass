@@ -426,10 +426,10 @@ var registry = []Entry{
 	}, "", validSecret, func(s *Snapshot, v string) { s.Tailnet.AuthKeySet = true }),
 	def(Entry{
 		Key: "tailnet.control_url", Title: "Tailnet control server", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
-		Type: "string", Default: "", Example: "https://headscale.example.net",
+		Type: "string", Default: "", Example: "https://headscale.example.net", OperatorValue: true,
 		Explain: "The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. " +
 			"Empty is Tailscale's own (" + DefaultTailnetControlHost + "). The auth key was made for one server: " +
-			"changing this needs tailnet.auth_key again in the same save.",
+			"changing this needs tailnet.auth_key again in the same save. Only operators see its value.",
 	}, "", validTailnetControlURL, func(s *Snapshot, v string) { s.Tailnet.ControlURL = v }),
 	def(Entry{
 		Key: "tailnet.image", Title: "Tailnet image", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
@@ -439,9 +439,9 @@ var registry = []Entry{
 	}, "", validImage, func(s *Snapshot, v string) { s.Tailnet.Image = v }),
 	def(Entry{
 		Key: "tailnet.hostname", Title: "Tailnet host name", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
-		Type: "string", Default: "", Example: "sheerglass-box",
+		Type: "string", Default: "", Example: "sheerglass-box", OperatorValue: true,
 		Explain: "The name the box's tailnet node takes in the tailnet, a lowercase DNS label. " +
-			"Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-.",
+			"Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-. Only operators see its value.",
 	}, "", validTailnetHostname, func(s *Snapshot, v string) { s.Tailnet.Hostname = v }),
 	def(Entry{
 		Key: "tailnet.subnet", Title: "Tailnet subnet", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,

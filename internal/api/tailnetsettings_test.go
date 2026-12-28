@@ -224,3 +224,41 @@ func TestPinOverTheTailnetSubnetRefused(t *testing.T) {
 	wantBoundary(t, "a record that can't be told", err, "tailnet.subnet 10.60.0.8/29 can't be checked: the record of an app on node box can't be read, "+
 		"so its networks can't be told; the app's next deploy writes it again", "acme", "shop")
 }
+
+// Where the box's tailnet is (its control server, which may be a private
+// Headscale, and the box's name on it) is an operator's to see: any other
+// member, of the default organisation or another, sees only that it is set.
+func TestTailnetPlaceOnlyForOperators(t *testing.T) {
+	f, acme := twoOrgs(t, true)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.control_url": "https://hs.private.example.net", "tailnet.hostname": "edge-box"}, false); err != nil {
+		t.Fatal(err)
+	}
+	member := OwnerActor(org, SourceCLI)
+	member.Operator = false
+	opMember := OwnerActor(org, SourceCLI)
+	opMember.Operator = true
+	for who, a := range map[string]Actor{"the default organisation's owner": member, "acme's owner": OwnerActor(acme.ID, SourceCLI),
+		"an operator who is a member": opMember} {
+		vs, err := svc.Settings(ctx, a)
+		if err != nil {
+			t.Fatalf("%s: %v", who, err)
+		}
+		n := 0
+		for _, v := range vs.Settings {
+			if v.Key != "tailnet.control_url" && v.Key != "tailnet.hostname" {
+				continue
+			}
+			b, _ := json.Marshal(v)
+			shown := strings.Contains(string(b), "hs.private") || strings.Contains(string(b), "edge-box")
+			if a.Operator != shown || !v.Set || v.Masked == a.Operator {
+				t.Errorf("%s sees %s", who, b)
+			}
+			n++
+		}
+		if n != 2 {
+			t.Errorf("%s: %d tailnet place settings", who, n)
+		}
+	}
+}
