@@ -230,7 +230,15 @@ func TestCouldNotCheckIsNotIntact(t *testing.T) {
 
 	// An entry that can't be opened is its organisation's.
 	f.sql(t, `CREATE TABLE kept AS SELECT data_enc x FROM audit WHERE org_id=? AND seq=2`, f.o1)
-	f.sql(t, `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||x'00' AS BLOB) WHERE org_id=? AND seq=2`, f.o1)
+	// Its last byte changed, to a value it never had (x'00' alone would leave
+	// a byte that was 0 as it was).
+	f.sql(t, `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||
+		CASE WHEN substr(data_enc,-1)=x'00' THEN x'01' ELSE x'00' END AS BLOB) WHERE org_id=? AND seq=2`, f.o1)
+	var same int
+	if err := store.Unscoped(f.st, "an attack").QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM audit a JOIN kept k ON a.data_enc=k.x WHERE a.org_id=? AND a.seq=2`, f.o1).Scan(&same); err != nil || same != 0 {
+		t.Fatalf("the entry is not damaged: %d, %v", same, err)
+	}
 	f.check(t, 75*time.Hour, 0, true)
 	f.sql(t, `UPDATE audit SET data_enc=(SELECT x FROM kept) WHERE org_id=? AND seq=2`, f.o1) // or the test can't read the database
 	f.sql(t, `DROP TABLE kept`)
