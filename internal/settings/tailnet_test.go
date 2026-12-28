@@ -57,8 +57,12 @@ func TestTailnetSettings(t *testing.T) {
 	for k, bad := range map[string][]string{
 		"tailnet.control_url": {"http://headscale.example.net", "headscale.example.net", "https://us3r:p4ss@headscale.example.net",
 			"https://headscale.example.net/?k=v", "https://headscale.example.net/#f", "https://", "ftp://headscale.example.net",
-			"https://" + strings.Repeat("a", 300) + ".example.net"},
-		"tailnet.hostname": {"Edge", "edge_1", "-edge", "edge-", "edge.box", strings.Repeat("a", 64)},
+			"https://" + strings.Repeat("a", 300) + ".example.net",
+			// containerboot splits TS_EXTRA_ARGS on every Unicode space:
+			// printable ASCII alone, or a path would pass flags of its own.
+			"https://headscale.example.net/\u00a0--ssh", "https://headscale.example.net/\u2028--advertise-routes=10.0.0.0/8",
+			"https://headscale.example.net/\u3000--ssh", "https://headscale.example.net/caf\u00e9", "https://headscale.example.net/\x85--ssh"},
+		"tailnet.hostname": {"Edge", "edge_1", "-edge", "edge-", "edge.box", strings.Repeat("a", 64), "edge\u00a0--ssh", "edg\u00e9"},
 		"tailnet.subnet": {"10.254.253.0/28", "10.254.253.0/30", "10.254.253.1/29", "100.64.0.0/29", "8.8.8.0/29",
 			"fd00::/125", "10.254.253.0", "x"},
 		"tailnet.image": {"", "tailscale tailscale", "-x"},
@@ -76,6 +80,14 @@ func TestTailnetSettings(t *testing.T) {
 	// The key's value is never repeated.
 	if err := buildErr(t, vals(t, "tailnet.auth_key", 42), nil); strings.Contains(err.Error(), "42") || !strings.Contains(err.Error(), "tailnet.auth_key") {
 		t.Errorf("auth key: %v", err)
+	}
+	// It reaches sg-tailnet's env: printable ASCII alone, and refused
+	// without its value.
+	for _, v := range []string{"tskey-auth-k3y --ssh", "tskey-auth-k3y\u00a0--ssh", "tskey-auth-k3y\n", "tskey-\u00e9"} {
+		if err := buildErr(t, vals(t, "tailnet.auth_key", v), nil); strings.Contains(err.Error(), "k3y") || strings.Contains(err.Error(), "tskey") ||
+			!strings.Contains(err.Error(), "tailnet.auth_key") {
+			t.Errorf("auth key %q: %v", v, err)
+		}
 	}
 	if h := TailnetControlHost(""); h != "controlplane.tailscale.com" {
 		t.Errorf("Tailscale's host = %q", h)

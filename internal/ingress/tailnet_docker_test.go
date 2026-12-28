@@ -258,6 +258,7 @@ func (r *rig) verifierSeen() []verifierSaw {
 func TestCaddyTailnetRefusesWithoutProxyHeader(t *testing.T) {
 	r := newRig(t)
 	r.startTailnet()
+	r.control("/reset")
 	before := r.count()
 	for _, host := range []string{"ips.example.test", "tail.example.test"} {
 		if resp := r.viaTailnet(r.sender(), "", host); !isForbidden(resp) {
@@ -273,6 +274,10 @@ func TestCaddyTailnetRefusesWithoutProxyHeader(t *testing.T) {
 	if n := r.count(); n != before {
 		t.Errorf("the app got %d refused requests", n-before)
 	}
+	// The guard refused them: the verifier was never asked.
+	if seen := r.verifierSeen(); len(seen) != 0 {
+		t.Errorf("the verifier was asked of a request without a header: %+v", seen)
+	}
 }
 
 // A PROXY header from anybody but sg-tailnet's pinned address closes the
@@ -280,6 +285,7 @@ func TestCaddyTailnetRefusesWithoutProxyHeader(t *testing.T) {
 func TestCaddyTailnetRefusesOtherSenders(t *testing.T) {
 	r := newRig(t)
 	r.startTailnet()
+	r.control("/reset")
 	before := r.count()
 	for _, host := range []string{"ips.example.test", "tail.example.test"} {
 		if resp := r.viaTailnet(r.otherSender(), tailPeer, host); resp.Err == "" || resp.Status != 0 {
@@ -291,6 +297,10 @@ func TestCaddyTailnetRefusesOtherSenders(t *testing.T) {
 	}
 	if n := r.count(); n != before {
 		t.Errorf("the app got %d refused requests", n-before)
+	}
+	// The wrapper and the guard refused them: the verifier was never asked.
+	if seen := r.verifierSeen(); len(seen) != 0 {
+		t.Errorf("the verifier was asked of another sender's request: %+v", seen)
 	}
 	if resp := r.viaTailnet(r.sender(), tailPeer, "tail.example.test"); resp.Status != http.StatusOK {
 		t.Errorf("the same request through sg-tailnet: %+v, want it admitted", resp)

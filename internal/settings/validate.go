@@ -453,13 +453,17 @@ func validPublicMode(s string) error {
 // server: a host name or address, a port maybe, a path maybe, and no user,
 // query or fragment. A refusal never repeats the URL: it may hold a
 // password.
+//
+// It reaches sg-tailnet as TS_EXTRA_ARGS, which containerboot splits on
+// every Unicode space into flags of `tailscale up`: printable ASCII alone
+// (printableASCII), so that it stays one flag.
 func validTailnetControlURL(s string) error {
 	if s == "" {
 		return nil
 	}
-	const want = "must be an https:// URL of the control server, like https://headscale.example.net, with no user, query or fragment"
+	const want = "must be an https:// URL of the control server, like https://headscale.example.net, with no user, query or fragment, in printable ASCII"
 	u, err := url.Parse(s)
-	if err != nil || len(s) > 255 || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery ||
+	if err != nil || !printableASCII(s) || len(s) > 255 || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery ||
 		u.Fragment != "" || strings.Contains(s, "#") || u.Hostname() == "" {
 		return errors.New(want)
 	}
@@ -503,8 +507,29 @@ func TailnetControlServer(controlURL string) string {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/")
 }
 
+// printableASCII reports whether s is printable ASCII without a space
+// (0x21 to 0x7e): what a value of sg-tailnet's environment may hold, so
+// that no split on spaces (containerboot splits TS_EXTRA_ARGS on every
+// Unicode space) makes a flag of a part of it.
+func printableASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e })
+}
+
+// validTailnetAuthKey is a secret (never empty) that reaches sg-tailnet's
+// env: printable ASCII alone (printableASCII). A refusal never repeats it.
+func validTailnetAuthKey(s string) error {
+	if err := validSecret(s); err != nil {
+		return err
+	}
+	if !printableASCII(s) || len(s) > 512 {
+		return errors.New("must be the auth key as the tailnet's admin gave it: printable ASCII, no spaces, at most 512 characters")
+	}
+	return nil
+}
+
 // validTailnetHostname is "" (sheerglass-<ingress node>) or one lowercase
-// DNS label, which the tailnet's MagicDNS names the node by.
+// DNS label, which the tailnet's MagicDNS names the node by: ASCII alone,
+// as it reaches sg-tailnet's env (TS_HOSTNAME).
 func validTailnetHostname(s string) error {
 	if s == "" || dnsLabelRe.MatchString(s) {
 		return nil

@@ -423,7 +423,7 @@ var registry = []Entry{
 			"lets your people reach on port 443 alone. It is given only to the tailnet node's container and sent only to " +
 			"tailnet.control_url's server: changing that server needs a new key in the same save. " +
 			"It is kept in the vault and can be replaced but never shown.",
-	}, "", validSecret, func(s *Snapshot, v string) { s.Tailnet.AuthKeySet = true }),
+	}, "", validTailnetAuthKey, func(s *Snapshot, v string) { s.Tailnet.AuthKeySet = true }),
 	def(Entry{
 		Key: "tailnet.control_url", Title: "Tailnet control server", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "string", Default: "", Example: "https://headscale.example.net", OperatorValue: true,

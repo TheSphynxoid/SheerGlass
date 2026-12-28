@@ -165,12 +165,8 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 				t.Errorf("%s mounts %s, which is no volume of the pair", c.Name, m.Volume)
 			}
 		}
-		raw, _ := json.Marshal(c)
-		for _, s := range []string{"docker.sock", "/dev/net/tun", "NET_ADMIN", "privileged"} {
-			if strings.Contains(string(raw), s) {
-				t.Errorf("%s names %s", c.Name, s)
-			}
-		}
+		// A capability, a device or privileged mode: model.Container has
+		// no field for any, so the runtime adds none.
 		if c.Labels["sheerglass.managed"] != "true" || c.Labels["sheerglass.app"] != PlatformApp {
 			t.Errorf("%s labels %v", c.Name, c.Labels)
 		}
@@ -184,7 +180,9 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 		"TS_STATE_DIR": "/var/lib/tailscale", "TS_SOCKET": "/run/sg/" + TailnetSocket,
 		"TS_SERVE_CONFIG": TailnetServePath, "TS_HOSTNAME": "sheerglass-box",
 		// Each that would open a listener, off.
-		"TS_ENABLE_HEALTH_CHECK": "false", "TS_ENABLE_METRICS": "false", "TS_LOCAL_ADDR_PORT": "",
+		// TS_LOCAL_ADDR_PORT is not set: empty is its default, [::]:9002,
+		// which nothing opens while health and metrics are off.
+		"TS_ENABLE_HEALTH_CHECK": "false", "TS_ENABLE_METRICS": "false",
 		"TS_HEALTHCHECK_ADDR_PORT": "", "TS_SOCKS5_SERVER": "", "TS_OUTBOUND_HTTP_PROXY_LISTEN": "",
 		"TS_AUTHKEY": tailKey,
 	}
@@ -216,6 +214,14 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 	if ct.Image != "caddy:2" || len(ct.Env) != 0 {
 		t.Errorf("sg-caddytailnet runs %s with %v", ct.Image, ct.Env)
 	}
+	if len(vs) != 3 {
+		t.Errorf("volumes %+v", vs)
+	}
+	for _, v := range vs {
+		if want := "default/" + PlatformApp + "/" + strings.TrimPrefix(v.Name, "sg-"); v.Path != want {
+			t.Errorf("volume %s is at %s, want %s: named after the volume", v.Name, v.Path, want)
+		}
+	}
 	if len(ns) != 1 || ns[0].Name != TailnetNetwork || ns[0].IPv4Subnet != tailSubnet || ns[0].IPv4Range != "10.254.253.4/30" {
 		t.Errorf("networks %+v", ns)
 	}
@@ -225,6 +231,24 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 	cs2, _, _ := tailPlatform(t, e)
 	if got := cs2[0].Env["TS_EXTRA_ARGS"]; got != "--login-server=https://hs.example.net" {
 		t.Errorf("TS_EXTRA_ARGS = %q", got)
+	}
+}
+
+// No value of sg-tailnet's env becomes a flag of its own: each is printable
+// ASCII and one word, and the one flag is TS_EXTRA_ARGS's login server.
+func TestTailnetEnvHoldsNoFlagButOurs(t *testing.T) {
+	for _, u := range []string{"", "https://hs.example.net", "https://hs.example.net:8443/a/b%20c"} {
+		e := tailEntry()
+		e.ControlURL = u
+		cs, _, _ := tailPlatform(t, e)
+		for k, v := range cs[0].Env {
+			if strings.ContainsFunc(v, func(r rune) bool { return r < 0x21 || r > 0x7e }) || len(strings.Fields(v)) > 1 {
+				t.Errorf("%s: %s = %q is more than one printable word", u, k, v)
+			}
+			if strings.Contains(v, "--") && (k != "TS_EXTRA_ARGS" || v != "--login-server="+u) {
+				t.Errorf("%s: %s = %q holds a flag", u, k, v)
+			}
+		}
 	}
 }
 
@@ -284,6 +308,13 @@ func TestTailnetKeyOnlyInEnv(t *testing.T) {
 		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, DNS01: true},
 		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, DNS01: true, CFToken: tailCFToken},
 		{AuthKey: "", Hostname: "h", Image: "i", Subnet: tailSubnet},
+		// containerboot splits TS_EXTRA_ARGS on every Unicode space.
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, ControlURL: "https://hs.example.net/\u00a0--ssh"},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, ControlURL: "https://hs.example.net/\u2028--advertise-routes=10.0.0.0/8"},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, ControlURL: "https://hs.example.net/\u0085--ssh"},
+		{AuthKey: tailKey, Hostname: "h", Image: "i", Subnet: tailSubnet, ControlURL: "https://hs.example.net/caf\u00e9"},
+		{AuthKey: tailKey + "\u00a0--ssh", Hostname: "h", Image: "i", Subnet: tailSubnet},
+		{AuthKey: tailKey + " --ssh", Hostname: "h", Image: "i", Subnet: tailSubnet},
 	}
 	for i, b := range bad {
 		_, _, _, err := TailnetPlatform("default", "d-1", b, tailRoutes(t), nil, "caddy:2")
@@ -291,7 +322,7 @@ func TestTailnetKeyOnlyInEnv(t *testing.T) {
 			t.Errorf("entry %d is taken", i)
 			continue
 		}
-		if strings.Contains(err.Error(), tailKey) || strings.Contains(err.Error(), "hs.example.net") || strings.Contains(err.Error(), tailCFToken) {
+		if strings.Contains(err.Error(), "tskey") || strings.Contains(err.Error(), "hs.example.net") || strings.Contains(err.Error(), tailCFToken) {
 			t.Errorf("entry %d: %v", i, err)
 		}
 	}

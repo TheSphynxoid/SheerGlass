@@ -76,10 +76,12 @@ var tailnetRanges = []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
 // tailnetListenerEnv are containerboot's settings that would open a
 // listener in sg-tailnet's namespace, each off. Its netstack forwards a
 // tailnet connection to 127.0.0.1 there, so a peer would reach any of them.
+// TS_LOCAL_ADDR_PORT is not among them: empty, it is its default
+// ([::]:9002), which only TS_ENABLE_HEALTH_CHECK or TS_ENABLE_METRICS
+// opens, and both are false.
 var tailnetListenerEnv = map[string]string{
 	"TS_ENABLE_HEALTH_CHECK":        "false",
 	"TS_ENABLE_METRICS":             "false",
-	"TS_LOCAL_ADDR_PORT":            "",
 	"TS_HEALTHCHECK_ADDR_PORT":      "",
 	"TS_SOCKS5_SERVER":              "",
 	"TS_OUTBOUND_HTTP_PROXY_LISTEN": "",
@@ -102,6 +104,13 @@ type TailnetEntry struct {
 }
 
 var tailnetLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// printableASCII reports whether s is printable ASCII without a space
+// (0x21 to 0x7e), as settings.validTailnet* check it: a value of
+// sg-tailnet's env that no split on spaces makes two.
+func printableASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e })
+}
 
 // TailnetAddresses are the pinned addresses on the pair's subnet, an IPv4
 // /29: sg-tailnet at its second address (.2) and sg-caddytailnet at its
@@ -366,13 +375,15 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 	case t.DNS01 && (t.CFToken == "" || t.DNS01Zone == ""):
 		return fail("DNS-01 on the tailnet needs the Cloudflare API token and its zone")
 	}
+	if !printableASCII(t.AuthKey) {
+		return fail("the tailnet auth key is not printable ASCII")
+	}
 	if t.ControlURL != "" {
-		// containerboot splits TS_EXTRA_ARGS on spaces: a URL with one
-		// would pass flags of its own.
+		// containerboot splits TS_EXTRA_ARGS on every Unicode space: a URL
+		// with one would pass flags of its own.
 		u, err := url.Parse(t.ControlURL)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
-			strings.ContainsFunc(t.ControlURL, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-			return fail("the tailnet control server is not an https URL")
+		if err != nil || !printableASCII(t.ControlURL) || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fail("the tailnet control server is not an https URL in printable ASCII")
 		}
 	}
 	tsIP, caddyIP, err := TailnetAddresses(t.Subnet)
@@ -412,7 +423,16 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 		env[k] = v
 	}
 	if t.ControlURL != "" {
+		// containerboot has no setting of its own for the server: it goes
+		// in TS_EXTRA_ARGS, as one word. The host name goes in
+		// TS_HOSTNAME, which containerboot passes as one argument.
 		env["TS_EXTRA_ARGS"] = "--login-server=" + t.ControlURL
+	}
+	// Again where the env is built: no value can be split into a flag.
+	for k, v := range env {
+		if !printableASCII(v) {
+			return fail("sg-tailnet's %s is not printable ASCII", k)
+		}
 	}
 	ts := model.Container{
 		Name:     TailnetName,
@@ -426,7 +446,9 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 			{Volume: TailnetRunVolume, ContainerPath: tailnetRunDir},
 		},
 		Files: []model.File{{Path: TailnetServePath, Content: ServeConfig(caddyIP), Mode: 0o644, Reload: true}},
-		// Sealed to a keyed node's key like any secret env; outside the hash.
+		// Sealed to a keyed node's key like any secret env. Only the name
+		// is outside the hash: the value is in it, so a new key recreates
+		// sg-tailnet.
 		SecretEnv: []string{"TS_AUTHKEY"},
 	}
 	nets := slices.Clone(appNets)
@@ -463,7 +485,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 	vols := []model.VolumeSpec{
 		{Name: TailnetStateVolume, Path: base + "tailnetstate"},
 		{Name: TailnetRunVolume, Path: base + "tailnetrun"},
-		{Name: CaddyTailnetVolume, Path: base + "caddytailnet"},
+		{Name: CaddyTailnetVolume, Path: base + "tailnetcerts"},
 	}
 	return cs, []model.NetworkSpec{net}, vols, nil
 }
