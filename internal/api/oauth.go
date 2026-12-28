@@ -75,7 +75,7 @@ const (
 
 // oauthScopes are the scopes an agent may ask for, in the order
 // discovery lists them.
-var oauthScopes = []string{string(ScopeRead), string(ScopeDeploy), string(ScopeWrite), string(ScopeSecrets), string(ScopeAdmin)}
+var oauthScopes = []string{string(ScopeRead), string(ScopeDeploy), string(ScopeWrite), string(ScopeSecrets), string(ScopeDBRead), string(ScopeAdmin)}
 
 // oauthPublicOnlyHint is the private listener's answer to an OAuth path.
 const oauthPublicOnlyHint = "agent access (OAuth) is served on the public entry only: use https://<public hostname>"

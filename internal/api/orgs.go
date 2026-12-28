@@ -1351,7 +1351,7 @@ type TokenChoices struct {
 }
 
 // tokenFormScopes are the scopes a new-token form may offer, in order.
-var tokenFormScopes = []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeAdmin}
+var tokenFormScopes = []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeDBRead, ScopeAdmin}
 
 // TokenChoices answers what a's new-token form offers (TokenChoices).
 // The scopes held at organisation scope come first: a caller holding any

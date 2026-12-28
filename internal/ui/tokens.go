@@ -27,6 +27,7 @@ var scopeHints = []struct {
 	{api.ScopeDeploy, "deploy, redeploy and run"},
 	{api.ScopeWrite, "change settings, DNS and imports"},
 	{api.ScopeSecrets, "set and reveal secrets"},
+	{api.ScopeDBRead, "read-only database queries, without the secrets"},
 	{api.ScopeAdmin, "everything an admin can do"},
 }
 

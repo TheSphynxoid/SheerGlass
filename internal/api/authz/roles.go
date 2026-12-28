@@ -10,6 +10,7 @@ const (
 	Deploy       Permission = "deploy"
 	EnvWrite     Permission = "env.write"
 	DomainWrite  Permission = "domain.write"
+	DBRead       Permission = "db.read"
 	SecretsRead  Permission = "secrets.read"
 	SecretsWrite Permission = "secrets.write"
 	DataImport   Permission = "data.import"
@@ -30,7 +31,7 @@ const (
 )
 
 var all = []Permission{
-	AppRead, EnvRead, LogsRead, AuditRead, Deploy, EnvWrite, DomainWrite,
+	AppRead, EnvRead, LogsRead, AuditRead, Deploy, EnvWrite, DomainWrite, DBRead,
 	SecretsRead, SecretsWrite, DataImport, AppManage, AppMove, NotifyRead, NotifyManage,
 	OrgRead, SettingsRead, SettingsWrite, DNSWrite, OrgWrite,
 	MembersInvite, MembersManage, TokensManage, OrgDelete,
@@ -38,7 +39,7 @@ var all = []Permission{
 
 // firstOrgOnly is the index in all of the first permission an app binding
 // never satisfies.
-const firstOrgOnly = 14
+const firstOrgOnly = 15
 
 var index = func() map[Permission]int {
 	m := make(map[Permission]int, len(all))
@@ -71,8 +72,10 @@ const (
 var (
 	// viewerSet holds no logs.read: an app's output can carry its secrets,
 	// and SheerGlass has no redactor for it yet (v0.19.0).
-	viewerSet   = SetOf(AppRead, EnvRead, AuditRead, NotifyRead, OrgRead, SettingsRead)
-	deployerSet = viewerSet | SetOf(LogsRead, Deploy, EnvWrite, DomainWrite)
+	viewerSet = SetOf(AppRead, EnvRead, AuditRead, NotifyRead, OrgRead, SettingsRead)
+	// db.read (v0.20.6) reads an app's database as a role that can only
+	// read, never its secrets: the deployer holds it, the viewer does not.
+	deployerSet = viewerSet | SetOf(LogsRead, Deploy, EnvWrite, DomainWrite, DBRead)
 	// readSet is what the read scope, and every scope with it, carries: a
 	// viewer's token is held to the role at use, so it reads no logs.
 	readSet  = viewerSet | SetOf(LogsRead)
@@ -96,7 +99,9 @@ func BuiltinRole(id RoleID) (Set, bool) {
 }
 
 // ScopeSet maps a token's or agent grant's scope names to the permissions
-// they carry. Unknown names, and builds, add nothing. tokens.manage comes
+// they carry. Unknown names, and builds, add nothing. db.read carries read
+// and db.read alone; secrets carries db.read too, as who reads the
+// database's password may read the database. tokens.manage comes
 // only with write or admin; settings.write only with admin, or write and
 // secrets together. An integration token never holds tokens.manage,
 // members.manage, org.delete or app.move.
@@ -112,9 +117,11 @@ func ScopeSet(scopes []string, integration bool) Set {
 		case "write":
 			write = true
 			s |= readSet | SetOf(DataImport, AppManage, NotifyManage, DNSWrite, OrgWrite, MembersInvite, TokensManage)
+		case "db.read":
+			s |= readSet | SetOf(DBRead)
 		case "secrets":
 			secrets = true
-			s |= readSet | SetOf(SecretsRead, SecretsWrite)
+			s |= readSet | SetOf(DBRead, SecretsRead, SecretsWrite)
 		case "admin":
 			s |= ownerSet
 		}

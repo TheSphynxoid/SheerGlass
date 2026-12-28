@@ -211,7 +211,7 @@ func TestDiscoveryDocuments(t *testing.T) {
 		"grant_types_supported":                          []any{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"},
 		"code_challenge_methods_supported":               []any{"S256"},
 		"token_endpoint_auth_methods_supported":          []any{"none"},
-		"scopes_supported":                               []any{"read", "deploy", "write", "secrets", "admin"},
+		"scopes_supported":                               []any{"read", "deploy", "write", "secrets", "db.read", "admin"},
 		"authorization_response_iss_parameter_supported": true,
 	}
 	if !reflect.DeepEqual(r.body, want) {
@@ -221,7 +221,7 @@ func TestDiscoveryDocuments(t *testing.T) {
 	want = map[string]any{
 		"resource":                 testIssuer,
 		"authorization_servers":    []any{testIssuer},
-		"scopes_supported":         []any{"read", "deploy", "write", "secrets", "admin"},
+		"scopes_supported":         []any{"read", "deploy", "write", "secrets", "db.read", "admin"},
 		"bearer_methods_supported": []any{"header"},
 	}
 	if r.status != http.StatusOK || !reflect.DeepEqual(r.body, want) {

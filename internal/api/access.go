@@ -34,8 +34,11 @@ const (
 	ScopeDeploy  Scope = "deploy"
 	ScopeWrite   Scope = "write"
 	ScopeSecrets Scope = "secrets"
-	ScopeBuilds  Scope = "builds" // carries no permission until milestone C
-	ScopeAdmin   Scope = "admin"
+	// ScopeDBRead carries read and db.read: read-only queries of an app's
+	// database, as a role that can only read (v0.20.6).
+	ScopeDBRead Scope = "db.read"
+	ScopeBuilds Scope = "builds" // carries no permission until milestone C
+	ScopeAdmin  Scope = "admin"
 )
 
 // ParseScopes validates scope names. The error names the unknown scope;
@@ -45,7 +48,7 @@ func ParseScopes(s []string) ([]Scope, error) {
 	for _, v := range s {
 		sc := Scope(v)
 		switch sc {
-		case ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin:
+		case ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeDBRead, ScopeBuilds, ScopeAdmin:
 			out = append(out, sc)
 		default:
 			return nil, fmt.Errorf("unknown scope %q", v)

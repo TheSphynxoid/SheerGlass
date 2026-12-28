@@ -143,7 +143,7 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	confirm := f.Bool("confirm", false, "confirm a new account's authenticator code (after accept-invite)")
 	agent := f.Bool("agent", false, "sign in as an agent: a person approves a code in the browser (needs the public address as the server)")
 	var scopes, apps listFlags
-	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, admin; repeatable; default read)")
+	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, db.read, admin; repeatable; default read)")
 	f.Var(&apps, "app", "with --agent: limit the access asked for to this app (repeatable; default every app the person reaches)")
 	f.addPinFlag()
 	pos, err := f.parse(args)

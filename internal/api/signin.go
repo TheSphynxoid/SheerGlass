@@ -1112,7 +1112,7 @@ func (s *Service) accountOrgs(ctx context.Context, accountID string) ([]OrgView,
 // setScopes are every scope the permissions of set allow.
 func setScopes(set authz.Set) []string {
 	var out []string
-	for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeBuilds, ScopeAdmin} {
+	for _, sc := range []Scope{ScopeRead, ScopeDeploy, ScopeWrite, ScopeSecrets, ScopeDBRead, ScopeBuilds, ScopeAdmin} {
 		if sc == ScopeBuilds && !set.Has(authz.Deploy) {
 			continue
 		}
