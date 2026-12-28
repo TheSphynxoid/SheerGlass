@@ -17,7 +17,8 @@ release you know. The whole story of a release is in
   change is refused (`plan_changed`, exit 5) if the list changed since its
   plan (the API's `from`, the plan's `digest`), and an agent's change is
   held for its person. `sheerglass app <app>` lists
-  each exposed service's entries under ACCESS.
+  each exposed service's entries under ACCESS, and the web UI's Domains
+  section shows and changes them, from the list it showed.
 - Setting a gate token's secret (a token in a service's `expose.allow`)
   takes effect at once, and deleting it refuses the token at once: neither
   needs a deploy, and neither recreates a container. A deploy during which

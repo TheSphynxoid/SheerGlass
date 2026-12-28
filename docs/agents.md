@@ -996,6 +996,16 @@ sheerglass access clear galerie web --yes             # back to the list in shee
 - `access.set` and `access.clear` in the audit log record each change, by
   entry and condition kind, its ranges as written and its token's name,
   never a value, followed by the redeploy's `deploy.start`.
+- **In the web UI**, the app's Domains section shows each exposed service's
+  list beside its domain: `Everybody`, `Limited` with its entries, `Closed`
+  with the `gate-closed` warning (its word in parentheses) when the gate of
+  its tokens is closed, or `Unknown` for `access-unreadable`. "Change who may reach it" takes the
+  entries one per line, in the `--entry` form and checked by the same rules;
+  its preview shows the list now and after and what the change closes and
+  opens, before the change is confirmed. "Open to everybody" and "Back to
+  the file's list" are confirmed on their own, each with its plan. Every
+  change is made only from the list the page showed, and a refusal is shown
+  in its dialog, in the server's words.
 - The API: `GET /v1/apps/{app}/access`, `PUT /v1/apps/{app}/access/{service}`
   (`{"allow": [{"ips": [...], "token": "...", "header": "..."}]}` or
   `{"everybody": true}`) and `DELETE /v1/apps/{app}/access/{service}`, each
