@@ -97,6 +97,9 @@ func (c *CLI) printAccess(app string, a api.ServiceAccess) {
 	for _, l := range entryLines(a.Everybody, a.Allow) {
 		fmt.Fprintf(c.Stdout, "  %s\n", termLine(l))
 	}
+	if g := gateLine(a.Gate); g != "" {
+		fmt.Fprintf(c.Stdout, "  ! %s\n", termLine(g))
+	}
 	if a.Overridden {
 		fmt.Fprintf(c.Stdout, "  set in the dashboard; the spec file's: %s\n", termLine(strings.Join(entryLines(a.FileEverybody, a.FileAllow), " | ")))
 	} else {
@@ -294,6 +297,22 @@ func printAppAccess(w io.Writer, exposed []api.ExposedDomain) error {
 		for _, l := range entryLines(a.Everybody, a.Allow) {
 			t.row(a.Service, orDash(a.Domain), l, where)
 		}
+		if g := gateLine(a.Gate); g != "" {
+			t.row(a.Service, orDash(a.Domain), marked(g, true), where)
+		}
 	}
 	return t.Flush()
+}
+
+// gateLine says why a service's tokens are refused, from its gate word
+// (api.ServiceAccess.Gate): one of the app's own refuses only its tokens,
+// one of the ingress node's the whole host; "" for none.
+func gateLine(word string) string {
+	switch word {
+	case "":
+		return ""
+	case api.GateClosedUntilDeploy, api.GateTokenNotAdmitted:
+		return "tokens refused (" + word + "): its entries without a token still admit; sheerglass status says what to do"
+	}
+	return "closed (" + word + "): the ingress node can't check tokens, so every request gets 403; sheerglass status says what to do"
 }

@@ -84,8 +84,8 @@ func serveAccess(t *testing.T, h *harness) *accessServer {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		writeJSON(w, []api.ServiceAccess{
-			{Service: "api", Domain: "api.example.net", Allow: []api.AccessEntry{{IPs: []string{"198.51.100.0/24", "2001:db8::/48"}}},
-				FileEverybody: true, FileAllow: []api.AccessEntry{}, Overridden: true},
+			{Service: "api", Domain: "api.example.net", Allow: []api.AccessEntry{{IPs: []string{"198.51.100.0/24", "2001:db8::/48"}}, {Token: "API_GATE"}},
+				FileEverybody: true, FileAllow: []api.AccessEntry{}, Overridden: true, Gate: api.GateTokenNotAdmitted},
 			s.webAccess(),
 		})
 	})
@@ -200,7 +200,8 @@ func TestAccessCommands(t *testing.T) {
 	}
 	out := h.stdout.String()
 	for _, w := range []string{"web (galerie.example.net)", "everybody", "the spec file's",
-		"api (api.example.net)", "ips=198.51.100.0/24+2001:db8::/48", "set in the dashboard"} {
+		"api (api.example.net)", "ips=198.51.100.0/24+2001:db8::/48", "set in the dashboard",
+		"! tokens refused (token-not-admitted): its entries without a token still admit"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("show lacks %q:\n%s", w, out)
 		}
@@ -427,15 +428,15 @@ func TestAccessRefusalIsTheServers(t *testing.T) {
 }
 
 // app <app> lists who may reach each exposed service: one line per entry,
-// in the form access set takes, everybody with none; a server that does
-// not say gets no such lines.
+// in the form access set takes, everybody with none, and why its tokens are
+// refused when they are; a server that does not say gets no such lines.
 func TestAppShowListsEntries(t *testing.T) {
 	h := newHarness(t)
 	detail := api.AppDetail{AppSummary: api.AppSummary{Name: "galerie", Status: "running"}, SpecVersion: 3,
 		Exposed: []api.ExposedDomain{
 			{Service: "api", Domain: "api.example.net", Access: api.ServiceAccess{Service: "api", Domain: "api.example.net", Everybody: true, FileEverybody: true}},
 			{Service: "web", Domain: "galerie.example.net", Access: api.ServiceAccess{Service: "web", Domain: "galerie.example.net", Allow: gateList,
-				FileEverybody: true, Overridden: true}},
+				FileEverybody: true, Overridden: true, Gate: api.GateAgentTooOld}},
 			{Service: "admin", Domain: "admin.example.net", Access: api.ServiceAccess{Service: "admin", Domain: "admin.example.net", Overridden: true, Unreadable: true}},
 		}}
 	h.mux.HandleFunc("GET /v1/apps/galerie", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, detail) })
@@ -452,6 +453,7 @@ func TestAppShowListsEntries(t *testing.T) {
 		"api api.example.net everybody file",
 		"web galerie.example.net ips=203.0.113.0/24 dashboard",
 		"web galerie.example.net token=GATE,header=X-Gate dashboard",
+		"web galerie.example.net ! closed (agent-too-old): the ingress node can't check tokens, so every request gets 403; sheerglass status says what to do dashboard",
 		"admin admin.example.net ! unknown: the dashboard's list can't be read (access-unreadable) dashboard",
 	} {
 		if !lines[w] {
