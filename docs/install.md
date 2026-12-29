@@ -1813,16 +1813,21 @@ now. Nothing else is said to the client. On the box the reason is in
 `sheerglass status` and on the app's page: `gate-closed` names why the
 ingress node can't check tokens, `access-unreadable` a stored list that can't
 be read, `route-closed` a route that can't be served (each with a word in
-parentheses; see docs/agents.md's table of warnings). A list whose tokens
-the ingress node can't check answers 403 to every request that carries a
-token: it never lets one through. The checks of one service are limited by
+parentheses; see docs/agents.md's table of warnings). When the ingress node
+can't check tokens at all (a gate word of the node's: its agent too old, no
+node key, the verifier's key or port), every route whose list has a token is
+closed: every request to it gets 403, those its `ips` entries would admit
+included. When it is one app's own gate word (`closed-until-deploy`,
+`token-not-admitted`), only that app's token requests are refused, and its
+entries without a token still admit. The checks of one service are limited by
 the caller's network, an IPv4 /24 or an IPv6 /48: past about 500 a second
 (in bursts of up to 1000) from one such network, requests that carry a token are
 refused with 403 too. Callers behind a shared exit (carrier-grade NAT, a
 mobile carrier's IPv6 pool, Cloudflare WARP, iCloud Private Relay, Cloudflare
 Workers) share that bound. After the ingress node's agent restarts, while it
-can't read the edge network from Docker, every token route of that node
-answers 403; the agent's journal then says "the verifier cannot read
+can't read the edge network from Docker, every request that carries a token
+to that node's routes gets 403 (their `ips` entries still admit); the
+agent's journal then says "the verifier cannot read
 sg-edge's subnets" (`journalctl -u sheerglass-agent`).
 
 **Example: change who may reach it without a commit.** The owner (or anyone
@@ -1881,8 +1886,9 @@ nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp 
 iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <verify_port> -j ACCEPT
 ```
 
-Without it every request to a gated service is refused with 403, never let
-through. The verifier answers only the ingress proxies' addresses, and holds
+Without it every request that carries a token is refused with 403, never let
+through; a list's `ips` entries are matched in Caddy before the verifier is
+asked, so they still admit. The verifier answers only the ingress proxies' addresses, and holds
 keyed hashes of the tokens, never a token. Its key is made once for each
 ingress node and kept; when `sheerglass status` says
 `verifier-key-unreadable` or `verifier-key-missing`, look for what damaged
@@ -1940,6 +1946,10 @@ same rule for the route's port. Replace `<route_port>` with yours:
 ```sh
 # ufw
 ufw allow proto tcp from <edge_subnet> to <gateway> port <route_port>
+
+# firewalld (only if the connection is still dropped, as above)
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<edge_subnet>" destination address="<gateway>" port port="<route_port>" protocol="tcp" accept'
+firewall-cmd --reload
 
 # nftables
 nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <route_port> accept
@@ -2136,37 +2146,70 @@ curl --cacert sheerglass-tailnet-root.crt https://wiki.example.com/
 ```
 
 Such a service gets no tunnel route, no public DNS record and no direct
-route: it is not on the internet at all. Devices on the tailnet find its name
-with split DNS, pointing the domain at the box's tailnet address: the
-tailnet's admin lists the device (`sheerglass-<node name>`) with its
-addresses, as does `headscale nodes list`. On Headscale, with `magic_dns`
-on, add the name to `dns.extra_records` in its `config.yaml`:
+route: it is not on the internet at all. Devices on the tailnet reach it at
+the box's tailnet address, so its name must resolve there for them. Find the
+address in the tailnet's admin (Tailscale's **Machines** page lists the
+device `sheerglass-<node name>`, or `tailnet.hostname`, with its addresses),
+with `headscale nodes list` on Headscale, or on the ingress node's host (as
+root or a member of the `docker` group):
 
-```yaml
-dns:
-  extra_records:
-    - name: wiki.example.com
-      type: A
-      value: 100.64.0.1               # the box's tailnet address
+```sh
+docker exec sg-tailnet tailscale --socket /run/sg/tailscaled.sock ip -4
 ```
 
-On Tailscale, split DNS sends the domain to a name server you run that
-answers it so. Without one, give the service `tailnet_dns: public` beside
-its `allow`: SheerGlass then writes DNS-only A and AAAA records of the
-tailnet address in the domain's managed Cloudflare zone (it needs Cloudflare
-on and the zone managed), tagged as its own, and removes them when the
-service no longer asks. The name and the tailnet address are then visible to
-anybody, though only the tailnet can reach them. `tailnet_dns: public` is
-refused on a service that has an entry without `tailnet`. A list that mixes
-tailnet and public entries is served both ways: on the internet as before,
-and on the tailnet to devices that resolve the name to the box's tailnet
-address (split DNS; the deploy says so, with the address once the node has
-reported it).
+To try the service from a device of the tailnet before any DNS is set up,
+give the name its address on that device alone:
+
+```sh
+curl --resolve wiki.example.com:443:100.64.0.1 --cacert sheerglass-tailnet-root.crt https://wiki.example.com/
+# or, for every program on the device, a line in /etc/hosts
+# (C:\Windows\System32\drivers\etc\hosts on Windows):
+#   100.64.0.1  wiki.example.com
+```
+
+For every device, use split DNS in the tailnet:
+
+- **On Headscale**, with `magic_dns` on, add the name to `dns.extra_records`
+  in its `config.yaml`:
+
+  ```yaml
+  dns:
+    extra_records:
+      - name: wiki.example.com
+        type: A
+        value: 100.64.0.1               # the box's tailnet address
+  ```
+
+- **On Tailscale**, the tailnet's DNS can't hold a record of its own: it
+  sends a domain to a name server you run. As Tailscale's documentation
+  describes it (not tried here): in the admin console's **DNS** page, under
+  **Nameservers**, choose **Add nameserver**, then **Custom**, give the name
+  server's address, turn on **Restrict to domain** (split DNS) with the
+  domain (`wiki.example.com`, or a zone of your own such as
+  `tailnet.example.com`), and save. The name server must be reachable from
+  the tailnet's devices (one of them, for instance, on its tailnet address)
+  and answer the name with the box's tailnet address; with dnsmasq that is
+  `address=/wiki.example.com/100.64.0.1`. Nothing here needs Cloudflare.
+- **With Cloudflare on** and the domain in a managed zone, you can instead
+  give the service `tailnet_dns: public` beside its `allow`: SheerGlass
+  then writes DNS-only A and AAAA records of the tailnet address in that
+  zone, tagged as its own, and removes them when the service no longer asks.
+  The name and the tailnet address are then visible to anybody, though only
+  the tailnet can reach them. `tailnet_dns: public` is refused on a service
+  that has an entry without `tailnet`.
+
+A list that mixes tailnet and public entries is served both ways: on the
+internet as before, and on the tailnet to devices that resolve the name to
+the box's tailnet address (split DNS; the deploy says so, with the address
+once the node has reported it).
 
 **The tailnet's certificates.** A name on the tailnet gets a certificate by
 DNS-01 only in direct mode, with `public.dns01` on and its token, for a name
 in `public.hostname`'s zone. Any other is served with a certificate of
-Caddy's own CA (the deploy names those), whose root each device must trust:
+Caddy's own CA (the deploy names those), whose root each device must trust.
+Copy it out on the ingress node's host, as root or a member of the `docker`
+group, then copy the file to each device and add it to that device's trusted
+roots (its system store, or the browser's):
 
 ```sh
 docker cp sg-caddytailnet:/data/caddy/pki/authorities/local/root.crt sheerglass-tailnet-root.crt
@@ -4573,7 +4616,11 @@ release with migrations. What to know:
 - **Nothing is recreated.** The upgrade, and the first deploy after it,
   start, stop and recreate no container, in tunnel mode and in direct mode.
   Turning a list on, changing it or taking it away later is a reload of
-  Caddy and of the verifier's table, never a container made again.
+  Caddy and of the verifier's table, never a container made again, with one
+  exception: the first tailnet entry starts the tailnet pair, whose
+  `sg-tailnet` is made again once without its key after it joined (the
+  tailnet's routes stop for a few seconds, as the deploy says), and the last
+  one removes the pair ("The tailnet").
 - **Specs stay valid.** A `sheerglass.yaml` without `version` is version 1,
   as before. Only a file that uses `allow`, `routes` or `tailnet_dns` says
   `version: 2` ("Who may reach a service").
@@ -4592,12 +4639,22 @@ release with migrations. What to know:
   the ingress node can't check it; `routes` by anyone but an operator, or
   outside the default organisation; a tailnet entry outside the default
   organisation. See "v0.21.0" in docs/changes.md.
-- **A rollback to v0.20.5** leaves the lists as they are served. v0.20.5
-  can't read a version 2 spec, so its compose of the ingress node fails, and
-  a deploy that needs that node fails with it: the node keeps what it runs,
-  its lists included, until you upgrade again. An ingress node whose agent
-  is back below v0.21.0 has no verifier: its token and tailnet routes answer
-  403, closed, never open.
+- **A rollback to v0.20.5 opens what the lists closed.** Every upgrade
+  copies the database first, and a rollback puts that copy back ("Rolling
+  back an upgrade"): it holds no list, no route and no tailnet entry, as
+  v0.20.5 knows none, and nothing done since the upgrade. (v0.20.5 never
+  reads v0.21.0's database: it refuses one with migrations it does not
+  know.) The ingress node keeps serving what it runs, lists included, until
+  it takes an assignment from the rolled-back server (after a deploy on it,
+  or a save that recomposes it). From then on each service is served as
+  that database says: one that got a list since the upgrade is open to
+  everybody, a route to the host is gone, and a service on the tailnet
+  alone is gone, or public again if it was public before the upgrade. While
+  the ingress node's agent is back below v0.21.0 before that, a request
+  with a token gets 403 (there is no verifier), and `ips` entries still
+  admit. Only what the app checks itself (its own sign-in) holds through a
+  rollback: before you roll back past v0.21.0, put that in front of each
+  service that must stay closed, or don't roll back.
 
 **Log drivers.** A node passes a container's log driver to Docker only as
 SheerGlass sets it: `local` with a size cap (every app's container),

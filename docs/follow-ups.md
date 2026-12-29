@@ -2626,13 +2626,28 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   each 8: about 25 seconds for one organisation at its cap, more with
   several. Fix: look the names up once for the preview and keep the answer
   for the save, within a short time.
-- **A route in direct mode and a deploy after a rename are pinned only on a
-  simulated node.** `TestListOnOffChangedRecreatesNothing` runs both modes'
-  route steps by config hash; no Docker test serves a route to the host
-  through sg-caddypublic, and none deploys a renamed gated app (with
-  telemetry it recreates its services: ruling T7-2). Fix: those two steps
-  in `internal/ingress`'s docker rig, with a refused request proving the
-  list in direct mode.
+- **A route to the host in direct mode is pinned only on a simulated
+  node.** `TestListOnOffChangedRecreatesNothing` runs the route steps in
+  both modes by config hash; no Docker test serves a route to the host
+  through sg-caddypublic. Fix: that step in `internal/ingress`'s docker rig.
+- **A rollback past v0.21.0 opens every list, and says nothing.** The
+  rollback puts back the database from before the upgrade, which holds no
+  list; from the ingress node's next assignment every service that got one
+  is open to everybody, its routes and tailnet-only services gone. The
+  rollback runs v0.21.0's own `sheerglassd rollback`, which could see it.
+  Fix: that command names each service a rollback to a release before
+  v0.21.0 would open, and refuses until the operator accepts each, as
+  turning direct mode off does (`--accept-open`); `sheerglass rollback`
+  passes it on.
+- **After a server change, a joined device on the wrong server is not
+  named.** When `tailnet.control_url` changed on a joined device, `status`
+  says `tailnet-server-changed` alone: `tailnet-other-server` is never said,
+  though the device runs on another server than the one named, or names
+  none. And going from server A to B, then back to A before B joined, says
+  the device "had joined no server yet", though it had joined A and comes
+  back on A's state. No route opens either way (Task 15, n1). Fix: add
+  `tailnet-other-server` beside `tailnet-server-changed` once its five
+  minutes have passed, and word the return to a known server apart.
 
 ## First install by an outsider (v0.20.6)
 

@@ -24,6 +24,12 @@ release you know. The whole story of a release is in
   v0.21.0, no node key, the verifier's port clashing or its key unreadable);
   `routes` deployed by anyone but an operator, or outside the default
   organisation.
+- A rollback to v0.20.5 opens what the lists closed: it puts back the
+  database from before the upgrade, which has none, so once the ingress node
+  takes an assignment from the rolled-back server, every service that got a
+  list since the upgrade is open to everybody, and routes and tailnet-only
+  services are gone. Only an app's own sign-in holds through it ("Upgrading
+  to v0.21.0" in install.md).
 - A refused request gets `403 Forbidden` from Caddy and never reaches the
   service. `sheerglass access show` and `sheerglass app` print why a
   service's tokens are refused, when they are (`! closed (<word>)` or `!
@@ -97,9 +103,9 @@ release you know. The whole story of a release is in
   service `tailnet_dns: public`, in the default organisation alone: a spec,
   an access override or an agent's request with one in any other
   organisation is refused, and an app with one is not moved out of the
-  default organisation (clear it first). Until the tailnet edge serves
-  them, a tailnet entry admits nobody: the public edge leaves it out. A
-  tailnet entry's token is checked as any gate token (32 bytes or more).
+  default organisation (clear it first). The public edge leaves a tailnet
+  entry out; the tailnet edge (`sg-caddytailnet`) serves it. A tailnet
+  entry's token is checked as any gate token (32 bytes or more).
 - New settings, an operator's: `tailnet.auth_key`, `tailnet.control_url`,
   `tailnet.image`, `tailnet.hostname`. Changing `tailnet.control_url`
   without a new `tailnet.auth_key` in the same save is refused. The tailnet
