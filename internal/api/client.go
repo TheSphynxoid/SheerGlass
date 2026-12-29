@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
 
@@ -68,7 +69,26 @@ type Client struct {
 	ApprovalWait io.Writer
 	// ApprovalPoll is how often the wait asks; 3 seconds when zero.
 	ApprovalPoll time.Duration
+	// Clock times the wait's looks at the approval; the real clock when nil.
+	Clock clock.Clock
+	// Each, if set, makes the context each request is sent under from the
+	// caller's: a limit for one request, say. The wait for an approval
+	// between two requests follows the caller's context alone, so that a
+	// person has the hold's whole life to approve, not one request's limit.
+	Each func(context.Context) (context.Context, context.CancelFunc)
 }
+
+// ErrHeldNotSent is in the error of a request that was held for a person's
+// approval and not sent again: refused, run out, or the wait ended. Nothing
+// of it ran.
+var ErrHeldNotSent = errors.New("held for approval and not sent again")
+
+// heldNotSent is the end of a wait that sent nothing: err, which says why,
+// marked with ErrHeldNotSent.
+type heldNotSent struct{ err error }
+
+func (e heldNotSent) Error() string   { return e.err.Error() }
+func (e heldNotSent) Unwrap() []error { return []error{e.err, ErrHeldNotSent} }
 
 // NewClient returns a Client for baseURL (e.g. "http://100.64.0.1:7700").
 func NewClient(baseURL, token string) *Client {
@@ -105,7 +125,7 @@ func (c *Client) doHeader(ctx context.Context, method, path, token string, in, o
 			return false, nil, nil // a fill-in request: the person typed the value
 		}
 		if err != nil {
-			return false, nil, err
+			return false, nil, heldNotSent{err}
 		}
 		approval = id
 	}
@@ -130,11 +150,17 @@ func (c *Client) awaitApproval(ctx context.Context, token string, h *heldAnswer)
 	if every <= 0 {
 		every = pollEvery
 	}
+	clk := c.Clock
+	if clk == nil {
+		clk = clock.Real
+	}
 	for {
+		t := clk.NewTimer(every)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return "", ctx.Err()
-		case <-time.After(every):
+		case <-t.C():
 		}
 		var st ApprovalStateView
 		if _, err := c.do(ctx, http.MethodGet, "/v1/approvals/"+seg(h.ID), token, nil, &st); err != nil {
@@ -159,6 +185,11 @@ func (c *Client) send(ctx context.Context, method, path, token string, payload [
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
+	}
+	if c.Each != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = c.Each(ctx)
+		defer cancel()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
 	if err != nil {
@@ -1168,7 +1199,7 @@ func (c *Client) CopyOut(ctx context.Context, app, volume, path string, max int6
 		}
 		id, err := c.awaitApproval(ctx, c.Token, rerr.held)
 		if err != nil {
-			return nil, "", err
+			return nil, "", heldNotSent{err}
 		}
 		approval = id
 	}

@@ -36,7 +36,7 @@ func (c *CLI) db(ctx context.Context, args []string) error {
 		return err
 	}
 	app := pos[0]
-	return c.startAndFollow(ctx, app, *detach, func(ctx context.Context) (api.RunInfo, error) {
+	return c.startAndFollow(ctx, app, *detach, func(ctx context.Context, cl *api.Client) (api.RunInfo, error) {
 		return cl.DBQuery(ctx, app, req)
 	}, cl)
 }

@@ -568,6 +568,7 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 		// Ctrl-C ends the wait through the command's context.
 		cl.ApprovalWait = c.Stderr
 		cl.ApprovalPoll = approvalPoll
+		cl.Clock = c.clock()
 	}
 	return cl, nil
 }
