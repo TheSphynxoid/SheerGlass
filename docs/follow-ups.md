@@ -2651,12 +2651,29 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   both modes by config hash; no Docker test serves a route to the host
   through sg-caddypublic. Fix: that step in `internal/ingress`'s docker rig.
 - **A rollback doesn't name a token whose value changed since the
-  upgrade.** `sheerglassd rollback` names what a rollback would open by its
-  lists alone; the vault it puts back holds each secret's value from before
-  the upgrade, so a token replaced since (after a leak, say) admits again,
-  and the list looks the same. Fix: compare each listed token's secret
-  (its version or its time of change, never its value) in the two copies,
-  and name the service.
+  upgrade (for v0.21.1).** `sheerglassd rollback` compares the lists, never
+  the tokens behind them; the vault it puts back holds each secret's value
+  from before the upgrade, so a token replaced since (after a leak, say), or
+  deleted since, admits again, and the list looks the same. It can't happen
+  on a rollback below v0.21.0, where every list is an opening already; it
+  can from the first rollback within v0.21.x. install.md's "Rolling back an
+  upgrade" says so meanwhile. Fix: name each service whose list names a
+  token whose secret is newer in the running copy than in the one put back,
+  or absent from the running copy (by its time of change, never its value);
+  names only.
+- **A verifier that listens but that Caddy can't reach has no word.** A host
+  firewall without the rule for `ingress.verify_port` (install.md's own
+  case): every request with a token waits out Caddy's tries and gets 403,
+  on every organisation's gated routes, and `status` is quiet, as the
+  verifier listens. The agent can't tell cheaply: a probe from the host
+  comes in on another interface than sg-edge's bridge, which the socket is
+  bound to, so it would be refused whatever the firewall says, and a
+  probe from inside `sg-caddy` needs an exec into it as root; and the
+  verifier can't tell a firewall from a quiet hour, as Caddy asks only for
+  requests that carry a token. Fix: count, per route, the requests with a
+  token Caddy answered 403 for a failed check (its log), or have the
+  verifier note a listed peer never let in while a gated route served a
+  token request; report that as a word of its own.
 - **After a server change, a joined device on the wrong server is not
   named.** When `tailnet.control_url` changed on a joined device, `status`
   says `tailnet-server-changed` alone: `tailnet-other-server` is never said,
