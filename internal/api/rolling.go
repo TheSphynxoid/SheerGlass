@@ -523,12 +523,14 @@ func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) e
 var tailnetRecomposeHook func() error
 
 // noteTailnet stores whether nodeID's agent said it can run the tailnet
-// pair (on), as noteVerify does the verify flag: a change audits
-// node.tailnet (as actor) and recomposes the node, so an ingress node
-// whose routes need the pair gains it (or, for an agent rolled back, loses
-// it, and those routes are served on no edge), under a raised generation;
-// the flag is put back when that recompose fails. A poll that changes
-// nothing only reads.
+// pair (on): a change audits node.tailnet (as actor) and recomposes the
+// node, so an ingress node whose routes need the pair gains it (or, for an
+// agent rolled back, loses it, and those routes are served on no edge),
+// under a raised generation. The flag is kept when that recompose fails,
+// so status says what the agent can (tailnet-agent-too-old): the
+// recompose is due, tried at each poll, and meanwhile an agent that can't
+// run the pair is served its assignment without it (handleAssignment). A
+// poll that changes nothing only reads.
 func (s *Server) noteTailnet(ctx context.Context, nodeID, actor string, on bool) error {
 	changed, err := s.st.SetNodeTailnet(ctx, nodeID, on)
 	if err != nil || !changed {
@@ -539,10 +541,11 @@ func (s *Server) noteTailnet(ctx context.Context, nodeID, actor string, on bool)
 		recompose = tailnetRecomposeHook
 	}
 	if err := recompose(); err != nil {
-		if _, rerr := s.st.SetNodeTailnet(ctx, nodeID, !on); rerr != nil {
-			log.Printf("sheerglassd: api: node %s: restoring its tailnet flag: %v", nodeID, rerr)
+		s.recomposeDue.Store(nodeID, true)
+		if merr := s.st.MarkRecomposeDue(ctx, nodeID); merr != nil {
+			log.Printf("sheerglassd: api: node %s: mark its recompose due: %v", nodeID, merr)
 		}
-		return err
+		log.Printf("sheerglassd: api: node %s: the change of its tailnet capability is composed at its next poll: %v", nodeID, err)
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.tailnet",
 		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {

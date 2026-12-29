@@ -1501,8 +1501,9 @@ tailnet entry and no token needs it too: a deploy is refused while
 `ingress.verify_port` clashes or the verifier key can't be read, and when
 that happens later the routes answer 403 on the tailnet and `tailnet-off`
 (and `gate-closed`) carry the gate's word. An agent older than v0.21.0 is
-never sent the pair: its poll is refused, and it keeps what it runs, until
-its assignment is composed without the pair. When the tailnet's state can't
+never sent the pair: its polls get the rest of its assignment (its apps,
+the ingress, its runs and backups go on), and `sheerglass status` says
+`tailnet-agent-too-old`. When the tailnet's state can't
 be read, `sheerglass status` says `tailnet-unknown` and the rest as ever.
 A device that has needed a login for five minutes (a used or expired key)
 is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or

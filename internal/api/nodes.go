@@ -684,13 +684,10 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		}
 		if a != nil && a.Generation > after {
 			// An agent that can't run the tailnet pair is never sent it,
-			// whatever is stored (its rollback's recompose may have failed:
-			// noteTailnet tries again at its next poll); it keeps what it runs.
+			// whatever is stored (a composition from before its rollback,
+			// whose recompose is due): it gets the rest, its apps go on.
 			if !tailnetAgent && hasTailnetPair(a) {
-				log.Printf("sheerglassd: api: node %s: its assignment holds the tailnet pair and its agent can't run it; it is sent once composed without", p.nodeID)
-				writeError(w, http.StatusConflict, "this node's assignment holds the tailnet pair, which needs an agent of v0.21.0 or later; "+
-					"it is composed without the pair at the node's next poll, or upgrade the agent")
-				return
+				a = withoutTailnetPair(a)
 			}
 			answered()
 			writeJSON(w, http.StatusOK, a)

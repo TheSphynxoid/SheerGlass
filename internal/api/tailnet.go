@@ -597,6 +597,48 @@ func hasTailnetPair(a *model.Assignment) bool {
 	return t || c
 }
 
+// withoutTailnetPair is a copy of a without the tailnet pair: its two
+// containers, the volumes only they mount, sg-tailnet among the
+// verifier's peers, and the verifier's entries of the tailnet.
+func withoutTailnetPair(a *model.Assignment) *model.Assignment {
+	out := *a
+	pair := func(c model.Container) bool {
+		return c.Name == ingress.TailnetName || c.Name == ingress.CaddyTailnetName
+	}
+	out.Containers = slices.DeleteFunc(slices.Clone(a.Containers), pair)
+	mounted := map[string]bool{}
+	for _, c := range out.Containers {
+		for _, m := range c.Mounts {
+			mounted[m.Volume] = true
+		}
+	}
+	var dropped []string
+	for _, c := range a.Containers {
+		if pair(c) {
+			for _, m := range c.Mounts {
+				if !mounted[m.Volume] {
+					dropped = append(dropped, m.Volume)
+				}
+			}
+		}
+	}
+	out.Volumes = slices.DeleteFunc(slices.Clone(a.Volumes), func(v model.VolumeSpec) bool { return slices.Contains(dropped, v.Name) })
+	if a.Verify != nil {
+		// No peer that isn't there, and no entry an older verifier would
+		// read without its tailnet condition.
+		t := *a.Verify
+		t.Peers = slices.DeleteFunc(slices.Clone(t.Peers), func(p string) bool { return p == ingress.TailnetName })
+		t.Routes = map[string][]model.VerifyEntry{}
+		for d, es := range a.Verify.Routes {
+			if es = slices.DeleteFunc(slices.Clone(es), func(e model.VerifyEntry) bool { return e.Tailnet }); len(es) > 0 {
+				t.Routes[d] = es
+			}
+		}
+		out.Verify = &t
+	}
+	return &out
+}
+
 func assignmentContainer(a *model.Assignment, name string) (model.Container, bool) {
 	if i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == name }); i >= 0 {
 		return a.Containers[i], true

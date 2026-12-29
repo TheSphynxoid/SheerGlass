@@ -3,12 +3,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -874,28 +877,75 @@ func TestTailnetStatusSurvivesAnUnreadablePart(t *testing.T) {
 	}
 }
 
-// An agent that doesn't say tailnet=1 is never sent the pair, even when the
-// recompose its rollback asks for fails (the flag is put back, and the
-// stored assignment still holds the pair): the poll is refused, the node
-// keeps what it runs, and the next poll tries again.
+// An agent that doesn't say tailnet=1 is never sent the pair, and its poll
+// never fails for it: it gets its assignment without the pair, with the
+// usual headers (the follow target among them), so its apps go on, even
+// when the recompose its rollback asks for fails and while a stored
+// assignment still holds the pair. Status says the agent is too old.
 func TestOlderAgentNeverGetsThePair(t *testing.T) {
+	ctx := context.Background()
 	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	svc.version = "v0.21.0"
 	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
-	path := "/v1/nodes/" + f.nodeID + "/assignment?after=0&" + sealCapability + "=1&" + rollingCapability + "=1&" +
-		renameCapability + "=1&" + verifyCapability + "=1"
+	withPair, _ := nodeAssignment(t, f, f.nodeID)
+	if _, ok := container(withPair, ingress.TailnetName); !ok {
+		t.Fatal("no pair to begin with")
+	}
+	poll := func(after int64) (*http.Response, *model.Assignment) {
+		t.Helper()
+		path := f.http.URL + "/v1/nodes/" + f.nodeID + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" +
+			rollingCapability + "=1&" + renameCapability + "=1&" + verifyCapability + "=1&version=v0.20.5"
+		req, _ := http.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+f.nodeTok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("an older agent's poll: %d %s", resp.StatusCode, b)
+		}
+		var a model.Assignment
+		if err := json.Unmarshal(b, &a); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), ingress.TailnetName) || strings.Contains(string(b), ingress.CaddyTailnetName) {
+			t.Errorf("an older agent was sent the pair: %s", b)
+		}
+		return resp, &a
+	}
+	hasApp := func(a *model.Assignment, app string) bool {
+		return slices.ContainsFunc(a.Containers, func(c model.Container) bool { return c.Labels["sheerglass.app"] == app })
+	}
 	tailnetRecomposeHook = func() error { return errors.New("the recompose failed") }
 	t.Cleanup(func() { tailnetRecomposeHook = nil })
-	code, body := f.nodeCall(t, http.MethodGet, path, true)
-	if code == http.StatusOK || strings.Contains(body, ingress.TailnetName) {
-		t.Fatalf("an agent without the tailnet capability got %d %s", code, body)
+	resp, a := poll(0)
+	if !hasApp(a, "office") || resp.Header.Get(TargetVersionHeader) != "v0.21.0" {
+		t.Errorf("the older agent's answer: apps %v, target %q", containerNames(a), resp.Header.Get(TargetVersionHeader))
 	}
-	if code != http.StatusConflict || !strings.Contains(body, "v0.21.0") {
-		t.Errorf("the refusal is %d %s, want a 409 that names the agent's version", code, body)
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
 	}
-	tailnetRecomposeHook = nil
-	code, body = f.nodeCall(t, http.MethodGet, path, true)
-	if code != http.StatusOK || strings.Contains(body, ingress.TailnetName) {
-		t.Errorf("the next poll: %d, holds the pair %v", code, strings.Contains(body, ingress.TailnetName))
+	if !slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.ID == f.nodeID && n.Tailnet == TailnetAgentTooOld }) {
+		t.Errorf("status nodes %+v, want %s", st.Nodes, TailnetAgentTooOld)
+	}
+	// A stored assignment that still holds the pair (composed before the
+	// flag changed) is served without it.
+	b, _ := json.Marshal(withPair)
+	if _, err := f.st.PutAssignment(ctx, f.nodeID, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, a = poll(0); !hasApp(a, "office") {
+		t.Errorf("apps %v", containerNames(a))
+	}
+	// A new app reaches it.
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	_, g := nodeAssignment(t, f, f.nodeID)
+	if _, a = poll(g - 1); a.Generation != g || !hasApp(a, "shop") {
+		t.Errorf("the new generation: %d (want %d), apps %v", a.Generation, g, containerNames(a))
 	}
 }
 

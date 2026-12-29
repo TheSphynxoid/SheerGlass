@@ -94,8 +94,8 @@ release you know. The whole story of a release is in
 - A list with a tailnet entry and no token needs the verifier as a token
   does: its deploy is refused while `ingress.verify_port` clashes or the
   verifier key can't be read. An agent older than v0.21.0 is never sent the
-  tailnet pair: its poll is refused (409) until its assignment is composed
-  without it.
+  tailnet pair: it gets the rest of its assignment, and status says
+  `tailnet-agent-too-old`.
 - A save of an operator's value (`tailnet.control_url`, `tailnet.hostname`,
   `notify.allowed_private_hosts`) names the key in the organisation's audit
   log without its value; the value is in the platform log
