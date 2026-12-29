@@ -333,7 +333,15 @@ func TestDBReaderRefusesWhatLiftsIt(t *testing.T) {
 				{"create on a schema", "create schema s2; grant create on schema s2 to public", "drop schema s2", setupCreate},
 				{"create on public", "grant create on schema public to public", "revoke create on schema public from public", setupCreate},
 				{"a definer function", "create function public.sd() returns text language sql security definer as 'select current_user::text'",
-					"revoke execute on function public.sd() from public", setupDefiner},
+					"revoke execute on function public.sd() from public; alter function public.sd() security invoker", setupDefiner},
+				// No right to run it is needed when an aggregate, a type or a
+				// cast reaches it: a superuser's is refused all the same.
+				{"a superuser's definer function no role may run", "create function public.sd2() returns int language sql security definer as 'select 1'; " +
+					"revoke execute on function public.sd2() from public", "alter function public.sd2() security invoker", setupDefiner},
+				// Its function runs as its owner when the role makes a
+				// temporary table.
+				{"an event trigger", "create function public.et() returns event_trigger language plpgsql as 'begin end'; " +
+					"create event trigger et on ddl_command_start execute function public.et()", "drop event trigger et; drop function public.et()", setupEvent},
 				{"an internal function", "create function public.rf(text, bigint, bigint) returns text language internal strict as 'pg_read_file_off_len'",
 					"revoke execute on function public.rf(text, bigint, bigint) from public", setupUntrusted},
 				{"a C function of no extension", "create function public.dg(bytea, text) returns bytea language c immutable strict as '$libdir/pgcrypto', 'pg_digest'",
@@ -465,5 +473,47 @@ func TestDBReaderSetupRefusesPostgres13(t *testing.T) {
 	}
 	if out, _ := ownerSQL(db, "select count(*) from pg_roles where rolname = '"+role+"'"); strings.TrimSpace(out) != "0" {
 		t.Errorf("postgres 13 got the role (%s)", out)
+	}
+}
+
+// Two read-only queries overlap: the first makes a temporary view (over
+// pg_authid, which it may not read) and a large object, and sleeps; the
+// second's setup runs meanwhile. Nothing of the role's is handed to another
+// role, so the first can't write pg_authid through its view as a superuser:
+// afterwards the role is no superuser, owns nothing, and no large object it
+// made is left. On postgres 14 and 16.
+func TestDBReaderOverlapLeavesTheRoleNothing(t *testing.T) {
+	const first = "set default_transaction_read_only = off; set statement_timeout = 0; " +
+		"begin read write; create temp view v as select * from pg_authid; grant all on v to public; select lo_create(0); commit; " +
+		"select pg_sleep(40); update v set rolsuper = true where rolname = current_user"
+	for _, version := range []string{"14", "16"} {
+		t.Run("postgres "+version, func(t *testing.T) {
+			r := newReaderRig(t, version)
+			run := r.start(t, first)
+			c := run.Container
+			ctr := startContainer(t, r.network, c.Image, c.Env, c.Cmd)
+			t.Cleanup(func() {
+				if t.Failed() { // what psql said, which carries no password
+					b, _ := exec.Command("docker", "logs", ctr).CombinedOutput()
+					t.Logf("the first query printed:\n%s", b)
+				}
+			})
+			testwait.For(t, "the first query's view and large object", func() bool {
+				out, _ := ownerSQL(r.db, "select (select count(*) from pg_class where relname = 'v' and relpersistence = 't') || '/' || (select count(*) from pg_largeobject_metadata)")
+				return strings.TrimSpace(out) == "1/1"
+			})
+			if out, err := r.query(t, "select owner from photos"); err != nil || !strings.Contains(out, "canary-row-31") {
+				t.Errorf("the second query = %v:\n%s", err, out)
+			}
+			b, _ := exec.Command("docker", "wait", ctr).CombinedOutput()
+			code := strings.TrimSpace(string(b))
+			r.finish(t, run.ID, "", errors.New("exit "+code))
+			out, err := ownerSQL(r.db, "select (select rolsuper::text from pg_roles where rolname = '"+r.role+"') || '/' || "+
+				"(select count(*) from pg_shdepend where refobjid = (select oid from pg_roles where rolname = '"+r.role+"') and deptype = 'o') || '/' || "+
+				"(select count(*) from pg_largeobject_metadata)")
+			if err != nil || strings.TrimSpace(out) != "false/0/0" {
+				t.Errorf("after the overlap the role is superuser / owns / large objects = %q, %v (want false/0/0); the first query exited %s", out, err, code)
+			}
+		})
 	}
 }

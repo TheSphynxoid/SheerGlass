@@ -564,10 +564,16 @@ func TestDBReaderSetupBounds(t *testing.T) {
 		}
 		for _, w := range []string{"SET LOCAL search_path = pg_catalog, pg_temp", `ALTER ROLE "sg_read_x" SET temp_file_limit = `,
 			`ALTER ROLE "sg_read_x" SET idle_session_timeout = `, `ALTER ROLE "sg_read_x" SET search_path = pg_catalog, public`,
-			"unique_violation", setupDefinerMarker, setupUntrustedMarker, setupWritableMarker, setupCreateMarker} {
+			"unique_violation", setupDefinerMarker, setupUntrustedMarker, setupWritableMarker, setupCreateMarker,
+			setupOwnsMarker, setupEventMarker, setupExtensionMarker, `DROP OWNED BY "sg_read_x"`, "lo_unlink", "pg_event_trigger", "pg_extension"} {
 			if !strings.Contains(setup, w) {
 				t.Errorf("the setup lacks %q", w)
 			}
+		}
+		// What the role owns is never handed to the owner: a temporary view
+		// of the role's, the owner's, would read and write as a superuser.
+		if strings.Contains(setup, "REASSIGN") {
+			t.Error("the setup hands what the role owns to another role")
 		}
 		if got := strings.Contains(setup, "pg_terminate_backend"); got != end {
 			t.Errorf("the setup ends the role's sessions = %v, want %v", got, end)
@@ -581,8 +587,47 @@ func TestDBReaderSetupBounds(t *testing.T) {
 			t.Errorf("the run's script lacks %q", w)
 		}
 	}
-	if end := readerEnd("sg_read_x"); !strings.Contains(end, "inet_client_addr()") || !strings.Contains(end, "pg_terminate_backend") {
+	if end := readerEnd("sg_read_x"); !strings.Contains(end, "inet_client_addr()") || !strings.Contains(end, "pg_terminate_backend") || !strings.Contains(end, "lo_unlink") {
 		t.Errorf("the run's end %q", end)
+	}
+	if end := readerEndAll("sg_read_x"); !strings.Contains(end, "pg_terminate_backend") || !strings.Contains(end, "lo_unlink") {
+		t.Errorf("the end run's SQL %q", end)
+	}
+	// The extensions whose functions the role may reach are postgres's own
+	// (contrib), until a resource runs an image that carries others.
+	for _, e := range []string{"postgis", "postgis_raster", "vector"} {
+		if slices.Contains(shippedExtensions, e) {
+			t.Errorf("%s is among the extensions the setup lets be", e)
+		}
+	}
+}
+
+// A token of db.read and secrets without deploy (a scope combination
+// v0.20.5 did not have) queries as the read-only role, not as the owner:
+// the owner's path needs secrets.read and deploy, as v0.20.5's query did.
+// Its write is refused.
+func TestDBReadSecretsWithoutDeployRunsAsTheReader(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	ann := putMember(t, f.st, org, "ann", RoleOwner, false)
+	for _, scopes := range [][]string{{"db.read", "secrets"}, {"read", "secrets", "db.read"}} {
+		tok := putToken(t, f.st, org, ann.ID, kindPersonal, "ci", scopes, time.Time{})
+		code, _, out := f.call(t, tok, "POST", "/v1/apps/galerie/db/query", `{"sql":"select 1"}`, nil)
+		var info RunInfo
+		if code != http.StatusOK || json.Unmarshal([]byte(out), &info) != nil {
+			t.Fatalf("%v: the query = %d %s", scopes, code, out)
+		}
+		role, _ := readerOf(t, f, org, "galerie")
+		if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.PendingEnv["PGUSER"] != role || row.PendingEnv[queryReaderEnv] == "" {
+			t.Errorf("%v: the query runs as %q, want the read-only role", scopes, row.PendingEnv["PGUSER"])
+		}
+		code, _, out = f.call(t, tok, "POST", "/v1/apps/galerie/db/query", `{"sql":"delete from photos","write":true}`, nil)
+		if code != http.StatusForbidden || !strings.Contains(out, "deploy") {
+			t.Errorf("%v: the write = %d %s, want refused, naming deploy", scopes, code, out)
+		}
 	}
 }
 
