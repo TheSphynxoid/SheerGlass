@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 )
@@ -44,13 +43,4 @@ func tailnetDNSRefusal(a *spec.App) string {
 func tailnetStaysRefusal(app string) string {
 	return fmt.Sprintf("app %q has an allow entry with tailnet, which lets in devices of the box's own tailnet, so it stays in the box's organisation: "+
 		"remove tailnet from its lists (in its spec, and with `sheerglass access set` or `access clear` for an override) and deploy it before the move", app)
-}
-
-// tailnetUnreadStaysRefusal is the refusal of moving app out of the default
-// organisation while the access overrides of its services unread can't be
-// read: one of them may hold a tailnet entry, which only the box's
-// organisation may have.
-func tailnetUnreadStaysRefusal(app string, unread []string) string {
-	return fmt.Sprintf("the access override of service %s of app %q can't be read, and may let in devices of the box's own tailnet, which only the box's organisation may: "+
-		"set who may reach it again (`sheerglass access set`) or go back to the spec file's (`sheerglass access clear`) before the move", strings.Join(unread, ", "), app)
 }

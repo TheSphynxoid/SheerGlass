@@ -596,19 +596,15 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		// organisation (hostroutes.go). A spec that can't be read is refused
 		// at the hosts below.
 		if raw, _, err := from.LatestSpec(ctx, app); err == nil {
-			eff, effErr := effectiveSpec(ctx, from, app, raw)
-			if sp, err := listsAside(eff, effErr); err == nil {
+			// An override that can't be read may hold a tailnet entry: the
+			// move is refused for it below, whatever it holds (fail closed:
+			// TestMoveRefusesAnUnreadOverrideOutOfTheDefaultOrg).
+			if sp, err := listsAside(effectiveSpec(ctx, from, app, raw)); err == nil {
 				if msg := routesStayRefusal(app, sp); msg != "" {
 					return serviceErr(KindConflict, "%s", msg)
 				}
 				if sp.UsesTailnet() {
 					return serviceErr(KindConflict, "%s", tailnetStaysRefusal(app))
-				}
-				// An override that can't be read may hold a tailnet entry:
-				// out of the default organisation, that is refused as one
-				// (fail closed).
-				if unread := unreadAccessOf(effErr); len(unread) > 0 && src == s.settings.DefaultOrg() {
-					return serviceErr(KindConflict, "%s", tailnetUnreadStaysRefusal(app, unread))
 				}
 			}
 		} else if !errors.Is(err, store.ErrNotFound) && !unreadable(err) {

@@ -489,7 +489,8 @@ func TestAgentsTailnetDNSPublicIsHeld(t *testing.T) {
 }
 
 // An access override that can't be read may hold a tailnet entry: a move
-// out of the default organisation is refused as for one (fail closed).
+// out of the default organisation is refused (fail closed), as any move of
+// an app whose override can't be read.
 func TestMoveRefusesAnUnreadOverrideOutOfTheDefaultOrg(t *testing.T) {
 	ctx := context.Background()
 	r := newMoveRig(t, nil)
@@ -503,7 +504,7 @@ func TestMoveRefusesAnUnreadOverrideOutOfTheDefaultOrg(t *testing.T) {
 	}
 	markDone(t, r.fixture, "office")
 	damageOverride(t, r.fixture, accessPath("web"))
-	const want = "the access override of service web of app \"office\" can't be read, and may let in devices of the box's own tailnet"
+	const want = "the stored access override of service \"web\" of app \"office\" can't be read, so the app can't be moved"
 	if se := r.planErr(t, r.op, "office", "acme"); se.Kind != KindConflict || !strings.Contains(se.Message, want) {
 		t.Errorf("plan = %+v", se)
 	}
