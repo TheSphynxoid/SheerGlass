@@ -420,8 +420,11 @@ var registry = []Entry{
 		Type: "secret", Secret: true, Default: "", VaultName: TailnetAuthKeyVault,
 		Explain: "The key the box's tailnet node joins your tailnet with, once: a tagged, pre-approved, single-use auth key " +
 			"made in the tailnet's admin (or `headscale preauthkeys create --tags tag:<name>`), whose tag the tailnet's policy " +
-			"lets your people reach on port 443 alone. It is given only to the tailnet node's container and sent only to " +
-			"tailnet.control_url's server: changing that server needs a new key in the same save. " +
+			"lets your people reach on port 443 alone. It is given only to the tailnet node's container, and sent only to " +
+			"tailnet.control_url's server: changing that server needs a new key in the same save. It is in that " +
+			"container's config (and Docker's files on the node) only until the device first joins, when the container is " +
+			"made again without it: one stop of the tailnet's routes. A key saved while the device is joined is not sent; " +
+			"one saved after the device says it needs a login (tailnet-needs-login) is. " +
 			"It is kept in the vault and can be replaced but never shown.",
 	}, "", validTailnetAuthKey, func(s *Snapshot, v string) { s.Tailnet.AuthKeySet = true }),
 	def(Entry{

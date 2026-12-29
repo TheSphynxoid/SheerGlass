@@ -766,6 +766,39 @@ func (s *Store) NodeTailnet(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "tailnet", nodeID)
 }
 
+// NodeTailnetJoin is what a node's tailnet device last told of its join:
+// joinedAt, the time (unix ns) the auth key it joined with was set (0: it
+// never joined), and lostAt, since when it has said it needs a login
+// again (0: it has not). A node that does not exist is ErrNotFound.
+func (s *Store) NodeTailnetJoin(ctx context.Context, nodeID string) (joinedAt, lostAt int64, err error) {
+	err = s.q.QueryRowContext(ctx, `SELECT tailnet_joined_at, tailnet_lost_at FROM nodes WHERE id=?`, nodeID).Scan(&joinedAt, &lostAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrNotFound
+	}
+	return joinedAt, lostAt, err
+}
+
+// SetNodeTailnetJoin records what a node's tailnet device told of its join
+// (NodeTailnetJoin); changed reports whether either moved. A node that
+// does not exist is ErrNotFound.
+func (s *Store) SetNodeTailnetJoin(ctx context.Context, nodeID string, joinedAt, lostAt int64) (changed bool, err error) {
+	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET tailnet_joined_at=?, tailnet_lost_at=? WHERE id=? AND (tailnet_joined_at<>? OR tailnet_lost_at<>?)`,
+		joinedAt, lostAt, nodeID, joinedAt, lostAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		if _, _, err := s.NodeTailnetJoin(ctx, nodeID); err != nil {
+			return false, err
+		}
+	}
+	return n > 0, nil
+}
+
 // MarkRecomposeDue records that a change to node nodeID committed and could
 // not be composed into its assignment: its next poll composes it. Each mark
 // counts up, so ClearRecomposeDue clears only the marks a recompose began

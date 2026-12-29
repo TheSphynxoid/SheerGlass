@@ -127,8 +127,9 @@ func TestTailnetPairComposedOnlyWhenNeeded(t *testing.T) {
 	if after.Verify == nil || after.Verify.Orgs["office.example.test"] != org {
 		t.Errorf("the verifier's table does not name the route's organisation: %+v", after.Verify)
 	}
-	if saysPart(res.Warnings, "a few seconds") {
-		t.Errorf("the pair's arrival says it stops: %q", res.Warnings)
+	// Its arrival stops nothing; it says the one stop of the setup to come.
+	if saysPart(res.Warnings, tailnetStopNote) || !saysPart(res.Warnings, tailnetJoinNote) {
+		t.Errorf("the pair's arrival says %q", res.Warnings)
 	}
 }
 
@@ -600,5 +601,96 @@ func TestTailnetDNSAuditsOnlyChanges(t *testing.T) {
 	}
 	if m := len(dnsEntries(t, f, "own.example.test")); m != 1 {
 		t.Errorf("%d entries of a record that is not ours, want one", m)
+	}
+}
+
+// pairHasKey reports whether sg-tailnet of f's stored assignment carries
+// the auth key (as a secret env, sealed or not), and its config hash.
+func pairHasKey(t *testing.T, f *fixture) (bool, string) {
+	t.Helper()
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	c, ok := container(a, ingress.TailnetName)
+	if !ok {
+		t.Fatalf("no pair: %v", containerNames(a))
+	}
+	_, inEnv := c.Env["TS_AUTHKEY"]
+	return inEnv || slices.Contains(c.Sealed, "TS_AUTHKEY") || slices.Contains(c.SecretEnv, "TS_AUTHKEY"), c.ConfigHash
+}
+
+// The auth key is in sg-tailnet's config only until the first join: the
+// node's report of a running device makes sg-tailnet again without it
+// (the one stop of the setup, which the first deploy says), and nothing
+// else. It is never put back by itself: a new key saved while the device
+// is joined is not sent, nor after the device lost its state, until a
+// person saves a new key then.
+func TestTailnetKeyOnlyUntilTheFirstJoin(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	report := func(state string) {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: state}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	res := deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	if !saysPart(res.Warnings, "once the box's device has joined the tailnet, sg-tailnet is made again without its auth key") {
+		t.Errorf("the first deploy does not say the setup's stop: %q", res.Warnings)
+	}
+	if has, _ := pairHasKey(t, f); !has {
+		t.Fatal("before the join, sg-tailnet has no key: it can't join")
+	}
+	report("starting")
+	if has, _ := pairHasKey(t, f); !has {
+		t.Fatal("a device not yet joined lost its key")
+	}
+	before, _ := nodeAssignment(t, f, f.nodeID)
+	report("running")
+	has, joinedHash := pairHasKey(t, f)
+	if has {
+		t.Fatal("joined, sg-tailnet still has its key")
+	}
+	after, _ := nodeAssignment(t, f, f.nodeID)
+	for name, h := range otherHashes(before) {
+		if hashOf(after, name) != h {
+			t.Errorf("the key's going changed %s", name)
+		}
+	}
+	_, g := nodeAssignment(t, f, f.nodeID)
+	report("running")
+	if _, g2 := nodeAssignment(t, f, f.nodeID); g2 != g {
+		t.Error("a second report of the same join composed the node again")
+	}
+	// A new key while the device is joined is kept, not sent.
+	next := "tskey-auth-n3wKeyOfTheTailnet0123456789abcdef"
+	r2, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.auth_key": next}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has, h := pairHasKey(t, f); has || h != joinedHash {
+		t.Error("a new key, the device joined, made sg-tailnet again")
+	}
+	if saysPart(r2.Warnings, "a few seconds") || !saysPart(r2.Warnings, "a key is used only once the device must log in again") {
+		t.Errorf("the save says %q", r2.Warnings)
+	}
+	// The device lost its state: still no key, until a person saves one.
+	report("needs-login")
+	if has, _ := pairHasKey(t, f); has {
+		t.Error("a device that needs a login got the key back by itself")
+	}
+	r3, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.auth_key": "tskey-auth-th1rdKeyOfTheTailnet0123456789abc"}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := pairHasKey(t, f); !has {
+		t.Error("a key saved after the state was lost is not sent")
+	}
+	if !saysPart(r3.Warnings, tailnetStopNote) {
+		t.Errorf("the save that sends the key says %q", r3.Warnings)
+	}
+	report("running")
+	if has, _ := pairHasKey(t, f); has {
+		t.Error("joined again, sg-tailnet still has its key")
 	}
 }

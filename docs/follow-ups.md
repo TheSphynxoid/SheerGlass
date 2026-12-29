@@ -2482,6 +2482,23 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   journal says "the verifier cannot read sg-edge's subnets", at most once
   a minute; nothing else does. Fix: report it with the node, as a word
   the server knows.
+- **The tunnel token stays in cloudflared's container config.** `TUNNEL_TOKEN`
+  is in sg-cloudflared's env for the container's life, so `docker inspect`
+  and Docker's own files on the node show it (as `POSTGRES_PASSWORD` is in a
+  database's). The tailnet's auth key is in sg-tailnet's only until the
+  device's first join. Fix: give cloudflared its token from a file it reads
+  once (`--token-file`), or the same pattern: drop it once the tunnel is up
+  and needs it no more.
+- **On a Docker in a pid namespace of its own, the tailnet pair stays off.**
+  Its namespace's routes are read from the host's proc filesystem, which a
+  daemon such as Docker Desktop's has no process of: the pair is stopped as
+  `tailnet-route-unread` (fail closed). Fix: read them through a helper of
+  SheerGlass's own in the daemon's pid namespace.
+- **A route on the tailnet whose spec or fragment can't be read leaves the
+  tailnet edge** only where its list can't be told: a damaged fragment keeps
+  the route there (its list is the spec's), a damaged spec or access
+  override keeps it from the stored sg-caddytailnet config when that names
+  it; otherwise it answers nobody there until its next deploy.
 - **The verifier's key is never rotated.** Each ingress node's key is made
   once, in the default organisation's `_platform` vault, and kept. Fix: an
   operator's rotation that makes a new key and redeploys every gated app,

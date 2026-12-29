@@ -99,14 +99,20 @@ var tailnetListenerEnv = map[string]string{
 
 // TailnetEntry is the tailnet pair as the ingress node runs it: the auth
 // key (from the vault; it reaches only sg-tailnet's env), the control
-// server ("" for Tailscale's), the device's host name, the image and the
-// pair's subnet (tailnet.*). Verifier is the verifier's address, as
+// server ("" for Tailscale's), the device's host name and the image
+// (tailnet.*). Verifier is the verifier's address, as
 // PlatformOptions.Verifier. With DNS01 sg-caddytailnet gets the
 // Cloudflare token (CFToken, its env alone) and takes the certificates of
 // the served domains in DNS01Zone (the token's zone) by DNS-01; every
 // other domain's comes from Caddy's internal CA.
+//
+// Joined says the device has joined, its state in TailnetStateVolume:
+// sg-tailnet then gets no auth key at all (AuthKey is ignored), so the
+// key is in the container's config only until the first join. TS_AUTH_ONCE
+// and the state keep the device joined.
 type TailnetEntry struct {
 	AuthKey, ControlURL, Hostname, Image string
+	Joined                               bool
 	DNS01                                bool
 	CFToken                              string
 	DNS01Zone                            string
@@ -349,7 +355,8 @@ func tailnetListRoutes(r Route, proxy map[string]any, verifier string) []any {
 
 // TailnetPlatform is the tailnet pair of org's deployment and its volumes:
 //   - sg-tailnet: t.Image in userspace mode (TS_USERSPACE), joined once
-//     with t.AuthKey (TS_AUTH_ONCE; the key in its env alone, a secret),
+//     with t.AuthKey (TS_AUTH_ONCE; the key in its env alone, a secret,
+//     and only until the device joined: t.Joined),
 //     its state in TailnetStateVolume and its LocalAPI socket in
 //     TailnetRunVolume, its Serve config a Reload file (ServeConfig), no
 //     log sent to Tailscale (TS_NO_LOGS_NO_SUPPORT), every listener of
@@ -372,7 +379,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 	}
 	// Errors never quote the key, the token or the control server.
 	switch {
-	case t.AuthKey == "":
+	case t.AuthKey == "" && !t.Joined:
 		return fail("the tailnet needs its auth key (tailnet.auth_key)")
 	case !tailnetLabelRe.MatchString(t.Hostname):
 		return fail("the tailnet host name is not a DNS label")
@@ -381,7 +388,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 	case t.DNS01 && (t.CFToken == "" || t.DNS01Zone == ""):
 		return fail("DNS-01 on the tailnet needs the Cloudflare API token and its zone")
 	}
-	if !printableASCII(t.AuthKey) {
+	if !t.Joined && !printableASCII(t.AuthKey) {
 		return fail("the tailnet auth key is not printable ASCII")
 	}
 	if t.ControlURL != "" {
@@ -419,7 +426,10 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 		"TS_SOCKET":             tailnetRunDir + "/" + TailnetSocket,
 		"TS_SERVE_CONFIG":       TailnetServePath,
 		"TS_HOSTNAME":           t.Hostname,
-		"TS_AUTHKEY":            t.AuthKey,
+	}
+	var secrets []string
+	if !t.Joined {
+		env["TS_AUTHKEY"], secrets = t.AuthKey, []string{"TS_AUTHKEY"}
 	}
 	for k, v := range tailnetListenerEnv {
 		env[k] = v
@@ -456,8 +466,8 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 		Files: []model.File{{Path: TailnetServePath, Content: ServeConfig(tailnetListen), Mode: 0o644, Reload: true}},
 		// Sealed to a keyed node's key like any secret env. Only the name
 		// is outside the hash: the value is in it, so a new key recreates
-		// sg-tailnet.
-		SecretEnv: []string{"TS_AUTHKEY"},
+		// sg-tailnet, and so does the key's going once the device joined.
+		SecretEnv: secrets,
 	}
 	caddyEnv := map[string]string{}
 	if t.DNS01 {

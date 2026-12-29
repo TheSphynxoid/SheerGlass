@@ -220,12 +220,13 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		return SettingsResult{}, err
 	}
 	res.Effects, res.Warnings = out.effects, out.warnings
-	// The tailnet pair made anew is its one stop, of the tailnet routes
-	// alone (tailnet.go).
-	pairNote := s.tailnetSaveNote(ctx, a.Org, req.Values, cur, proposed)
-	if pairNote != "" {
-		res.Warnings = append(res.Warnings, pairNote)
+	// What the tailnet pair does beside its recompose's effects
+	// (tailnet.go): a key kept, or, in a preview, a new secret's stop.
+	pairNotes, err := s.tailnetSaveNotes(ctx, a.Org, req.Values, cur, proposed, dryRun)
+	if err != nil {
+		return SettingsResult{}, err
 	}
+	res.Warnings = appendNew(res.Warnings, pairNotes...)
 	if len(res.Stops) > 0 && dryRun {
 		res.Warnings = append(res.Warnings, stopsText(res.Stops))
 	}
@@ -288,6 +289,8 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
 		}
+		// A new control server: the device joins it with the key saved.
+		s.tailnetServerChanged(context.WithoutCancel(ctx), a.Org, old, snap)
 		out, applyErr := s.applyGroup(context.WithoutCancel(ctx), a.Org, g, keys, old, snap, false)
 		res.Effects, res.Warnings = out.effects, out.warnings
 		if applyErr != nil {
@@ -305,8 +308,8 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
 	}
-	if ran && pairNote != "" && !slices.Contains(res.Warnings, pairNote) {
-		res.Warnings = append(res.Warnings, pairNote)
+	if ran {
+		res.Warnings = appendNew(res.Warnings, pairNotes...)
 	}
 	if err := s.auditOperatorValues(ctx, a, g, changes); err != nil {
 		// The save is committed; its own entry names the keys.
@@ -826,6 +829,8 @@ func (s *Service) applyRecompose(ctx context.Context, org, key string, old, cur 
 	for _, e := range nes {
 		effects = append(effects, e.Text())
 	}
+	// The tailnet pair made anew stops the tailnet's routes alone.
+	pairWarnings := pairStopNotes(nes)
 	if len(nes) == 0 {
 		effects = append(effects, effectNoNode)
 	}
@@ -841,7 +846,7 @@ func (s *Service) applyRecompose(ctx context.Context, org, key string, old, cur 
 	if old.Ingress.Node != cur.Ingress.Node {
 		effects = append(effects, effectTunnel)
 	}
-	return applied{effects: effects}, nil
+	return applied{effects: effects, warnings: pairWarnings}, nil
 }
 
 // othersEffect is the effect line of a recompose, saved by org, that
@@ -1273,4 +1278,14 @@ func (s *Service) auditOperatorValues(ctx context.Context, a Actor, g settings.G
 	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: settings.ActionChange, Target: string(g),
 		Data: map[string]any{"org": a.Org, "group": string(g), "changes": logged}})
 	return err
+}
+
+// appendNew appends each of vs that ws does not hold yet.
+func appendNew(ws []string, vs ...string) []string {
+	for _, v := range vs {
+		if !slices.Contains(ws, v) {
+			ws = append(ws, v)
+		}
+	}
+	return ws
 }

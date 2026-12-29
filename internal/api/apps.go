@@ -1095,7 +1095,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 		warnings = append(warnings, tailnetWarnings(sp, snap, facts)...)
 		warnings = append(warnings, tailnetDNSLines(sp, prevEff, facts)...)
-		warnings = append(warnings, pairChangeNotes(pairBefore, s.pairHash(ctx, in.box.nodeID), snap)...)
+		join, err := s.tailnetJoinOf(ctx, in.box.nodeID)
+		if err != nil {
+			log.Printf("sheerglassd: api: the tailnet join of %s: %v", in.box.nodeID, err)
+		}
+		warnings = append(warnings, pairChangeNotes(pairBefore, s.pairHash(ctx, in.box.nodeID), err == nil && join.withKey(), snap)...)
 		warnings = append(warnings, s.publishTailnet(ctx, app, depID, ingID, sp, prevEff)...)
 	}
 	switch {

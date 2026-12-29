@@ -139,6 +139,7 @@ var systemScopeCallers = map[string]string{
 	"Service.shareBoundary":        "an organisation's part of a shared node is what all its apps there take, whoever deploys one (it reads only their fragments' sizes, and its backup targets' lengths)",
 	"Service.hostBoundary":         "a host must not be served by any app of another organisation on the ingress node, and outside the default organisation must be assigned to the deploying one (it reads only hosts)",
 	"Service.tailnetEntry":         "the box's tailnet key (and the DNS challenge token the tailnet edge proves its names with) is the box's: read from the default organisation's _platform for the ingress node's composition and its status",
+	"Service.tailnetJoinOf":        "whether sg-tailnet gets the box's tailnet key is told by when the key was set: its record in the default organisation's _platform, read without its value",
 	"Service.ensureTailnetRecords": "the ingress node's report of its tailnet address writes the public records of every default-organisation app on it that asks for them (tailnet_dns: public; it reads only routes)",
 
 	// The scheduler and the node ring act for the spec's author.

@@ -937,5 +937,6 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	// timed, and a new address is written to public DNS for the services
 	// that ask (tailnet.go), outside the report's transaction.
 	s.noteTailnetReport(ctx, p.nodeID, told.Tailnet)
+	s.noteTailnetJoin(ctx, p.nodeID, told.Tailnet)
 	w.WriteHeader(http.StatusNoContent)
 }

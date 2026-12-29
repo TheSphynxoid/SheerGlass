@@ -608,3 +608,33 @@ func TestTailnetEdgeTakesNoPublicRange(t *testing.T) {
 		t.Errorf("sg-caddytailnet admits by a public range: %s", b)
 	}
 }
+
+// Once the device has joined (Joined: its state is in sg-tailnetstate),
+// sg-tailnet is made without its auth key: no env and no secret of it,
+// TS_AUTH_ONCE and the state volume keep it joined. A key given beside is
+// ignored. Without Joined the key is required, as before.
+func TestTailnetJoinedHasNoKey(t *testing.T) {
+	e := tailEntry()
+	e.Joined = true
+	cs, _ := tailPlatform(t, e, "sg-shop-net")
+	ts := cs[0]
+	if _, ok := ts.Env["TS_AUTHKEY"]; ok || slices.Contains(ts.SecretEnv, "TS_AUTHKEY") {
+		t.Errorf("a joined sg-tailnet has its key: env %v, secrets %v", ts.Env["TS_AUTHKEY"] != "", ts.SecretEnv)
+	}
+	for k, v := range ts.Env {
+		if strings.Contains(v, tailKey) {
+			t.Errorf("%s holds the key", k)
+		}
+	}
+	if ts.Env["TS_AUTH_ONCE"] != "true" || !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool { return m.Volume == TailnetStateVolume }) {
+		t.Errorf("a joined sg-tailnet loses its state: %v, %v", ts.Env["TS_AUTH_ONCE"], ts.Mounts)
+	}
+	e.AuthKey = ""
+	if _, _, err := TailnetPlatform("default", "d-1", e, tailRoutes(t), nil, "caddy:2"); err != nil {
+		t.Errorf("joined, without a key: %v", err)
+	}
+	e.Joined = false
+	if _, _, err := TailnetPlatform("default", "d-1", e, tailRoutes(t), nil, "caddy:2"); err == nil {
+		t.Error("not joined, and no key is refused nothing")
+	}
+}

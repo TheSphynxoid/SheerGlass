@@ -1470,15 +1470,29 @@ the box's device in the tailnet (named `tailnet.hostname`, by default
 `sheerglass-<node name>`), and `sg-caddytailnet` in its network namespace,
 which serves those routes to the tailnet alone. The verifier asks
 `sg-tailnet`'s tailscaled who each device is, and admits only a member of
-the tailnet (never a shared device or one of another tailnet). One
-organisation's routes have at most 8 such questions under way at once, of 16
-for the box: the bound is shared by the box.
+the tailnet (never a shared device or one of another tailnet). The
+questions under way at once are bounded: the bound is shared by the box (16),
+and one organisation's routes have at most 8 of them; as only the default
+organisation has tailnet entries, 8 is the one that binds. On the tailnet
+edge a list's `ips` entry alone admits nobody: a tailnet address is not what
+a public range means. Its tailnet entries hold there (with `ips` beside
+`tailnet: true` in one entry, a device in those ranges), and so do its
+token entries.
 
 It needs an ingress node whose agent is v0.21.0 or later, with its node key,
 and an operator's `tailnet.auth_key`: a tagged, pre-approved, single-use key
 made in your tailnet's admin (or `headscale preauthkeys create --tags
 tag:<name>`), whose tag your tailnet's policy lets your people reach on port
-443 alone. A deploy is refused without them, with the reason. If the node
+443 alone. A deploy is refused without them, with the reason. The key is in
+`sg-tailnet`'s container config (`docker inspect`, and Docker's files on the
+node) until the device first joins: once the node reports it joined,
+`sg-tailnet` is made again without it, which stops the tailnet's routes for a
+few seconds, once (the deploy that brings the pair says so). Its state in
+`sg-tailnetstate` keeps it joined from then on. Use a single-use key all the
+same: until that join anyone who can read Docker's config could use it. A
+key saved while the device is joined is not sent to it (nothing stops); one
+saved after the device said it needs a login is, and leaves again at the
+next join. If the node
 can't run the pair later (its agent rolled back, the key can't be read),
 those routes are served on no edge, never open, and `sheerglass status`
 warns `tailnet-off` with the reason in parentheses; the other routes go on.
@@ -1498,9 +1512,12 @@ token, the tailnet's names in `public.hostname`'s zone get certificates by
 DNS-01; any other is served with a certificate of Caddy's own CA, whose root
 the tailnet's devices must trust.
 
-Changing `tailnet.image`, `tailnet.auth_key`, `tailnet.control_url`,
-`tailnet.hostname` or `public.dns01` while the pair runs makes the pair
-anew: the tailnet's routes stop for a few seconds, and nothing else does.
+A save that makes the pair anew while it runs (`tailnet.image`,
+`tailnet.control_url` with its new key, `tailnet.hostname`, `ingress.caddy_image`,
+or `public.dns01` and its token where they cover the tailnet's names) says
+so: the tailnet's routes stop for a few seconds, or a minute when the routes
+of the pair's network namespace can't be read at once, and nothing else
+does.
 When no route needs the tailnet any more, the pair is removed and its
 volumes stay; its device stays in your tailnet until you delete it there.
 
@@ -5309,7 +5326,7 @@ System setting: an operator saves it.
 
 Tailnet auth key. Type: secret. Default: secret, set-only. Scope: server. Applies: recompose.
 
-The key the box's tailnet node joins your tailnet with, once: a tagged, pre-approved, single-use auth key made in the tailnet's admin (or `headscale preauthkeys create --tags tag:<name>`), whose tag the tailnet's policy lets your people reach on port 443 alone. It is given only to the tailnet node's container and sent only to tailnet.control_url's server: changing that server needs a new key in the same save. It is kept in the vault and can be replaced but never shown.
+The key the box's tailnet node joins your tailnet with, once: a tagged, pre-approved, single-use auth key made in the tailnet's admin (or `headscale preauthkeys create --tags tag:<name>`), whose tag the tailnet's policy lets your people reach on port 443 alone. It is given only to the tailnet node's container, and sent only to tailnet.control_url's server: changing that server needs a new key in the same save. It is in that container's config (and Docker's files on the node) only until the device first joins, when the container is made again without it: one stop of the tailnet's routes. A key saved while the device is joined is not sent; one saved after the device says it needs a login (tailnet-needs-login) is. It is kept in the vault and can be replaced but never shown.
 
 System setting: an operator saves it.
 

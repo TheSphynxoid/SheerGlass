@@ -205,11 +205,16 @@ func (r *rig) startHeadscale(users ...string) []string {
 // in place of the busybox, joining Headscale with key: TailnetPlatform's
 // container, renamed and on the rig's networks, trusting the test's CA.
 func (r *rig) realTailnetAssignment(key string) *model.Assignment {
+	return r.realTailnetAssignmentOf(ingress.TailnetEntry{AuthKey: key})
+}
+
+// realTailnetAssignmentOf is realTailnetAssignment of e, with the rig's
+// control server, host name and image.
+func (r *rig) realTailnetAssignmentOf(e ingress.TailnetEntry) *model.Assignment {
 	r.t.Helper()
 	a := r.tailnetAssignment(false)
-	cs, vols, err := ingress.TailnetPlatform("default", "dep1", ingress.TailnetEntry{
-		AuthKey: key, ControlURL: headscaleURL, Hostname: "sheerglass-test", Image: settings.DefaultTailnetImage,
-	}, r.tailnetRoutes(), []string{r.appNet}, "caddy:2")
+	e.ControlURL, e.Hostname, e.Image = headscaleURL, "sheerglass-test", settings.DefaultTailnetImage
+	cs, vols, err := ingress.TailnetPlatform("default", "dep1", e, r.tailnetRoutes(), []string{r.appNet}, "caddy:2")
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -307,14 +312,16 @@ func TestTailnetPeerEndToEnd(t *testing.T) {
 	})
 	r.control("/reset")
 
-	// An ips entry: the device's address, from the header, in Caddy alone.
+	// A tailnet entry in a range: the device's address, from the header,
+	// is what the app and the verifier hear.
 	app := saw(t, r.fromPeer(in, box, "ips.example.test", [2]string{"X-Forwarded-For", "203.0.113.9"}))
 	if got := app.Headers.Values("X-Forwarded-For"); !slices.Equal(got, []string{tailPeer}) {
 		t.Errorf("the app got X-Forwarded-For %q, want the device", got)
 	}
-	if seen := r.verifierSeen(); len(seen) != 0 {
-		t.Errorf("the verifier was asked of a device in the range: %+v", seen)
+	if seen := r.verifierSeen(); len(seen) != 1 || seen[0].Headers.Get("Sg-Peer") != tailPeer {
+		t.Errorf("the verifier saw %+v, want one check of %s", seen, tailPeer)
 	}
+	r.control("/reset")
 	// A tailnet entry: the verifier hears the device.
 	saw(t, r.fromPeer(in, box, "tail.example.test", [2]string{"Sg-Peer", "100.64.9.9"}))
 	if seen := r.verifierSeen(); len(seen) != 1 || seen[0].Headers.Get("Sg-Peer") != tailPeer {
@@ -525,4 +532,41 @@ func (r *rig) udpProbe(in string, to []string) map[string]bool {
 		r.t.Fatalf("udp probe from %s: %q", in, out)
 	}
 	return got
+}
+
+// The auth key is in sg-tailnet's config only until the device joins:
+// made again Joined, sg-tailnet holds the key nowhere Docker shows or
+// keeps (its env, its whole inspect), and stays the same device of the
+// tailnet, from its state and TS_AUTH_ONCE.
+func TestTailnetKeyGoneOnceJoined(t *testing.T) {
+	r := newRig(t)
+	r.pulled(settings.DefaultTailnetImage)
+	r.apply(r.allowAssignment([]ingress.Route{r.route("open.example.test")}))
+	keys := r.startHeadscale("box")
+	r.apply(r.realTailnetAssignmentOf(ingress.TailnetEntry{AuthKey: keys[0]}))
+	socket := "/run/sg/" + ingress.TailnetSocket
+	before := r.tailnetIP(r.tailHolder(), socket)
+	inspect := func() string {
+		t.Helper()
+		res, err := r.cli.ContainerInspect(r.ctx, r.tailHolder(), client.ContainerInspectOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(res.Container)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if !strings.Contains(inspect(), keys[0]) {
+		t.Fatal("before the join, sg-tailnet has no key: the check below says nothing")
+	}
+	r.apply(r.realTailnetAssignmentOf(ingress.TailnetEntry{Joined: true}))
+	after := r.tailnetIP(r.tailHolder(), socket)
+	if got := inspect(); strings.Contains(got, keys[0]) || strings.Contains(got, "TS_AUTHKEY") {
+		t.Error("joined, sg-tailnet's config still holds the auth key")
+	}
+	if after != before {
+		t.Errorf("the device is %s after its key went, was %s", after, before)
+	}
 }
