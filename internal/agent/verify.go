@@ -959,8 +959,12 @@ func verifierListenAddr(gw netip.Addr, port int) (netip.AddrPort, error) {
 
 // listenVerifierAt opens <gw>:<port>, port below 1024 (verifierListenAddr).
 // The socket is SO_REUSEADDR (verifyControl), so a restarted agent binds it
-// again at once. verifyListen, when set (tests), opens it in place of the
-// system, once the address was checked.
+// again at once, and, on Linux, bound to the interface that holds gw,
+// sg-edge's bridge (SO_BINDTODEVICE): Linux answers for a local address on
+// any interface, so without it a container of any network, or a process of
+// the host, could connect. No such interface, or two, and it does not
+// listen. verifyListen, when set (tests), opens it in place of the system,
+// once the address was checked.
 func (a *Agent) listenVerifierAt(ctx context.Context, gw netip.Addr, port int) (net.Listener, error) {
 	ap, err := verifierListenAddr(gw, port)
 	if err != nil {
@@ -969,8 +973,56 @@ func (a *Agent) listenVerifierAt(ctx context.Context, gw netip.Addr, port int) (
 	if a.verifyListen != nil {
 		return a.verifyListen(ctx, ap)
 	}
-	lc := net.ListenConfig{Control: verifyControl}
+	dev, err := bindDevice(gw)
+	if err != nil {
+		return nil, err
+	}
+	lc := net.ListenConfig{Control: verifyControl(dev)}
 	return lc.Listen(ctx, "tcp4", ap.String())
+}
+
+// ifaceAddrs is a host interface's name and addresses.
+type ifaceAddrs struct {
+	name  string
+	addrs []net.Addr
+}
+
+// hostInterfaces are the host's interfaces with their addresses.
+func hostInterfaces() ([]ifaceAddrs, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ifaceAddrs, 0, len(ifs))
+	for _, i := range ifs {
+		as, err := i.Addrs()
+		if err != nil {
+			return nil, fmt.Errorf("the addresses of %s: %w", i.Name, err)
+		}
+		out = append(out, ifaceAddrs{name: i.Name, addrs: as})
+	}
+	return out, nil
+}
+
+// gatewayInterface is the one interface of ifs that holds gw.
+func gatewayInterface(gw netip.Addr, ifs []ifaceAddrs) (string, error) {
+	var found []string
+	for _, i := range ifs {
+		for _, a := range i.addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ip, ok := netip.AddrFromSlice(n.IP); ok && ip.Unmap() == gw {
+				found = append(found, i.name)
+				break
+			}
+		}
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("sg-edge's gateway %s is on %d interfaces of the host, not one", gw, len(found))
+	}
+	return found[0], nil
 }
 
 // theVerifier is the agent's verifier, made on first use with the
@@ -1142,7 +1194,7 @@ func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
 
 // serveVerifier opens r.port on sg-edge's gateway and answers checks there
 // until ctx ends (nil then), the listener fails, or a kick finds the
-// gateway moved (errEdgeMoved). sg-edge's subnets are read before the
+// gateway moved, or now on another interface (errEdgeMoved). sg-edge's subnets are read before the
 // port opens, so that no check is answered for want of them; subnets that
 // could not be read are read again each second on the verifier's clock,
 // and meanwhile every connection is closed at Accept (letIn). The peers'
@@ -1162,6 +1214,9 @@ func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 	if err != nil {
 		return err
 	}
+	// The interface the socket is bound to: sg-edge made again on the same
+	// gateway is another bridge, which the socket would never hear from.
+	dev, _ := bindDevice(gw)
 	srv := v.server()
 	srv.BaseContext = func(net.Listener) context.Context { return ctx }
 	served := make(chan error, 1)
@@ -1200,6 +1255,9 @@ func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 			a.refreshPeers(ctx)
 			a.readEdgeSubnetOrSay(ctx, r)
 			if now, ok := a.readEdgeGateway(ctx); ok && now != gw {
+				return errEdgeMoved
+			}
+			if now, err := bindDevice(gw); err == nil && now != dev {
 				return errEdgeMoved
 			}
 		}

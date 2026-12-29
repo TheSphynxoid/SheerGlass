@@ -1889,7 +1889,10 @@ iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <verify_port> -j 
 
 Without it every request that carries a token is refused with 403, never let
 through; a list's `ips` entries are matched in Caddy before the verifier is
-asked, so they still admit. The verifier answers only the ingress proxies' addresses, and holds
+asked, so they still admit. Its socket is bound to `sg-edge`'s bridge (the
+interface that holds the gateway), so a connection that comes in on any
+other interface (another network's container, the host's own processes)
+never reaches it. The verifier answers only the ingress proxies' addresses, and holds
 keyed hashes of the tokens, never a token. Its key is made once for each
 ingress node and kept; when `sheerglass status` says
 `verifier-key-unreadable` or `verifier-key-missing`, look for what damaged
