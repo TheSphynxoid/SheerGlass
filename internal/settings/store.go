@@ -635,9 +635,6 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		}
 		return nil, invalid(err)
 	}
-	if err := p.snap.saveCheck(values); err != nil {
-		return nil, invalid(err)
-	}
 	p.snap.Unread = unread
 	p.snap.Loose = looseKeys(rows, values)
 	for _, k := range keys {

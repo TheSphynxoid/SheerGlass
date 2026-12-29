@@ -443,12 +443,6 @@ var registry = []Entry{
 		Explain: "The name the box's tailnet node takes in the tailnet, a lowercase DNS label. " +
 			"Empty is `sheerglass-<ingress node>`, the ingress node's name after sheerglass-. Only operators see its value.",
 	}, "", validTailnetHostname, func(s *Snapshot, v string) { s.Tailnet.Hostname = v }),
-	def(Entry{
-		Key: "tailnet.subnet", Title: "Tailnet subnet", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
-		Type: "string", Default: DefaultTailnetSubnet, Example: DefaultTailnetSubnet,
-		Explain: "The private IPv4 /29 of the Docker network between the box's tailnet node and its Caddy, on the ingress node. " +
-			"It must not overlap ingress.edge_subnet, and no app may pin a network over it.",
-	}, "", validTailnetSubnet, func(s *Snapshot, v string) { s.Tailnet.Subnet = v }),
 
 	// Backups.
 	keptIfStored(def(Entry{

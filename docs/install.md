@@ -5287,16 +5287,6 @@ System setting: an operator saves it.
 
 Example: `sheerglass-box`
 
-#### `tailnet.subnet`
-
-Tailnet subnet. Type: string. Default: `"10.254.253.0/29"`. Scope: server. Applies: recompose.
-
-The private IPv4 /29 of the Docker network between the box's tailnet node and its Caddy, on the ingress node. It must not overlap ingress.edge_subnet, and no app may pin a network over it.
-
-System setting: an operator saves it.
-
-Example: `10.254.253.0/29`
-
 ### Backups
 
 #### `backup.schedule`

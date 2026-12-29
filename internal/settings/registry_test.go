@@ -200,7 +200,6 @@ func TestRegistryShape(t *testing.T) {
 		"tailnet.control_url":               {"string", GroupTailnet, ScopeServer, ApplyRecompose},
 		"tailnet.image":                     {"string", GroupTailnet, ScopeServer, ApplyRecompose},
 		"tailnet.hostname":                  {"string", GroupTailnet, ScopeServer, ApplyRecompose},
-		"tailnet.subnet":                    {"string", GroupTailnet, ScopeServer, ApplyRecompose},
 		"backup.schedule":                   {"string", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.targets":                    {"list", GroupBackups, ScopeOrg, ApplyReschedule},
 		"backup.self_target":                {"string", GroupBackups, ScopeOrg, ApplyReschedule},

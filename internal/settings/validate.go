@@ -537,22 +537,6 @@ func validTailnetHostname(s string) error {
 	return fmt.Errorf("%q must be a lowercase DNS label, like sheerglass-box: letters, digits and hyphens, at most 63, not beginning or ending with a hyphen", s)
 }
 
-// validTailnetSubnet is an IPv4 /29 in a private range, written without
-// host bits: the pair network, sg-tailnet at .2 and its Caddy at .3, as an
-// app's pinned network is checked.
-func validTailnetSubnet(s string) error {
-	p, err := netip.ParsePrefix(s)
-	switch {
-	case err != nil || !p.Addr().Is4() || p.Bits() != 29:
-		return fmt.Errorf("%q must be an IPv4 /29, like %s", s, DefaultTailnetSubnet)
-	case p != p.Masked():
-		return fmt.Errorf("%q has host bits set: write %s", s, p.Masked())
-	case !spec.InPrivateIPv4(p):
-		return fmt.Errorf("%q is not in a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)", s)
-	}
-	return nil
-}
-
 // validPublicHostname accepts "" (no hostname) or a lowercase host name of
 // at least two labels.
 func validPublicHostname(s string) error {

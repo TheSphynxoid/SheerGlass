@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 
@@ -54,11 +53,9 @@ type Public struct {
 const TailnetAuthKeyVault = "TAILNET_AUTH_KEY"
 
 // The tailnet defaults: the image Task 0's spike ran (stable 1.104.7),
-// pinned by its digest, and the pair network's /29 beside sg-edge's
-// default range.
+// pinned by its digest.
 const (
-	DefaultTailnetImage  = "tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"
-	DefaultTailnetSubnet = "10.254.253.0/29"
+	DefaultTailnetImage = "tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"
 	// DefaultTailnetControlHost is where the key goes with no
 	// tailnet.control_url: Tailscale's control server.
 	DefaultTailnetControlHost = "controlplane.tailscale.com"
@@ -66,12 +63,11 @@ const (
 
 // Tailnet is the box's tailnet node (the tailnet.* keys): the server its
 // key was made for (ControlURL, "" for Tailscale's), the image, the name it
-// takes ("" for sheerglass-<ingress node>) and its pair network's range.
-// The key stays in the vault (TailnetAuthKeyVault); AuthKeySet says
-// whether it is there.
+// takes ("" for sheerglass-<ingress node>). The key stays in the vault
+// (TailnetAuthKeyVault); AuthKeySet says whether it is there.
 type Tailnet struct {
-	AuthKeySet                          bool
-	ControlURL, Image, Hostname, Subnet string
+	AuthKeySet                  bool
+	ControlURL, Image, Hostname string
 }
 
 // The values of smtp.tls.
@@ -350,31 +346,4 @@ func stockCaddyImage(image string) bool {
 		image = strings.TrimPrefix(image, p)
 	}
 	return image == "caddy" || image == "library/caddy"
-}
-
-// tailnetEdgeKeys are the settings whose save checks the tailnet pair's
-// network against sg-edge's (saveCheck).
-var tailnetEdgeKeys = []string{"tailnet.auth_key", "tailnet.subnet", "ingress.edge_subnet"}
-
-// saveCheck applies the rules between keys that a save of values, making
-// s, must keep, but a load never applies: a rule a release adds must not
-// stop a box from loading what an earlier release stored. Once the tailnet
-// is configured (its key set), its pair's network (tailnet.subnet) is
-// apart from sg-edge's: a save of the key, of the subnet or of the edge
-// subnet that would overlap them is refused. Before, the subnet claims
-// nothing, so a stored edge subnet that covers the default one (any IPv4
-// range of /29 or more is one) saves and loads as before.
-func (s *Snapshot) saveCheck(values map[string]json.RawMessage) error {
-	if !s.Tailnet.AuthKeySet || !slices.ContainsFunc(tailnetEdgeKeys, func(k string) bool { _, ok := values[k]; return ok }) {
-		return nil
-	}
-	p, err := netip.ParsePrefix(s.Tailnet.Subnet)
-	if err != nil {
-		return nil
-	}
-	if edge, err := netip.ParsePrefix(s.Ingress.EdgeSubnet); err == nil && p.Overlaps(edge) {
-		return fmt.Errorf("tailnet.subnet: %s overlaps ingress.edge_subnet %s; the tailnet pair's network needs a range of its own",
-			s.Tailnet.Subnet, s.Ingress.EdgeSubnet)
-	}
-	return nil
 }

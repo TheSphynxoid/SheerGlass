@@ -13,7 +13,7 @@ import (
 func TestTailnetSettings(t *testing.T) {
 	want := map[string]string{
 		"tailnet.auth_key": "secret", "tailnet.control_url": "string", "tailnet.image": "string",
-		"tailnet.hostname": "string", "tailnet.subnet": "string",
+		"tailnet.hostname": "string",
 	}
 	if got := GroupKeys(GroupTailnet); len(got) != len(want) {
 		t.Errorf("GroupKeys(tailnet) = %v", got)
@@ -35,19 +35,16 @@ func TestTailnetSettings(t *testing.T) {
 	}
 
 	s := mustBuild(t, nil, nil)
-	if s.Tailnet != (Tailnet{Image: DefaultTailnetImage, Subnet: DefaultTailnetSubnet}) || s.Tailnet.AuthKeySet {
+	if s.Tailnet != (Tailnet{Image: DefaultTailnetImage}) || s.Tailnet.AuthKeySet {
 		t.Errorf("defaults = %+v", s.Tailnet)
 	}
 	if !strings.HasPrefix(DefaultTailnetImage, "tailscale/tailscale:v1.104.7@sha256:72c1e19e") || strings.Contains(DefaultTailnetImage, "latest") {
 		t.Errorf("the default image %q is not Task 0's, pinned", DefaultTailnetImage)
 	}
-	if DefaultTailnetSubnet != "10.254.253.0/29" {
-		t.Errorf("default subnet %q", DefaultTailnetSubnet)
-	}
 	ok := mustBuild(t, vals(t, "tailnet.control_url", "https://headscale.example.net", "tailnet.hostname", "edge-1",
-		"tailnet.subnet", "192.168.77.8/29", "tailnet.image", "tailscale/tailscale:v1.104.7", "tailnet.auth_key", "tskey-auth-k3y"), nil)
+		"tailnet.image", "tailscale/tailscale:v1.104.7", "tailnet.auth_key", "tskey-auth-k3y"), nil)
 	if ok.Tailnet != (Tailnet{AuthKeySet: true, ControlURL: "https://headscale.example.net", Image: "tailscale/tailscale:v1.104.7",
-		Hostname: "edge-1", Subnet: "192.168.77.8/29"}) {
+		Hostname: "edge-1"}) {
 		t.Errorf("tailnet = %+v", ok.Tailnet)
 	}
 	for _, u := range []string{"https://headscale.example.net:8443", "https://example.net/headscale"} {
@@ -63,9 +60,7 @@ func TestTailnetSettings(t *testing.T) {
 			"https://headscale.example.net/\u00a0--ssh", "https://headscale.example.net/\u2028--advertise-routes=10.0.0.0/8",
 			"https://headscale.example.net/\u3000--ssh", "https://headscale.example.net/caf\u00e9", "https://headscale.example.net/\x85--ssh"},
 		"tailnet.hostname": {"Edge", "edge_1", "-edge", "edge-", "edge.box", strings.Repeat("a", 64), "edge\u00a0--ssh", "edg\u00e9"},
-		"tailnet.subnet": {"10.254.253.0/28", "10.254.253.0/30", "10.254.253.1/29", "100.64.0.0/29", "8.8.8.0/29",
-			"fd00::/125", "10.254.253.0", "x"},
-		"tailnet.image": {"", "tailscale tailscale", "-x"},
+		"tailnet.image":    {"", "tailscale tailscale", "-x"},
 	} {
 		for _, v := range bad {
 			err := buildErr(t, vals(t, k, v), nil)
@@ -97,44 +92,23 @@ func TestTailnetSettings(t *testing.T) {
 	}
 }
 
-// The pair's network is its own, never over sg-edge's, once the tailnet is
-// configured; and the rule is a save's, never a load's: a box whose stored
-// ingress.edge_subnet covers the default tailnet.subnet (from v0.20.5,
-// before the key existed) loads its settings, with the key set too, and
-// only a save of the key, the subnet or the edge subnet is refused.
-func TestTailnetSubnetNeverStopsALoad(t *testing.T) {
-	const over = "tailnet.subnet: 10.254.253.0/29 overlaps ingress.edge_subnet 10.254.0.0/16; the tailnet pair's network needs a range of its own"
-	for _, set := range []map[string]bool{nil, {"tailnet.auth_key": true}} {
-		if _, err := Build(vals(t, "ingress.edge_subnet", "10.254.0.0/16"), set); err != nil {
-			t.Errorf("a stored edge subnet over the default tailnet subnet (key set %v): %v", set != nil, err)
-		}
-		if _, err := Build(vals(t, "tailnet.subnet", "10.254.254.8/29"), set); err != nil {
-			t.Errorf("a stored tailnet subnet over sg-edge's (key set %v): %v", set != nil, err)
-		}
+// The pair has no network of its own (it shares sg-edge and the routes'
+// app networks): no tailnet setting is a range, and the key saves beside
+// any edge subnet, the one v0.20.5 stored included.
+func TestTailnetKeySavesBesideAnyEdgeSubnet(t *testing.T) {
+	if _, ok := Lookup("tailnet.subnet"); ok {
+		t.Error("tailnet.subnet is a setting")
 	}
 	f := newStoreFixture(t)
 	ctx := context.Background()
 	sc := allApps(f.st, "default")
 	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "ingress.edge_subnet", "10.254.0.0/16")); err != nil {
-		t.Fatalf("an edge subnet before the tailnet is configured: %v", err)
+		t.Fatal(err)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.auth_key", "tskey-auth-k3y")); err != nil {
+		t.Errorf("the key beside a wide edge subnet: %v", err)
 	}
 	if _, _, err := f.s.Load(ctx, sc); err != nil {
-		t.Fatalf("the load: %v", err)
-	}
-	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.auth_key", "tskey-auth-k3y")); err == nil || err.Error() != over {
-		t.Errorf("the key over sg-edge: %v, want %q", err, over)
-	}
-	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.auth_key", "tskey-auth-k3y", "tailnet.subnet", "10.40.0.8/29")); err != nil {
-		t.Fatalf("the key with a subnet of its own: %v", err)
-	}
-	_, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "ingress.edge_subnet", "10.40.0.0/16"))
-	if err == nil || !strings.Contains(err.Error(), "tailnet.subnet: 10.40.0.8/29 overlaps ingress.edge_subnet 10.40.0.0/16") {
-		t.Errorf("sg-edge over the claimed subnet: %v", err)
-	}
-	if _, _, err := f.s.Commit(ctx, "owner", sc, vals(t, "tailnet.subnet", "10.254.1.0/29")); err == nil || !strings.Contains(err.Error(), "overlaps ingress.edge_subnet") {
-		t.Errorf("the claimed subnet onto sg-edge: %v", err)
-	}
-	if _, _, err := f.s.Load(ctx, sc); err != nil {
-		t.Errorf("the load once configured: %v", err)
+		t.Errorf("the load: %v", err)
 	}
 }

@@ -83,19 +83,10 @@ release you know. The whole story of a release is in
   them, a tailnet entry admits nobody: the public edge leaves it out. A
   tailnet entry's token is checked as any gate token (32 bytes or more).
 - New settings, an operator's: `tailnet.auth_key`, `tailnet.control_url`,
-  `tailnet.image`, `tailnet.hostname`, `tailnet.subnet`. Changing
-  `tailnet.control_url` without a new `tailnet.auth_key` in the same save
-  is refused. Once the key is set, no app pins a network over
-  `tailnet.subnet` (default `10.254.253.0/29`), in any organisation; setting
-  the key, or saving `tailnet.subnet` or `ingress.node`, is refused while an
-  app's network overlaps it. Before the key is set, a pin over it deploys as
-  before.
-- The tailnet's own network is never refused when settings load: a box
-  whose `ingress.edge_subnet` covers `10.254.253.0/29` (a wide range such as
-  `10.254.0.0/16`) loads and works as before, and only setting
-  `tailnet.auth_key` there is refused until `tailnet.subnet` moves off it
-  (save both at once). Once the key is set, a save of `tailnet.subnet` or
-  `ingress.edge_subnet` that makes them overlap is refused.
+  `tailnet.image`, `tailnet.hostname`. Changing `tailnet.control_url`
+  without a new `tailnet.auth_key` in the same save is refused. The tailnet
+  pair has no network of its own: it is on sg-edge and the routes' app
+  networks, so no app's pin is refused for it.
 - A save of an operator's value (`tailnet.control_url`, `tailnet.hostname`,
   `notify.allowed_private_hosts`) names the key in the organisation's audit
   log without its value; the value is in the platform log

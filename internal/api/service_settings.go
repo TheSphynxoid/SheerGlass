@@ -371,7 +371,7 @@ func refuseHiddenOnPublic(ctx context.Context, values map[string]json.RawMessage
 
 // boundaryKeys are the settings whose save is checked against other
 // organisations' state (settingsBoundary).
-var boundaryKeys = []string{"cloudflare.zones", "ingress.node", "telemetry.node", "public.hostname", "tailnet.subnet", "tailnet.auth_key"}
+var boundaryKeys = []string{"cloudflare.zones", "ingress.node", "telemetry.node", "public.hostname"}
 
 // crossesBoundary reports whether values saves a boundary key.
 func crossesBoundary(values map[string]json.RawMessage) bool {
@@ -466,16 +466,6 @@ func (s *Service) settingsBoundary(ctx context.Context, org string, values map[s
 		}
 		return serviceErr(KindConflict, "%s: node %s is not granted to the default organisation, whose grant carries the box's platform; "+
 			"an operator grants it first with sheerglass platform nodes grant %s %s", k.key, k.node, k.node, o.Slug)
-	}
-	// The tailnet pair's network, once claimed, is apart from every app's.
-	if org == def && tailnetScanDue(values, proposed) {
-		msg, err := s.tailnetSubnetOverlap(ctx, proposed.Tailnet.Subnet)
-		if err != nil {
-			return err
-		}
-		if msg != "" {
-			return serviceErr(KindConflict, "%s", msg)
-		}
 	}
 	return nil
 }

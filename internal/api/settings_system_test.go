@@ -77,7 +77,6 @@ var systemValues = map[string]any{
 	"tailnet.control_url":   "https://headscale.example.net",
 	"tailnet.image":         "tailscale/tailscale:v1.104.7",
 	"tailnet.hostname":      "sheerglass-box",
-	"tailnet.subnet":        "10.254.252.0/29",
 }
 
 func TestSystemSettingsNeedOperator(t *testing.T) {
