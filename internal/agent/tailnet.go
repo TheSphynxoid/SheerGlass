@@ -28,9 +28,10 @@ import (
 // tailscaled who it is (WhoIs) through its LocalAPI socket, which
 // sg-tailnet's run volume holds on the host.
 //
-// The client makes two requests and no other: GET of whois for one
-// address, and GET of status without peers (Self), with no body and no
-// header but the Host the LocalAPI wants. What tailscaled answers is read
+// The client makes three requests and no other, each a GET: whois for one
+// address, and, for Self, status without peers and prefs (of which only the
+// control server's hash is kept; tailscaled leaves its keys out of that
+// answer), with no body and no header but the Host the LocalAPI wants. What tailscaled answers is read
 // within tailnetMaxBody and never leaves the agent: the verifier keeps a
 // yes or a no, the report the device's addresses (in the tailnet's ranges)
 // and one word of tailnetStates, and the log says what failed in words of

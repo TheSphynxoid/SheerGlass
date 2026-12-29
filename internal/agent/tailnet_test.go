@@ -241,8 +241,9 @@ func tailReq(peer netip.Addr, h map[string]string) *http.Request {
 	return req(tailnetIP, base)
 }
 
-// The client sends tailscaled two requests and no other: GET of whois with
-// the address alone, and GET of status without peers, with no body and no
+// The client sends tailscaled three requests and no other: GET of whois with
+// the address alone, GET of status without peers, and GET of prefs without
+// a query, with no body and no
 // header but Host (local-tailscaled.sock, which the LocalAPI wants). On
 // Linux as root, it asks as tailnetUID: a root caller may change
 // tailscaled's settings.
