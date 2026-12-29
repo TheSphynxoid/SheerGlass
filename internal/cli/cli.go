@@ -444,6 +444,9 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 	case "resource":
 		return c.resource(ctx, args)
 	}
+	if strings.HasPrefix(name, "-") {
+		return flagFirst(name)
+	}
 	return unknownCommand(name)
 }
 

@@ -189,6 +189,14 @@ func scanGrant(r rowScanner) (AgentGrant, error) {
 	return g, nil
 }
 
+// TouchGrant sets grant id's last_used to now when it is older than
+// now-every, so a busy agent's grant is written at most once per every.
+func (s *Store) TouchGrant(ctx context.Context, id string, now time.Time, every time.Duration) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE agent_grants SET last_used=? WHERE id=? AND last_used<=?`,
+		now.UnixNano(), id, now.Add(-every).UnixNano())
+	return err
+}
+
 // Grant returns a grant by id; ErrNotFound if there is none.
 func (s *Store) Grant(ctx context.Context, id string) (AgentGrant, error) {
 	g, err := scanGrant(s.q.QueryRowContext(ctx, `SELECT `+grantCols+` FROM agent_grants WHERE id=?`, id))

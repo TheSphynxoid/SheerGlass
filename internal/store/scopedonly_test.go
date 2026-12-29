@@ -127,6 +127,7 @@ var storeExceptions = []allowed{
 	{"internal/store/accounts.go", "Store.RevokePlatformTokens", "account-wide: an account's platform tokens (no organisation)"},
 	{"internal/store/accounts.go", "Store.TakeInvite", "authentication: an invite by its hash, before its account is a member"},
 	{"internal/store/accounts.go", "Store.TouchAPIToken", "authentication: marks a token used by its hash, before a principal exists"},
+	{"internal/store/oauth.go", "Store.TouchGrant", "authentication: marks an agent token's grant used by the grant id the token row names, before a principal exists"},
 	{"internal/store/oauth.go", "Store.DeleteExpiredAgentTokens", "sweep: deletes every organisation's expired agent tokens"},
 	{"internal/store/oauth.go", "Store.ExpireHolds", "sweep: expires every organisation's pending holds past their time"},
 	{"internal/store/oauth.go", "Store.ExpireTickets", "sweep: expires every organisation's approved holds past their ticket time"},

@@ -460,6 +460,13 @@ func (s *Service) touchToken(ctx context.Context, t store.APIToken, now time.Tim
 	if err := s.st.TouchAPIToken(ctx, t.Hash, now, lastUsedEvery); err != nil {
 		log.Printf("sheerglassd: api: record token %s last used: %v", t.ID, err)
 	}
+	// An agent's access token lives an hour; its grant is what the person
+	// sees (grants, the Tokens page).
+	if t.GrantID != "" {
+		if err := s.st.TouchGrant(ctx, t.GrantID, now, lastUsedEvery); err != nil {
+			log.Printf("sheerglassd: api: record grant %s last used: %v", t.GrantID, err)
+		}
+	}
 }
 
 // consumeJoinToken marks an unused join token used and returns its org and
