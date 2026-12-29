@@ -257,11 +257,16 @@ func TestTailnetNeedsAKey(t *testing.T) {
 }
 
 // A deploy that leaves no route on the tailnet takes the pair away, and
-// says its device stays in the tailnet; its state volume stays on the node
-// (the driver removes no volume), so the device comes back without a key.
+// says its device stays in the tailnet. Its state volume stays on the node
+// (the driver removes no volume: TestTailnetKeyGoneOnceJoined in ingress
+// brings the pair back as the same device), and the server keeps the join:
+// the pair that comes back is given no key.
 func TestTailnetPairRemovedKeepsState(t *testing.T) {
 	f, _, _ := tailnetBox(t)
 	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	if err := f.node.Report(context.Background(), f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
+		t.Fatal(err)
+	}
 	res := deployAs(t, f, org, "office", exposedSpec("office", "office.example.test"), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	if _, ok := container(a, ingress.TailnetName); ok {
@@ -272,6 +277,10 @@ func TestTailnetPairRemovedKeepsState(t *testing.T) {
 	}
 	if !saysPart(res.Warnings, "the tailnet device sheerglass-box stays in your tailnet; delete it there if you won't use it again") {
 		t.Errorf("warnings %q", res.Warnings)
+	}
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	if has, _ := pairHasKey(t, f); has {
+		t.Error("the pair brought back after its join is given the key again")
 	}
 }
 

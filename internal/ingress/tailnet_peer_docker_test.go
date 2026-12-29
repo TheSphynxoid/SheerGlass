@@ -535,9 +535,10 @@ func (r *rig) udpProbe(in string, to []string) map[string]bool {
 }
 
 // The auth key is in sg-tailnet's config only until the device joins:
-// made again Joined, sg-tailnet holds the key nowhere Docker shows or
-// keeps (its env, its whole inspect), and stays the same device of the
-// tailnet, from its state and TS_AUTH_ONCE.
+// made again Joined, neither container of the pair holds the key anywhere
+// Docker shows or keeps (its env, its whole inspect), and sg-tailnet stays
+// the same device of the tailnet, from its state and TS_AUTH_ONCE, also
+// after the pair was taken away and brought back.
 func TestTailnetKeyGoneOnceJoined(t *testing.T) {
 	r := newRig(t)
 	r.pulled(settings.DefaultTailnetImage)
@@ -546,17 +547,22 @@ func TestTailnetKeyGoneOnceJoined(t *testing.T) {
 	r.apply(r.realTailnetAssignmentOf(ingress.TailnetEntry{AuthKey: keys[0]}))
 	socket := "/run/sg/" + ingress.TailnetSocket
 	before := r.tailnetIP(r.tailHolder(), socket)
+	// The config of both containers of the pair, as docker inspect has it.
 	inspect := func() string {
 		t.Helper()
-		res, err := r.cli.ContainerInspect(r.ctx, r.tailHolder(), client.ContainerInspectOptions{})
-		if err != nil {
-			t.Fatal(err)
+		var out string
+		for _, name := range []string{r.tailHolder(), r.tailCaddy()} {
+			res, err := r.cli.ContainerInspect(r.ctx, name, client.ContainerInspectOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(res.Container)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out += string(b)
 		}
-		b, err := json.Marshal(res.Container)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
+		return out
 	}
 	if !strings.Contains(inspect(), keys[0]) {
 		t.Fatal("before the join, sg-tailnet has no key: the check below says nothing")
@@ -568,5 +574,15 @@ func TestTailnetKeyGoneOnceJoined(t *testing.T) {
 	}
 	if after != before {
 		t.Errorf("the device is %s after its key went, was %s", after, before)
+	}
+	// The pair taken away keeps its state volume (the driver removes no
+	// volume): brought back without a key, it is the same device.
+	r.apply(r.allowAssignment([]ingress.Route{r.route("open.example.test")}))
+	if _, err := r.cli.ContainerInspect(r.ctx, r.tailHolder(), client.ContainerInspectOptions{}); err == nil {
+		t.Fatal("the pair stays after an assignment without it")
+	}
+	r.apply(r.realTailnetAssignmentOf(ingress.TailnetEntry{Joined: true}))
+	if again := r.tailnetIP(r.tailHolder(), socket); again != before {
+		t.Errorf("brought back without its key, the device is %s, was %s", again, before)
 	}
 }
