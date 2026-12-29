@@ -966,8 +966,8 @@ deploy is refused:
   app's container, the box's own address) never passes an `ips` entry.
 - `token`: also the ingress node's agent at v0.21.0 or later, with its node
   key, and the verifier's port open in the box's firewall; the secret it
-  names set first, 32 bytes or more, by the owner (its value is never
-  yours to see or print).
+  names set first, 32 bytes or more (`secret set`, the value on stdin, never
+  printed; an agent's set of a secret a list names is held for its person).
 - `tailnet`: also the default organisation, an operator's tailnet settings
   (`tailnet.auth_key`) and Docker 28 or later on the ingress node.
 - `routes` (a domain to a port of the ingress node's host): an operator, in
