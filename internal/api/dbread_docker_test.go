@@ -229,7 +229,8 @@ func TestDBReaderAgainstPostgres(t *testing.T) {
 func readerAgainstPostgres(t *testing.T, version string) {
 	r := newReaderRig(t, version)
 	db, role := r.db, r.role
-	out, err := r.query(t, "select current_user, owner from photos; select last_value from s; show search_path; show temp_file_limit")
+	// One statement: psql before 15 prints only the last one's result.
+	out, err := r.query(t, "select current_user || '/' || owner || '/' || (select last_value from s) || '/' || current_setting('search_path') || '/' || current_setting('temp_file_limit') from photos")
 	if err != nil || !strings.Contains(out, role) || !strings.Contains(out, "canary-row-31") || !strings.Contains(out, "pg_catalog, public") ||
 		!strings.Contains(out, readerTempFileLimit) {
 		t.Fatalf("a read of the app's table = %v:\n%s", err, out)
@@ -287,9 +288,10 @@ func readerAgainstPostgres(t *testing.T, version string) {
 		"grant insert on photos to "+role+"; grant create on schema public to "+role+"; grant usage on sequence s to "+role); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := r.query(t, "show default_transaction_read_only; select rolname from pg_roles r join pg_auth_members m on m.roleid = r.oid where m.member = (select oid from pg_roles where rolname = current_user); "+
-		"select has_table_privilege('photos', 'INSERT')::text || has_schema_privilege('public', 'CREATE')::text || has_sequence_privilege('s', 'USAGE')::text"); err != nil ||
-		!strings.Contains(out, " on") || strings.Contains(out, "galerie") || !strings.Contains(out, "falsefalsefalse") {
+	if out, err := r.query(t, "select current_setting('default_transaction_read_only') || '/' || "+
+		"(select count(*) from pg_auth_members m where m.member = (select oid from pg_roles where rolname = current_user)) || '/' || "+
+		"has_table_privilege('photos', 'INSERT')::text || has_schema_privilege('public', 'CREATE')::text || has_sequence_privilege('s', 'USAGE')::text"); err != nil ||
+		!strings.Contains(out, "on/0/falsefalsefalse") {
 		t.Errorf("the role after it was changed = %v:\n%s", err, out)
 	}
 	if out, err := r.query(t, "set role galerie"); err == nil {
