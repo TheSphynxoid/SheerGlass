@@ -48,6 +48,10 @@ const (
 	// routes on the tailnet answer 403 until it has, so that the old
 	// tailnet's devices never keep access.
 	TailnetServerChanged = "tailnet-server-changed"
+	// TailnetStateUnreadable: the record of the pair's state volumes can't
+	// be read; the pair alone is held until a save of tailnet.auth_key
+	// resets the record.
+	TailnetStateUnreadable = "tailnet-state-unreadable"
 )
 
 // tailnetJoinHook and tailnetResetHook, when set (tests), run between what
@@ -112,6 +116,11 @@ func (s *Service) tailnetEntry(ctx context.Context, snap *settings.Snapshot, ing
 	j, err := s.tailnetJoinOf(ctx, ingID)
 	if err != nil {
 		return nil, "", err
+	}
+	if j.StatesUnreadable {
+		// Which state volumes the pair had can't be told: the pair alone
+		// is held, never the other routes (tailnetStatesRepaired).
+		return nil, TailnetStateUnreadable, nil
 	}
 	def := s.settings.DefaultOrg()
 	sys := s.systemScope(def)
@@ -437,6 +446,29 @@ func (s *Service) tailnetServerChanged(ctx context.Context, org string, old, cur
 	}
 	if _, err := s.st.UpdateNodeTailnetJoin(ctx, ingID, func(j *store.TailnetJoin) {
 		j.JoinedAt, j.LostAt = 0, 0
+	}); err != nil && !errors.Is(err, store.ErrNotFound) {
+		log.Printf("sheerglassd: api: the tailnet join of %s: %v", ingID, err)
+	}
+}
+
+// tailnetStatesRepaired starts the record of the pair's state volumes
+// anew after a save of tailnet.auth_key in values (the default
+// organisation's) when it can't be read: the pair, held meanwhile
+// (TailnetStateUnreadable), is composed again, on the control server's
+// state volume. Volumes the lost record named stay on the node (see
+// "Removing SheerGlass from a box" in docs/install.md).
+func (s *Service) tailnetStatesRepaired(ctx context.Context, org string, values map[string]json.RawMessage) {
+	if _, ok := values["tailnet.auth_key"]; !ok || org != s.settings.DefaultOrg() {
+		return
+	}
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID == "" {
+		return
+	}
+	if _, err := s.st.UpdateNodeTailnetJoin(ctx, ingID, func(j *store.TailnetJoin) {
+		if j.StatesUnreadable {
+			j.StatesUnreadable, j.States = false, nil
+		}
 	}); err != nil && !errors.Is(err, store.ErrNotFound) {
 		log.Printf("sheerglassd: api: the tailnet join of %s: %v", ingID, err)
 	}
@@ -1215,6 +1247,8 @@ func (s *Service) tailnetWord(ctx context.Context, ingID string) (string, error)
 	var entry *ingress.TailnetEntry
 	var why string
 	switch {
+	case j.StatesUnreadable:
+		why = TailnetStateUnreadable
 	case !j.withKey():
 		entry = &ingress.TailnetEntry{Joined: true}
 	case !snap.Tailnet.AuthKeySet || j.keyAt == 0:
@@ -1304,6 +1338,7 @@ func tailnetOffMessage(word, node string) string {
 		TailnetNoNodeKey:         "it has no node key to seal the tailnet's key to; its agent makes one when it starts",
 		TailnetNoAuthKey:         "the box has no tailnet key; an operator sets tailnet.auth_key",
 		TailnetAuthKeyUnreadable: "the tailnet's key (tailnet.auth_key) can't be read; an operator saves a new one",
+		TailnetStateUnreadable:   "the record of its state volumes can't be read; an operator saves tailnet.auth_key again (a new single-use key if the device must join anew)",
 	}[word]
 	return fmt.Sprintf("the routes with a tailnet entry are served on no edge, as the ingress node %s can't run the tailnet pair (%s): %s", node, word, what)
 }

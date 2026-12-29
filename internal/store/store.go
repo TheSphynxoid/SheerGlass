@@ -782,6 +782,10 @@ type TailnetJoin struct {
 	KeyGen, KeyGenAt int64
 	// States are the pair's state volumes the node was composed with.
 	States []string
+	// StatesUnreadable: the record of States can't be read (States is
+	// nil). An update keeps the record as it is while this stays set;
+	// clearing it writes States.
+	StatesUnreadable bool
 	// RemovalDue: the join's composition without the key is to be audited
 	// once the node applied it.
 	RemovalDue bool
@@ -802,8 +806,8 @@ func (s *Store) NodeTailnetJoin(ctx context.Context, nodeID string) (TailnetJoin
 		return TailnetJoin{}, err
 	}
 	if states != "" {
-		if err := json.Unmarshal([]byte(states), &j.States); err != nil {
-			return TailnetJoin{}, fmt.Errorf("node %s: its tailnet states: %w", nodeID, err)
+		if json.Unmarshal([]byte(states), &j.States) != nil {
+			j.States, j.StatesUnreadable = nil, true
 		}
 	}
 	j.RemovalDue = due != 0
@@ -826,6 +830,11 @@ func (s *Store) UpdateNodeTailnetJoin(ctx context.Context, nodeID string, fn fun
 			return nil
 		}
 		changed = true
+		if j.StatesUnreadable {
+			_, err = tx.q.ExecContext(ctx, `UPDATE nodes SET tailnet_joined_at=?, tailnet_lost_at=?, tailnet_server=?, tailnet_key_gen=?, tailnet_key_gen_at=?,
+				tailnet_removal_due=? WHERE id=?`, j.JoinedAt, j.LostAt, j.Server, j.KeyGen, j.KeyGenAt, boolInt(j.RemovalDue), nodeID)
+			return err
+		}
 		states := ""
 		if len(j.States) > 0 {
 			b, err := json.Marshal(j.States)

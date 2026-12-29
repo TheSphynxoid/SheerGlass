@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"io"
 	"log"
 	"net/http"
@@ -1155,6 +1156,46 @@ func tailnetReportAt(t *testing.T, f *fixture) int64 {
 		t.Fatalf("poll: %v", err)
 	}
 	return ans.Assignment.Generation
+}
+
+// A record of the pair's state volumes that can't be read holds the pair
+// alone, with its word: the other routes, Caddy and the apps compose as
+// ever. Saving tailnet.auth_key again resets the record, and the pair
+// comes back.
+func TestUnreadableTailnetStatesHoldThePairAlone(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	tailnetReport(t, f, "running")
+	if err := storetest.Exec(ctx, f.st, `UPDATE nodes SET tailnet_states='{not json' WHERE id=?`, f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.Deploy(ctx, OwnerActor(org, SourceCLI), "shop", DeployRequest{Spec: exposedSpec("shop", "shop.example.test")})
+	if err != nil {
+		t.Fatalf("a deploy beside an unreadable tailnet record: %v", err)
+	}
+	_ = res
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	if _, ok := container(a, ingress.CaddyName); !ok || !slices.ContainsFunc(a.Containers, func(c model.Container) bool { return c.Labels["sheerglass.app"] == "shop" }) {
+		t.Errorf("the box did not compose: %v", containerNames(a))
+	}
+	if hasTailnetPair(a) {
+		t.Errorf("the pair runs on an unreadable record: %v", containerNames(a))
+	}
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.Tailnet == TailnetStateUnreadable }) {
+		t.Errorf("status nodes %+v", st.Nodes)
+	}
+	if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.auth_key": "tskey-auth-r3setKeyOfTheTailnet0123456789abcd"}), false); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ = nodeAssignment(t, f, f.nodeID); !hasTailnetPair(a) {
+		t.Errorf("the pair stays held after the key's save: %v", containerNames(a))
+	}
 }
 
 // A save that changes the control server while a report's join is under

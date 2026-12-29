@@ -2506,6 +2506,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   names (`sg-tailnetstate-<hash>`, built by `internal/names`) are kept in
   `nodes.tailnet_states`, at most eight, for the drop after a server change.
   Fix: a record of the platform's own objects, if more of them need one.
+  When that record can't be read, saving `tailnet.auth_key` starts it anew
+  and the volumes it named stay on the node until removed by hand. Fix: the
+  agent lists the node's `sg-tailnetstate-*` volumes, so the drop needs no
+  record.
 - **A key saved since the last join does not let `tailnet.control_url`
   change without a key.** The older rule that keeps a stored key from going
   to a server it was not made for refuses it first: a server change always

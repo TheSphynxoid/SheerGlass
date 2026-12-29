@@ -1515,7 +1515,12 @@ that happens later the routes answer 403 on the tailnet and `tailnet-off`
 (and `gate-closed`) carry the gate's word. An agent older than v0.21.0 is
 never sent the pair: its polls get the rest of its assignment (its apps,
 the ingress, its runs and backups go on), and `sheerglass status` says
-`tailnet-agent-too-old`. When the tailnet's state can't
+`tailnet-agent-too-old`. When the record of the pair's state volumes can't
+be read, the pair alone is held (its routes are served on no edge) and
+`sheerglass status` says `tailnet-state-unreadable`: save
+`tailnet.auth_key` again, and the pair starts its record anew (a state
+volume the lost record named stays on the node until it is removed by
+hand). When the tailnet's state can't
 be read, `sheerglass status` says `tailnet-unknown` and the rest as ever.
 A device that has needed a login for five minutes (a used or expired key)
 is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or

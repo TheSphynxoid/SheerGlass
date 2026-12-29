@@ -291,6 +291,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		}
 		// A new control server: the device joins it with the key saved.
 		s.tailnetServerChanged(context.WithoutCancel(ctx), a.Org, old, snap)
+		s.tailnetStatesRepaired(context.WithoutCancel(ctx), a.Org, req.Values)
 		out, applyErr := s.applyGroup(context.WithoutCancel(ctx), a.Org, g, keys, old, snap, false)
 		res.Effects, res.Warnings = out.effects, out.warnings
 		if applyErr != nil {
