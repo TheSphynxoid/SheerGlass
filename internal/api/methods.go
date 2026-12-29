@@ -172,7 +172,7 @@ var methodTable = map[string]methodDecl{
 	"ImportStatus":       {check: recordCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Env":                {check: appCheck(authz.EnvRead), risk: notRisky, reads: true, member: true},
 	"Logs":               {check: appCheck(authz.LogsRead), risk: notRisky, reads: true, member: true},
-	"RunOutput":          {check: recordCheck(authz.LogsRead), risk: notRisky, reads: true, member: true}, // and secrets.read when the run was given secrets
+	"RunOutput":          {check: recordCheck(authz.AppRead), risk: notRisky, reads: true, member: true}, // and logs.read on the run's app (db.read for a query run as the read-only role), secrets.read when the run was given secrets
 	"Audit":              {check: filterCheck(authz.AuditRead), risk: notRisky, reads: true, member: true},
 	"VerifyAudit":        {check: orgCheck(authz.AuditRead), risk: notRisky, reads: true}, // walks the whole chain
 

@@ -185,8 +185,9 @@ type AppActions struct {
 	// out (secrets.read on the app).
 	CanImport, NodeSources, CanCopy bool
 	// CanReveal offers showing a secret's value and downloading them all
-	// (secrets.read on the app); CanQuery a read-only query box on each
-	// postgres resource (db.read on the app), and CanQueryWrite its tick to
+	// (secrets.read on the app), and with it a query runs as the owner;
+	// CanQuery a read-only query box on each postgres resource (db.read on
+	// the app), and CanQueryWrite its tick to
 	// let the query write (secrets.read and deploy on the app). All need a
 	// recent proof of the person: ProvedUntil is when this session's ends
 	// ("15:04"), "" when it has none now.

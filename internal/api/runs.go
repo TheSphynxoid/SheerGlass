@@ -100,7 +100,9 @@ func runRecordErr(err error) error {
 }
 
 // canReadRunOutput admits who may read run r's output (which may print the
-// run's env): logs.read on its app, and secrets.read too when r's env held
+// run's env): db.read on its app for a query run as the read-only role
+// (readerQuery), whatever else is held; for any other, logs.read on its
+// app, and secrets.read too when r's env held
 // a secret: secrets the run was given, or its service's own (its
 // secrets, and env from a secret or a resource's secret output), which
 // every run of the service carries. Output that needs secrets.read needs,
@@ -108,6 +110,17 @@ func runRecordErr(err error) error {
 // secret's value does. Membership of the org is checked on top of it
 // (memberOnly).
 func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) error {
+	if readerQuery(r) {
+		// What the read-only role read is db.read's, logs.read or not.
+		if err := s.can(ctx, a, authz.DBRead, r.App); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) && se.Kind == KindForbidden {
+				return serviceErr(KindForbidden, "this run's output is a database's content: reading it needs the %s permission", authz.DBRead)
+			}
+			return runRecordErr(err)
+		}
+		return s.needProof(ctx, a)
+	}
 	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
 		return runRecordErr(err)
 	}
@@ -806,14 +819,17 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 // finished; a wait that runs out sweeps lost runs first, so a follower of a
 // lost run sees it done. An unknown id is KindNotFound.
 func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
-	if err := s.canAny(ctx, a, authz.LogsRead); err != nil {
-		return RunOutput{}, err
+	// logs.read reads a run's output; db.read alone reads only that of a
+	// query run as the read-only role (canReadRunOutput), which it starts.
+	logsErr := s.canAny(ctx, a, authz.LogsRead)
+	if logsErr != nil && s.canAny(ctx, a, authz.DBRead) != nil {
+		return RunOutput{}, logsErr
 	}
 	if err := s.requireMember(a.with(ctx), a, "RunOutput"); err != nil {
 		return RunOutput{}, err
 	}
 	org := a.Org
-	sc, err := s.scope(ctx, a, authz.LogsRead)
+	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return RunOutput{}, err
 	}

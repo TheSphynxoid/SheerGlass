@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -337,8 +338,7 @@ func TestDBReadSameRoleAfterMove(t *testing.T) {
 	if moved, _ := readerOf(t, r.fixture, r.acme.ID, "perline"); moved != role {
 		t.Errorf("the role after the move %q, before %q", moved, role)
 	}
-	olga := Actor{Org: r.acme.ID, Name: "olga", Account: r.olga.ID, Access: testAccess(r.acme.ID, r.olga.ID, RoleOwner), Source: "cli"}
-	info, err := r.svc.DBQuery(ctx, olga, "perline", DBQueryRequest{SQL: "select 1"})
+	info, err := r.svc.DBQuery(ctx, memberActor(t, r.st, r.acme.ID, "dov", RoleDeployer), "perline", DBQueryRequest{SQL: "select 1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestDBReaderSecretRefusedByEverySecretsRoute(t *testing.T) {
 	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.owner.DBQuery(ctx, "galerie", DBQueryRequest{SQL: "select 1"}); err != nil {
+	if _, err := f.srv.Service().DBQuery(ctx, memberActor(t, f.st, org, "dep", RoleDeployer), "galerie", DBQueryRequest{SQL: "select 1"}); err != nil {
 		t.Fatal(err)
 	}
 	_, name := readerOf(t, f, org, "galerie")
@@ -407,5 +407,130 @@ func TestDBReaderSecretRefusedByEverySecretsRoute(t *testing.T) {
 	}
 	if _, err := f.vault.Resolve(ctx, allApps(f.st, org), "galerie", "COPY"); err == nil {
 		t.Error("a pipe copied the role's password into an app's secret")
+	}
+}
+
+// A token of the db.read scope alone (v0.20.6, the owner's ruling) reads
+// the app's database through its read-only role, and follows its own query:
+// the run, its SQL and its output. It reads nothing else of the app's
+// output: not its logs, not another run's, not an owner's query's.
+func TestDBReadTokenReadsItsQueryNotTheLogs(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	dep := putMember(t, f.st, org, "dep", RoleDeployer, false)
+	tok := putToken(t, f.st, org, dep.ID, kindPersonal, "laptop", []string{"db.read"}, time.Time{})
+	if code, _, out := f.call(t, tok, "GET", "/v1/apps/galerie/logs", "", nil); code != http.StatusForbidden {
+		t.Errorf("the db.read token's read of the app's logs = %d %s, want refused", code, out)
+	}
+	code, _, out := f.call(t, tok, "POST", "/v1/apps/galerie/db/query", `{"sql":"select 1 -- marker-sql-17"}`, nil)
+	var info RunInfo
+	if code != http.StatusOK || json.Unmarshal([]byte(out), &info) != nil {
+		t.Fatalf("the db.read token's query = %d %s", code, out)
+	}
+	role, _ := readerOf(t, f, org, "galerie")
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.PendingEnv["PGUSER"] != role {
+		t.Errorf("the db.read token's query runs as %q, want %q", row.PendingEnv["PGUSER"], role)
+	}
+	code, _, out = f.call(t, tok, "GET", "/v1/runs/"+info.ID, "", nil)
+	var got RunInfo
+	if code != http.StatusOK || json.Unmarshal([]byte(out), &got) != nil || got.QueryFingerprint == "" || !strings.Contains(strings.Join(got.Command, " "), querySQLEnv) {
+		t.Errorf("the db.read token's view of its query = %d %s", code, out)
+	}
+	if code, _, out := f.call(t, tok, "GET", "/v1/runs/"+info.ID+"/output", "", nil); code != http.StatusOK {
+		t.Errorf("the db.read token's read of its query's output = %d %s", code, out)
+	}
+	other, err := f.owner.StartRun(ctx, "galerie", migrateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, err := f.owner.DBQuery(ctx, "galerie", DBQueryRequest{SQL: "select 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{other.ID, owners.ID} {
+		if code, _, out := f.call(t, tok, "GET", "/v1/runs/"+id+"/output", "", nil); code != http.StatusForbidden {
+			t.Errorf("the db.read token's read of run %s's output = %d %s, want refused", id, code, out)
+		}
+	}
+}
+
+// A token of read and secrets could not query in v0.20.5 (the query needed
+// deploy too), and it still can't: it is refused before anything runs, and
+// nothing is audited as a query.
+func TestDBReadSecretsTokenRefusedAsBefore(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	ann := putMember(t, f.st, org, "ann", RoleOwner, false)
+	tok := putToken(t, f.st, org, ann.ID, kindPersonal, "ci", []string{"read", "secrets"}, time.Time{})
+	code, _, out := f.call(t, tok, "POST", "/v1/apps/galerie/db/query", `{"sql":"select 1"}`, nil)
+	if code != http.StatusForbidden || strings.Contains(out, "approval_id") {
+		t.Errorf("the read,secrets token's query = %d %s, want refused", code, out)
+	}
+	if runs, err := allApps(f.st, org).Runs(ctx, "galerie", "", 0); err != nil || len(runs) != 0 {
+		t.Errorf("runs after the refusal %d, %v", len(runs), err)
+	}
+	for _, e := range f.auditActions(t) {
+		if e.Action == "db.query" {
+			t.Errorf("a refused query audited: %+v", e)
+		}
+	}
+}
+
+// Whoever holds secrets.read queries as in v0.20.5 (the owner's ruling for
+// a patch): as the database's owner, read-only by default, on every
+// postgres. No read-only role is made for it, and its run's output is
+// secrets.read's.
+func TestDBQueryWithSecretsReadKeepsTheOwnersPath(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	_, vaultName := readerOf(t, f, org, "galerie")
+	for _, a := range []Actor{memberActor(t, f.st, org, "ann", RoleOwner), memberActor(t, f.st, org, "ada", RoleAdmin)} {
+		info, err := svc.DBQuery(ctx, a, "galerie", DBQueryRequest{SQL: "select 1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, _ := allApps(f.st, org).Run(ctx, info.ID)
+		env := row.PendingEnv
+		if env["PGUSER"] != "galerie" || !strings.Contains(env["PGOPTIONS"], readOnlyOptions) || env[queryReaderEnv] != "" || env[querySetupEnv] != "" {
+			t.Errorf("%s's read-only query runs as %q with %v", a.Name, env["PGUSER"], slices.Sorted(mapKeys(env)))
+		}
+		if info.QueryNeeds != string(authz.SecretsRead) {
+			t.Errorf("%s's query's output needs %q", a.Name, info.QueryNeeds)
+		}
+	}
+	if _, err := f.vault.Resolve(ctx, allApps(f.st, org), postgres.ReaderApp, vaultName); err == nil {
+		t.Error("a read-only role's password was made for whoever holds secrets.read")
+	}
+}
+
+// How a held query runs is told in the audit log from the rule's words
+// before the SQL, never from the SQL: SQL that says it runs as the
+// read-only role does not make an owner's query read so.
+func TestAuditedQueryWordsNotFromTheSQL(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	sql := "select 1 -- " + readerWords
+	body := DBQueryRequest{SQL: sql}
+	doc, _ := json.Marshal(map[string]any{"path": map[string]string{"app": "galerie"}, "body": body})
+	for _, reader := range []bool{false, true} {
+		h := store.ApprovalHold{OrgID: org, Method: "DBQuery", MaskedRequest: doc,
+			Summary: holdSummary(Risk{Summary: querySummary("galerie", body, reader, codeUpTo(sql, maxCodeImage))})}
+		got, err := f.srv.Service().auditedQuery(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(got, readerWords) != reader {
+			t.Errorf("held as the read-only role's %v, audited as %q", reader, got)
+		}
 	}
 }

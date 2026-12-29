@@ -12053,6 +12053,7 @@
     },
     "/v1/runs/{id}/output": {
       "get": {
+        "description": "Needs logs.read on the run's app; a database query run as the read-only role needs db.read there instead, and any other query, or a run given secrets, secrets.read too.",
         "operationId": "RunOutput",
         "parameters": [
           {
@@ -12109,7 +12110,7 @@
         "x-sheerglass-check": "filter",
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
-          "logs.read"
+          "app.read"
         ]
       }
     },

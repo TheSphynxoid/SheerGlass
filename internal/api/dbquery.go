@@ -36,14 +36,14 @@ const maxQuerySQL = 64 << 10
 
 // readOnlyOptions is in the PGOPTIONS of a query without Write: every
 // transaction it begins is read-only. It keeps a mistake from writing; SQL
-// that sets it back can still write as the owner (postgres 13 and older, for
-// whoever holds secrets.read), so an agent's query is held whatever it says
-// (dbQueryRule). On postgres 14 and newer such a query runs as the
-// database's read-only role (readerSetup), which reads and nothing more.
+// that sets it back can still write as the owner (whoever holds
+// secrets.read queries as the owner), so an agent's query is held whatever
+// it says (dbQueryRule). Whoever has only db.read queries as the database's
+// read-only role (readerSetup), which reads and nothing more.
 const readOnlyOptions = "-c default_transaction_read_only=on"
 
 // readerMinPostgres is the oldest postgres a query runs as the read-only
-// role in: an older one's query needs secrets.read and runs as the owner.
+// role in: an older one's query needs secrets.read, and runs as the owner.
 const readerMinPostgres = 14
 
 // quietOptions keep a query's session out of the database's own log, which
@@ -123,8 +123,8 @@ const (
 
 // readerQuery reports whether r is a database query that ran as the
 // read-only role: what db.read may read. Any other query (one that may
-// write, one from before v0.20.6, one of postgres 13 and older) ran as the
-// owner: what secrets.read may read.
+// write, one from before v0.20.6, one of whoever holds secrets.read) ran as
+// the owner: what secrets.read may read.
 func readerQuery(r store.Run) bool {
 	return r.QueryFP != "" && slices.Contains(r.EnvNames, queryReaderEnv)
 }
@@ -347,13 +347,13 @@ func (s *Service) sqlFingerprint(ctx context.Context, org, appID, sql string) (s
 // (StartRun's machinery) of the resource's own postgres image, beside a
 // service that uses it, on its networks and with nothing else of it: none
 // of its env, none of its mounts. A query without Write needs db.read on
-// the app and, on postgres 14 and newer, runs as the database's read-only
-// role (readerSetup, readerScript), which the owner makes ready first in the
-// same run: the role's password is SheerGlass's, kept in the vault's
-// pseudo-app (readerPassword). On older postgres it needs secrets.read too
-// and runs as the owner, read-only by default (readOnlyOptions), which SQL
-// can lift. A query with Write needs secrets.read and deploy too and runs as
-// the owner. The passwords come as variables of the run, never in its
+// the app. Whoever lacks secrets.read runs it, on postgres 14 and newer
+// only, as the database's read-only role (readerSetup, readerScript), which
+// the owner makes ready first in the same run: the role's password is
+// SheerGlass's, kept in the vault's pseudo-app (readerPassword). Whoever
+// holds secrets.read runs it as the owner, read-only by default
+// (readOnlyOptions), which SQL can lift, as in v0.20.5 (queryAsReader). A
+// query with Write needs secrets.read and deploy too and runs as the owner. The passwords come as variables of the run, never in its
 // command or recorded env names; the session logs nothing of its SQL, and
 // its statements end before the run's timeout (queryOptions). From a web
 // session it needs a recent proof of its person (needProof). The SQL waits
@@ -401,11 +401,9 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 	if err != nil {
 		return RunInfo{}, err
 	}
-	reader := !req.Write && pgMajor(res.Postgres) >= readerMinPostgres
-	if !req.Write && !reader {
-		if err := s.oldPostgresQuery(ctx, a, app, res.Postgres); err != nil {
-			return RunInfo{}, err
-		}
+	reader, err := s.queryAsReader(ctx, a, app, req.Write, res.Postgres)
+	if err != nil {
+		return RunInfo{}, err
 	}
 	id, err := sc.AppData(ctx, app)
 	if err != nil {
@@ -465,15 +463,28 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 	}})
 }
 
-// oldPostgresQuery refuses a's read-only query of app, whose postgres is
-// version (older than readerMinPostgres): such a query runs as the owner, so
-// it needs secrets.read, and db.read alone is told why.
-func (s *Service) oldPostgresQuery(ctx context.Context, a Actor, app, version string) error {
-	err := s.can(ctx, a, authz.SecretsRead, app)
-	if se := (*ServiceError)(nil); errors.As(err, &se) && se.Kind == KindForbidden {
-		return serviceErr(KindForbidden, "this database runs postgres %s; a query with only db.read needs postgres %d or newer", version, readerMinPostgres)
+// queryAsReader reports whether a's query of app, whose postgres is
+// version, runs as the database's read-only role: a read-only query of
+// whoever lacks secrets.read. Whoever holds it queries as in v0.20.5, as the
+// owner, read-only by default (the owner's ruling for a patch): it reads
+// the owner's password anyway. A read-only query without secrets.read of
+// postgres older than readerMinPostgres is refused, saying why. The caller
+// checked db.read on app already.
+func (s *Service) queryAsReader(ctx context.Context, a Actor, app string, write bool, version string) (bool, error) {
+	if write {
+		return false, nil
 	}
-	return err
+	err := s.can(ctx, a, authz.SecretsRead, app)
+	if err == nil {
+		return false, nil
+	}
+	if se := (*ServiceError)(nil); !errors.As(err, &se) || se.Kind != KindForbidden {
+		return false, err
+	}
+	if pgMajor(version) < readerMinPostgres {
+		return false, serviceErr(KindForbidden, "this database runs postgres %s; a query with only db.read needs postgres %d or newer", version, readerMinPostgres)
+	}
+	return true, nil
 }
 
 // readerPassword is the password of the read-only role of resource rn of
@@ -532,14 +543,12 @@ func dbQueryRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ris
 		}
 	}
 	reader := false
-	if !body.Write {
-		if version, ok := s.queryVersion(ctx, a, app, body.Resource); ok {
-			if reader = pgMajor(version) >= readerMinPostgres; !reader {
-				if err := s.oldPostgresQuery(ctx, a, app, version); err != nil {
-					return Risk{}, err
-				}
-			}
+	if version, ok := s.queryVersion(ctx, a, app, body.Resource); ok {
+		r, err := s.queryAsReader(ctx, a, app, body.Write, version)
+		if err != nil {
+			return Risk{}, err
 		}
+		reader = r
 	}
 	return Risk{Risky: true, Summary: querySummary(app, body, reader, codeUpTo(body.SQL, maxCodeImage))}, nil
 }
@@ -563,8 +572,13 @@ func (s *Service) queryVersion(ctx context.Context, a Actor, app, resource strin
 	return res.Postgres, true
 }
 
-// readerWords is how a summary says a query runs as the read-only role.
-const readerWords = "read-only, as a role that can only read,"
+// readerWords is how a summary says a query runs as the read-only role;
+// readerSummaryStart is how such a summary begins, before anything of the
+// request.
+const (
+	readerWords        = "read-only, as a role that can only read,"
+	readerSummaryStart = "run SQL " + readerWords + " in the database of "
+)
 
 // querySummary is what an agent's query does, with sql as it is shown;
 // reader is whether it runs as the read-only role.

@@ -81,7 +81,7 @@ var scopeHint = map[api.Scope]string{
 	api.ScopeDeploy:  "deploy and redeploy apps, set their environment",
 	api.ScopeWrite:   "change the organisation's apps and settings",
 	api.ScopeSecrets: "set and reveal secrets",
-	api.ScopeDBRead:  "read an app's database, as a role that can only read; no secrets",
+	api.ScopeDBRead:  "read an app's database, as a role that can only read, and its own queries' output; no logs, no secrets",
 	api.ScopeAdmin:   "everything your role allows",
 }
 
