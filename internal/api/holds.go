@@ -331,11 +331,18 @@ func (s *Server) holdAppID(ctx context.Context, a Actor, req HeldRequest) (strin
 	return id, err
 }
 
-// holdAllowed reports whether p may still do method on the app with id
-// appID ("" at organisation scope) in org: the permission the method needs
-// (MethodPerms), on the app for a method that acts on one. A method that
-// needs only membership needs nothing more here.
-func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID string) bool {
+// holdAllowed reports whether p may still do hold h's method on its app
+// (h.AppID, "" at organisation scope) in org: the permission the method
+// needs (MethodPerms), on the app for a method that acts on one, and what
+// the held request needs beyond it (heldNeeds). A method that needs only
+// membership needs nothing more here.
+func holdAllowed(ctx context.Context, p authz.Principal, org string, h store.ApprovalHold) bool {
+	method, appID := h.Method, h.AppID
+	for _, perm := range heldNeeds(h) {
+		if !authorizer.Can(ctx, authz.Request{Principal: p, Permission: perm, Org: org, App: appID}).Allow {
+			return false
+		}
+	}
 	c, ok := MethodPerms[method]
 	if !ok {
 		return false
@@ -348,6 +355,23 @@ func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID stri
 		app = appID
 	}
 	return authorizer.Can(ctx, authz.Request{Principal: p, Permission: c.Perm, Org: org, App: app}).Allow
+}
+
+// heldNeeds is what held request h needs on its app beyond its method's
+// permission: a query that may write needs secrets.read and deploy (DBQuery).
+// A request that can't be read needs them too.
+func heldNeeds(h store.ApprovalHold) []authz.Permission {
+	if h.Method != "DBQuery" {
+		return nil
+	}
+	var doc struct {
+		Body json.RawMessage `json:"body"`
+	}
+	var body DBQueryRequest
+	if json.Unmarshal(h.MaskedRequest, &doc) == nil && json.Unmarshal(doc.Body, &body) == nil && !body.Write {
+		return nil
+	}
+	return []authz.Permission{authz.SecretsRead, authz.Deploy}
 }
 
 // useTicket spends the ticket id for the request just judged. The hold
@@ -391,7 +415,7 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 			return err
 		}
 		access.Agent = true
-		if !holdAllowed(ctx, access, p.org, method, appID) {
+		if !holdAllowed(ctx, access, p.org, h) {
 			return store.ErrTicketRefused
 		}
 		if _, err := tx.UseTicket(ctx, id, hash, now); err != nil {
@@ -767,7 +791,7 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 			if err != nil {
 				return err
 			}
-			if !holdAllowed(ctx, p, a.Org, h.Method, h.AppID) {
+			if !holdAllowed(ctx, p, a.Org, h) {
 				return errHoldNotAllowed
 			}
 		}

@@ -174,7 +174,7 @@ var methodTable = map[string]methodDecl{
 	"ImportStatus":       {check: recordCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Env":                {check: appCheck(authz.EnvRead), risk: notRisky, reads: true, member: true},
 	"Logs":               {check: appCheck(authz.LogsRead), risk: notRisky, reads: true, member: true},
-	"RunOutput":          {check: recordCheck(authz.LogsRead), risk: notRisky, reads: true, member: true}, // and secrets.read when the run was given secrets
+	"RunOutput":          {check: recordCheck(authz.AppRead), risk: notRisky, reads: true, member: true}, // and logs.read on the run's app (db.read for a query run as the read-only role), secrets.read when the run was given secrets
 	"Audit":              {check: filterCheck(authz.AuditRead), risk: notRisky, reads: true, member: true},
 	"VerifyAudit":        {check: orgCheck(authz.AuditRead), risk: notRisky, reads: true}, // walks the whole chain
 
@@ -219,7 +219,7 @@ var methodTable = map[string]methodDecl{
 	// is the agent's route, which only ever holds.
 	"RevealSecret":  {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
 	"ExportSecrets": {check: appCheck(authz.SecretsRead), risk: exportRule, member: true},
-	"DBQuery":       {check: appCheck(authz.SecretsRead), risk: dbQueryRule, member: true},
+	"DBQuery":       {check: appCheck(authz.DBRead), risk: dbQueryRule, member: true},           // and secrets.read and deploy for one that may write
 	"CopyOut":       {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
 	"SetSecret":     {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	// What a secret's deletion does, and the deletion, which names that plan.

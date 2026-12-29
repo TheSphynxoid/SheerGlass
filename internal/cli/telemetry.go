@@ -44,6 +44,12 @@ func (c *CLI) logs(ctx context.Context, args []string) error {
 		// those of a refusal; only the sentence is the CLI's own.
 		refused := *ae
 		refused.Message = "your role can't read logs: a viewer doesn't, as an app's logs can carry its secrets; ask for the deployer role if you need them"
+		if c.agent {
+			// An agent's access is its scopes within the person's role:
+			// db.read alone reads no logs, whatever the role.
+			refused.Message = "this agent's access can't read logs: its scopes don't give logs.read (db.read doesn't). " +
+				"If the person's role reads logs, they can sign it in again with `sheerglass login --agent --scope read`"
+		}
 		return &refused
 	}
 	if err != nil {

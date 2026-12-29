@@ -145,9 +145,11 @@ var systemScopeCallers = map[string]string{
 
 	// The scheduler and the node ring act for the spec's author.
 	"Service.JobTick":             "the scheduler fires every app's jobs",
-	"Service.startRun":            "a scheduled run acts for the spec's author (TriggerSchedule); a person's run uses their scope",
+	"Service.startRun":            "a scheduled run acts for the spec's author (TriggerSchedule), and SheerGlass's own run that ends a read-only role's sessions (endReaderSessions) for nobody; a person's run uses their scope",
+	"Service.startReaderEnd":      "the run that ends a read-only role's sessions after its query's run was stopped or timed out is SheerGlass's, for no caller: it reads the app's spec and data identity",
 	"Service.serviceHoldsSecrets": "reads one app's spec and overrides, by name only, to guard a run's output; its caller already holds logs.read on that app",
 	"Service.nodeRuns":            "a node's fetch first finishes every app's lost runs (the sweep is SheerGlass's, not the node's)",
+	"Service.readerPassword":      "a database's read-only role's password is kept in the vault's pseudo-app _dbread, which only an all-apps handle reaches; DBQuery checks the caller on the app first",
 	"Service.prepareRun":          "a node's run is prepared from its app's spec, whoever queued it",
 	"Server.track":                "a node's report settles the deployments of every app placed on it, in every organisation the node is granted to",
 	"Service.keyRotations":        "a node's key is the box's: its rotations are in the platform log, read for the organisation's own nodes' warning",

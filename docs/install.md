@@ -628,17 +628,24 @@ Create `sheerglass/cli.yaml` in your user config directory (`~/.config` on
 Linux, `%AppData%` on Windows):
 
 ```yaml
-server: http://<tailscale-ip>:7700
+server: https://<tailscale-ip>:7700
 token_file: <path-only-you-can-read>
 ```
 
-Then accept the invite from `/etc/sheerglass/invite`:
+The address is `https://`: since v0.20.0 the CLI speaks plain `http://` only
+to this machine (`localhost`, `127.0.0.1`, `[::1]`), so the box's own
+address is refused over `http://` even on the box. The private listener's
+certificate is pinned, not checked against a certificate authority: read its
+pin on the box with `sudo -u sheerglass sheerglassd tls fingerprint` (see
+"TLS on the private listener"). Then accept the invite from
+`/etc/sheerglass/invite` with that pin, which is saved in `cli.yaml`:
 
 ```sh
-sheerglass accept-invite <code>
+sheerglass accept-invite <code> --pin sha256:<64 hex>
 ```
 
-It asks for an account name and a password (twice), prints the
+It asks for an account name (`owner`, `sheerglass`, `system`, `box`,
+`anonymous`, `operator` and `root` are reserved) and a password (twice), prints the
 authenticator URI once and asks for a code from it, then signs in and
 writes a 12-hour token to `token_file`. Later, `sheerglass login` signs in
 again, and `sheerglass org use <slug>` moves that sign-in to another of your
@@ -871,10 +878,12 @@ It doesn't cover:
 
 A query's own session logs none of its SQL, and its statements end before the
 run's timeout, or when the run is stopped (postgres 14 and newer), unless its
-SQL sets those options otherwise, which a superuser's may; what other
-sessions and the server log can still name a statement (a deadlock's report, a
-crashed process), and a commit that went through before stays (see "Query a
-database" in docs/agents.md).
+SQL sets the time otherwise (the read-only role may not change what is
+logged; the owner, who runs a query that may write, may change both); what
+other sessions and the server log can still name a statement (a deadlock's
+report, a crashed process), and a commit that went through before stays (see
+"Reaching an app's database and secrets" below, and "Query a database" in
+docs/agents.md).
 
 Each value shown, download and query is in the audit log, by name (a query by
 a fingerprint of its SQL), never with a value.
@@ -1048,11 +1057,125 @@ off; the web UI and the upgrade health checks work over TLS (the browser
 must trust the certificate or be told to proceed). The self-backup does not
 include the key, so a box rebuilt from backup gets a new pin.
 
+### Reaching an app's database and secrets
+
+Two permissions on an app lead into what it keeps (v0.20.6 on):
+
+- `db.read` reads its database: a read-only query, `sheerglass db query
+  <app> -- "SQL"`, or the **Query…** box in a database's Actions on the
+  app's Resources page, without the **Let it write** tick. Owners, admins and
+  deployers hold it; viewers do not.
+- `secrets.read` reads its secrets: showing one (`sheerglass secret reveal`,
+  **Show** on its Env page), downloading them all as a `.env` file
+  (`sheerglass secret export`, **Download .env**), and a query that may write
+  (`--write`, **Let it write**), which needs `deploy` too. Changing a secret
+  needs `secrets.write`. Owners and admins hold both; deployers and viewers
+  do not.
+
+Whoever holds `secrets.read` and `deploy` queries as the database's owner, a
+superuser, read-only by default (which its SQL can turn off), as before
+v0.20.6. A read-only query of whoever holds `db.read` without both (a
+deployer, a `db.read` token or agent, a token without `deploy`) runs as the database's **read-only
+role**, on postgres 14 and newer: a role SheerGlass makes in the database
+the first time one is asked for, named `sg_read_<data>_<hash>` after the
+app's data (a rename or a move keeps it). Before each such query, the
+database's owner sets the role up again in the same throwaway container: a
+login with SheerGlass's own password for it, no superuser or other power, a
+member of no role, the owner of nothing (its large objects and temporary
+objects removed, never handed to another role), no right of its own but
+`SELECT`,
+at most 3 sessions at once, read-only transactions, a `search_path` of
+`pg_catalog, public`, a `temp_file_limit` of 1GB (which it can't lift), a
+60-second `idle_session_timeout`, nothing of its sessions in the server's
+log, and `SELECT` on the tables, views and sequences of every schema that is
+not postgres's own. It reads the app's data and nothing more: not the
+server's files or programs, not another role's rights, not `pg_authid` (the
+passwords' catalog), and it writes, creates and alters nothing, even with
+read-only transactions turned off. What was done to it in between (a changed
+password, a role or a right granted to it) is undone by the next query. Its
+password is kept in the vault, apart from the app's secrets: no list,
+export, show, copy or deletion of a secret reaches it, it goes with the app
+when the app is removed or moved, and it is set with its SCRAM verifier, so
+it is in no statement, log or answer. The grants show in the database
+(`\dp`) and in a `pg_dump` of it; a restore with `--no-acl`, as SheerGlass's
+own are, leaves them out.
+
+Its sessions end with its run. When psql ends, or the run is stopped, the
+run ends the role's sessions from its own container, as the owner; when a
+run was stopped or timed out (its container may have been killed
+before it could), SheerGlass starts a short run of its own, audited as
+`db.query.end`, that ends every session of the role; and a read-only query
+that starts when no other of the app is under way ends what is left. A
+session that turns its own statement timeout off still holds what it took
+(a lock, a snapshot, temporary tables) only as long as its run.
+
+The read-only role holds what every role (`PUBLIC`) holds in the database,
+so a database where `PUBLIC` may do more than read is refused for such a
+query, with one sentence that says what to change, as the owner, first:
+
+- create in a schema (postgres 14 lets every role create in schema
+  `public`): `sheerglass db query <app> --write -- "REVOKE CREATE ON SCHEMA
+  public FROM PUBLIC"`, the default from postgres 15 on;
+- a function that runs as its owner (`SECURITY DEFINER`) which every role
+  may run, or which a superuser owns outside postgres's own extensions (an
+  aggregate, a type or a cast reaches one without the right to run it):
+  `ALTER FUNCTION <the function> SECURITY INVOKER`;
+- run a function in a language that is not trusted (`plpython3u`,
+  `plperlu`, `pltclu`, or C outside postgres's own extensions): `REVOKE
+  EXECUTE ON FUNCTION <the function> FROM PUBLIC`;
+- an event trigger, whose function runs as its owner when the role makes a
+  temporary object: `DROP EVENT TRIGGER <the trigger>`;
+- an extension postgres does not ship (anything but its contrib and
+  `plpgsql`; PostGIS and pgvector too, which the resource's image does not
+  carry): `DROP EXTENSION <the extension>`;
+- write to a table or a sequence (`INSERT`, `UPDATE`, `DELETE` or `TRUNCATE`,
+  or a sequence's `USAGE` or `UPDATE`): `REVOKE INSERT, UPDATE, DELETE,
+  TRUNCATE ON <the table> FROM PUBLIC`.
+
+A session of the role that does not end, or anything it owns that is not
+temporary, is refused too: as the owner, `DROP OWNED BY <the read-only
+role>`. On postgres 13 and older a query with only `db.read` is refused ("this
+database runs postgres 13; a query with only db.read needs postgres 14 or
+newer"). A query that may write runs as the owner on every version.
+
+From a web session each of these needs the **15-minute proof** ("The proof
+of who you are" above): the sign-in or a code from your authenticator within
+the last 15 minutes. A token is never asked. Every value shown, download and
+query is in the audit log, a query by its SQL's fingerprint (`db.query`),
+never its text. A query's run as the read-only role, its command,
+fingerprint and output, is shown to whoever holds `db.read` on the app
+(`logs.read` or not); a query run as the owner, to whoever holds
+`secrets.read`; anyone else sees that it ran.
+
+`db.read` limits what a query shows, not what a deployer can do. A deployer
+can deploy code, and code the app runs reads the app's secrets (they are in
+its environment) and can print them to the logs a deployer reads: so
+"queries the database, never sees the passwords" holds against the
+`secret` commands and the Env page, not against a deployer who sets out to
+get them. Give the deployer role only to whoever may have the secrets. No
+built-in role queries without deploying (a viewer holds no `db.read`); a
+token or an agent's grant with the `db.read` scope alone does, for whoever
+holds the role.
+
+An **agent's** query is held for your approval whatever it asks, read-only or
+not. An agent signs in (`sheerglass login --agent`) and its approvals are
+shown only through the public entry ("Agent access" below): on a box with
+the private listener alone, no agent gets this access. Give an agent that only reads data the `db.read` scope (`sheerglass
+login --agent --scope db.read`) in place of `secrets`, which would let it
+reveal every password and token of the app: the scope carries `db.read` and
+`app.read` alone, so the agent follows its own queries (`runs logs`) and
+reads none of the app's logs. The approval page shows the SQL whole, as
+code, and whether it runs as the read-only role, as the owner read-only by
+default (an agent that holds `secrets.read` and `deploy`), or may write; approving needs
+`db.read` on the app, and `secrets.read` and `deploy` for one that may
+write. An agent without them is refused at once, never held. An agent's
+reveal or export of a secret is held (and needs `secrets.read`) as before.
+
 ## 11. Settings
 
 Platform settings are stored in the database, not in `sheerglassd.yaml`. Set
-them from the laptop with `sheerglass settings` (the UI arrives in a later
-release). A fresh install starts with every setting unset, and deploys refuse
+them from the laptop with `sheerglass settings`, or in the web UI's
+**Settings** page (`/settings`). A fresh install starts with every setting unset, and deploys refuse
 until `domain` and `registry` are set. One `set` saves one group;
 `--dry-run` shows what would change without saving it.
 

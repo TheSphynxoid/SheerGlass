@@ -160,6 +160,8 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Read-only, as the owner: whoever holds secrets.read queries as in
+	// v0.20.5 (TestDBQueryWithSecretsReadKeepsTheOwnersPath).
 	if !strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
 		row.PendingEnv["PGDATABASE"] != "galerie" || row.PendingEnv[querySQLEnv] != sql {
 		t.Errorf("env %v", row.PendingEnv)
@@ -188,8 +190,8 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row, _ := allApps(f.st, org).Run(ctx, info.ID); strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) {
-		t.Errorf("a query that may write is read-only: %v", row.PendingEnv)
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGUSER"] != "galerie" {
+		t.Errorf("a query that may write is read-only, or not the owner's: %v", row.PendingEnv)
 	}
 	for _, c := range []struct {
 		req    DBQueryRequest
@@ -207,24 +209,25 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	}
 }
 
-// Querying needs secrets.read on the app, beside what a run needs.
-func TestDBQueryNeedsSecretsRead(t *testing.T) {
+// A query that may write needs secrets.read on the app, beside db.read and
+// what a run needs; a read-only one needs db.read alone (TestDBReadQueryRunsAsTheReader).
+func TestDBQueryWriteNeedsSecretsRead(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
 	dep := putMember(t, f.st, org, "dep", RoleDeployer, false)
 	a := Actor{Org: org, Name: "dep", Account: dep.ID, Access: testAccess(org, dep.ID, RoleDeployer)}
-	if _, err := f.srv.Service().DBQuery(ctx, a, "galerie", DBQueryRequest{SQL: "select 1"}); err == nil || !strings.Contains(err.Error(), "secrets.read") {
-		t.Errorf("a deployer's query = %v, want secrets.read asked for", err)
+	if _, err := f.srv.Service().DBQuery(ctx, a, "galerie", DBQueryRequest{SQL: "select 1", Write: true}); err == nil || !strings.Contains(err.Error(), "secrets.read") {
+		t.Errorf("a deployer's query that may write = %v, want secrets.read asked for", err)
 	}
 	if _, err := f.srv.Service().ExportSecrets(ctx, a, "galerie"); err == nil || !strings.Contains(err.Error(), "secrets.read") {
 		t.Errorf("a deployer's export = %v, want secrets.read asked for", err)
 	}
 }
 
-// A query's output is the database's content: a deployer without
-// secrets.read sees that the run exists and its state, not its output,
-// command or fingerprint; whoever holds secrets.read sees the fingerprint,
-// never the SQL.
+// A query's output is the database's content: of one run as the owner, a
+// deployer without secrets.read sees that the run exists and its state, not
+// its output, command or fingerprint; whoever holds secrets.read sees the
+// fingerprint, never the SQL.
 func TestDBQueryOutputNeedsSecretsRead(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
@@ -428,11 +431,18 @@ func TestDBQuerySessionOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts := row.PendingEnv["PGOPTIONS"]
-		for _, w := range append(c.want, "-c log_statement=none", "-c log_min_error_statement=panic", "-c log_min_messages=panic",
-			"-c log_min_duration_statement=-1", "-c client_connection_check_interval=1000") {
+		// The owner's queries run as the owner, whose session sets the log
+		// settings itself (the read-only role's: TestDBReadQueryRunsAsTheReader).
+		opts, quiet := row.PendingEnv["PGOPTIONS"], row.PendingEnv["PGOPTIONS"]
+		for _, w := range append(c.want, "-c client_connection_check_interval=1000") {
 			if !strings.Contains(opts, w) {
 				t.Errorf("%+v: PGOPTIONS %q lack %q", c.req, opts, w)
+			}
+		}
+		for _, w := range []string{"-c log_statement=none", "-c log_min_error_statement=panic", "-c log_min_messages=panic",
+			"-c log_min_duration_statement=-1", "-c statement_timeout="} {
+			if !strings.Contains(quiet, w) {
+				t.Errorf("%+v: the owner's PGOPTIONS %q lack %q", c.req, quiet, w)
 			}
 		}
 		for _, n := range c.not {

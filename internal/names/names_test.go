@@ -2,6 +2,7 @@ package names
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -132,5 +133,24 @@ func TestTailnetStateNames(t *testing.T) {
 		if IsTailnetState(name) != want {
 			t.Errorf("IsTailnetState(%q) = %v", name, !want)
 		}
+	}
+}
+
+// A database's read-only role is named after the app's data identity, so a
+// rename or a move keeps it: a postgres name of lower-case letters, digits
+// and underscores, at most 63 bytes, never the owner's (the data name).
+func TestDBReaderName(t *testing.T) {
+	got := DBReader("org-1", "galerie")
+	if got != DBReader("org-1", "galerie") || got == DBReader("org-2", "galerie") || got == DBReader("org-1", "perline") {
+		t.Errorf("DBReader is not one name per data identity: %q", got)
+	}
+	long := DBReader("org-1", "a-very-long-app-name-of-31-char")
+	for _, n := range []string{got, long} {
+		if len(n) > 63 || n == "galerie" || !strings.HasPrefix(n, "sg_read_") || strings.Trim(n, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+			t.Errorf("DBReader = %q: not a plain postgres name of SheerGlass's", n)
+		}
+	}
+	if !strings.HasPrefix(got, "sg_read_galerie_") {
+		t.Errorf("DBReader = %q, want it to name the data", got)
 	}
 }

@@ -3505,10 +3505,13 @@
             "type": "integer"
           },
           "query": {
-            "description": "Query marks a run of `db query`: its output is the database's content. QueryFingerprint is the keyed fingerprint of its SQL (the audit's sql_fp), never the SQL; it, the command and the output's length are shown only to whoever holds secrets.read on the app.",
+            "description": "Query marks a run of `db query`: its output is the database's content. QueryFingerprint is the keyed fingerprint of its SQL (the audit's sql_fp), never the SQL; it, the command and the output's length are shown only to whoever holds QueryNeeds on the app: db.read for a query that ran as the database's read-only role, secrets.read for any other.",
             "type": "boolean"
           },
           "query_fingerprint": {
+            "type": "string"
+          },
+          "query_needs": {
             "type": "string"
           },
           "secret_names": {
@@ -6365,6 +6368,7 @@
     },
     "/v1/apps/{app}/db/query": {
       "post": {
+        "description": "Read-only needs db.read and runs as the database's read-only role (postgres 14 and newer; older needs secrets.read and runs as its owner). With write it needs secrets.read and deploy too and runs as the owner.",
         "operationId": "DBQuery",
         "parameters": [
           {
@@ -6415,8 +6419,7 @@
         "x-sheerglass-check": "app",
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
-          "deploy",
-          "secrets.read"
+          "db.read"
         ]
       }
     },
@@ -12657,6 +12660,7 @@
     },
     "/v1/runs/{id}/output": {
       "get": {
+        "description": "Needs logs.read on the run's app; a database query run as the read-only role needs db.read there instead, and any other query, or a run given secrets, secrets.read too.",
         "operationId": "RunOutput",
         "parameters": [
           {
@@ -12713,7 +12717,7 @@
         "x-sheerglass-check": "filter",
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
-          "logs.read"
+          "app.read"
         ]
       }
     },

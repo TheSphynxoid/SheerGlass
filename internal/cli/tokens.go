@@ -69,7 +69,7 @@ func (c *CLI) tokensCreate(ctx context.Context, args []string) error {
 	f := c.newFlags("tokens create", "tokens create --name N --scope S... [--app A]... [--integration] [--expires D]")
 	name := f.String("name", "", "the token's name")
 	var scopes, apps listFlags
-	f.Var(&scopes, "scope", "read, deploy, write, secrets, builds or admin (repeatable)")
+	f.Var(&scopes, "scope", "read, deploy, write, secrets, db.read, builds or admin (repeatable)")
 	f.Var(&apps, "app", "limit the token to this app (repeatable; default: every app your access reaches)")
 	integration := f.Bool("integration", false, "a token of the organisation, linked to no account (owners and admins)")
 	expires := f.Duration("expires", 0, "expire after this long, e.g. 720h (default: never)")

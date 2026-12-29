@@ -243,7 +243,7 @@ func (u *UI) runProps(r *http.Request, q *request, app, id string) (pages.AppPro
 		data = data[:completeUTF8(data)]
 	}
 	v := &pages.RunView{RunRow: runRow(app, info), Command: strings.Join(info.Command, " "), Image: info.Image,
-		EnvNames: info.EnvNames, SecretNames: info.SecretNames, Query: info.Query, QueryFingerprint: info.QueryFingerprint, Hidden: hidden, ProofNeeded: proof,
+		EnvNames: info.EnvNames, SecretNames: info.SecretNames, Query: info.Query, QueryFingerprint: info.QueryFingerprint, QueryNeeds: info.QueryNeeds, Hidden: hidden, ProofNeeded: proof,
 		Output: strings.ToValidUTF8(string(data), "\uFFFD"), Offset: out.Start + int64(len(data)), Live: !out.Done}
 	if out.Start > 0 {
 		v.Output = "[earlier output was not kept]\n" + v.Output

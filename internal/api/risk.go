@@ -1652,7 +1652,10 @@ func (s *Service) auditedQuery(ctx context.Context, h store.ApprovalHold) (strin
 	if err != nil {
 		return "", err
 	}
-	return holdSummary(Risk{Summary: querySummary(doc.Path["app"], body, "fingerprint "+code(fp[strings.LastIndexByte(fp, '.')+1:][:16])+" (the SQL is not kept)")}), nil
+	// How it runs is what the rule said when it held the request, told
+	// from the words before the SQL, which its text can't change.
+	reader := !body.Write && strings.HasPrefix(h.Summary, readerSummaryStart)
+	return holdSummary(Risk{Summary: querySummary(doc.Path["app"], body, reader, "fingerprint "+code(fp[strings.LastIndexByte(fp, '.')+1:][:16])+" (the SQL is not kept)")}), nil
 }
 
 // ---- imports, secrets, tokens, settings ----

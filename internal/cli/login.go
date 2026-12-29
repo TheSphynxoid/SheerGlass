@@ -143,7 +143,7 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	confirm := f.Bool("confirm", false, "confirm a new account's authenticator code (after accept-invite)")
 	agent := f.Bool("agent", false, "sign in as an agent: a person approves a code in the browser (needs the public address as the server)")
 	var scopes, apps listFlags
-	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, admin; repeatable; default read)")
+	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, db.read, admin; repeatable; default read)")
 	f.Var(&apps, "app", "with --agent: limit the access asked for to this app (repeatable; default every app the person reaches)")
 	f.addPinFlag()
 	pos, err := f.parse(args)
@@ -298,6 +298,9 @@ func (c *CLI) switchOrg(ctx context.Context, f *flags, slug string) (bool, error
 		if err := writeToken(cfg.TokenFile, res.Token); err != nil {
 			return true, err
 		}
+		// As a sign-in does: else the memory of audit logs keeps the token
+		// file on the old organisation, and the next look raises an alarm.
+		c.rememberSignIn(ctx, cfg, res.Org.ID, res.Org.Slug)
 		fmt.Fprintf(c.Stdout, "switched to %s (%s), signed in as %s until %s; token written to %s\n",
 			res.Org.Slug, res.Org.Name, res.Account, when(res.ExpiresAt), cfg.TokenFile)
 		c.otherOrgs(res)

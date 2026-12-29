@@ -38,7 +38,8 @@ func (e codedErr) Error() string { return e.msg }
 // error code, or its status from a server older than codes.
 func exitFor(err error) int {
 	var ue usageErr
-	if errors.As(err, &ue) || isFlagError(err) {
+	var ff flagFirst
+	if errors.As(err, &ue) || errors.As(err, &ff) || isFlagError(err) {
 		return exitUsage
 	}
 	var ce codedErr

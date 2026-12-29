@@ -12,11 +12,14 @@ func TestBuiltinRoles(t *testing.T) {
 	// A viewer reads no app logs (v0.19.0, the owner's decision): an app's
 	// output can carry its secrets, and SheerGlass has no redactor for it
 	// yet. Give logs.read back to the viewer once one exists.
+	// db.read (v0.20.6, the owner's decision) reads an app's database as a
+	// role that can only read: the owner, admin and deployer hold it, the
+	// viewer does not.
 	viewer := "app.read env.read audit.read notify.read org.read settings.read"
-	deployer := "app.read env.read logs.read audit.read deploy env.write domain.write notify.read org.read settings.read"
-	admin := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage " +
+	deployer := "app.read env.read logs.read audit.read deploy env.write domain.write db.read notify.read org.read settings.read"
+	admin := "app.read env.read logs.read audit.read deploy env.write domain.write db.read secrets.read secrets.write data.import app.manage " +
 		"notify.read notify.manage org.read settings.read settings.write dns.write org.write members.invite tokens.manage"
-	owner := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage app.move " +
+	owner := "app.read env.read logs.read audit.read deploy env.write domain.write db.read secrets.read secrets.write data.import app.manage app.move " +
 		"notify.read notify.manage org.read settings.read settings.write dns.write org.write members.invite members.manage tokens.manage org.delete"
 	for _, c := range []struct {
 		id   RoleID
@@ -33,11 +36,11 @@ func TestBuiltinRoles(t *testing.T) {
 	if s, ok := BuiltinRole("root"); ok || s != 0 {
 		t.Errorf("BuiltinRole(root) = %v, %v; want 0, false", s, ok)
 	}
-	if n := len(All()); n != 23 {
-		t.Errorf("len(All()) = %d, want 23", n)
+	if n := len(All()); n != 24 {
+		t.Errorf("len(All()) = %d, want 24", n)
 	}
 	for i, p := range All() {
-		if p.OrgOnly() != (i >= 14) {
+		if p.OrgOnly() != (i >= 15) {
 			t.Errorf("%s.OrgOnly() = %v", p, p.OrgOnly())
 		}
 	}
@@ -99,7 +102,30 @@ func TestScopeSet(t *testing.T) {
 	if !integ.Has(SettingsWrite) || !integ.Has(SecretsWrite) {
 		t.Errorf("integration admin = %v", integ.Names())
 	}
-	for _, scopes := range [][]string{{"read"}, {"deploy"}, {"secrets"}, {"builds"}} {
+	// db.read carries db.read and app.read, to find the app, and nothing
+	// else: no logs.read, whose output can carry secrets. secrets gives
+	// db.read only beside deploy, as v0.20.5's query needed both: no token
+	// or grant of before reaches more.
+	if got := ScopeSet([]string{"db.read"}, false); got != SetOf(AppRead, DBRead) {
+		t.Errorf("db.read = %v, want app.read and db.read", got.Names())
+	}
+	for _, scopes := range [][]string{{"secrets"}, {"read", "secrets"}, {"write", "secrets"}} {
+		if got := ScopeSet(scopes, false); got.Has(DBRead) || !got.Has(SecretsRead) {
+			t.Errorf("%v = %v, want secrets.read without db.read", scopes, got.Names())
+		}
+	}
+	if got := ScopeSet([]string{"deploy", "secrets"}, false); !got.Has(DBRead) {
+		t.Errorf("deploy and secrets = %v, want db.read", got.Names())
+	}
+	for _, sc := range []string{"read", "deploy", "write", "builds"} {
+		if ScopeSet([]string{sc}, false).Has(DBRead) {
+			t.Errorf("%s holds db.read", sc)
+		}
+	}
+	if viewer.Has(DBRead) {
+		t.Error("the viewer holds db.read")
+	}
+	for _, scopes := range [][]string{{"read"}, {"deploy"}, {"secrets"}, {"builds"}, {"db.read"}} {
 		if ScopeSet(scopes, false).Has(TokensManage) {
 			t.Errorf("%v holds tokens.manage", scopes)
 		}

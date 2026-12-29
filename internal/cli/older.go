@@ -66,6 +66,9 @@ func (c *CLI) lastVersion() string {
 func (c *CLI) sayWhoIsOlder(err error) error {
 	var unknown unknownCommand
 	var sub unknownSubcommand
+	if errors.As(err, new(flagFirst)) {
+		return err // a wrong command line, which no version explains
+	}
 	route, command := errors.Is(err, errUnknownRoute), errors.As(err, &unknown) || errors.As(err, &sub)
 	if !route && !command && exitFor(err) != exitUsage {
 		return err

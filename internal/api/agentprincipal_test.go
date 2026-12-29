@@ -530,3 +530,30 @@ func TestRevocationEndsGrants(t *testing.T) {
 		had(t, f.st, there)
 	})
 }
+
+// An agent's use of its access shows on its grant: Grants (the CLI's
+// `grants`, the Tokens page) tells when it was last used, not "never".
+func TestAgentUseShowsOnItsGrant(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	actor := memberActor(t, f.st, org, "dana", RoleDeployer)
+	c := putAgent(t, f.st, org, actor.Account, []string{"db.read"}, time.Time{})
+	before := time.Now()
+	if _, err := svc.authenticate(ctx, c.Token); err != nil {
+		t.Fatal(err)
+	}
+	gs, err := svc.Grants(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var used time.Time
+	for _, g := range gs {
+		if g.ID == c.GrantID {
+			used = g.LastUsed
+		}
+	}
+	if used.Before(before.Add(-time.Second)) {
+		t.Errorf("the grant's last use is %v after a use at %v", used, before)
+	}
+}

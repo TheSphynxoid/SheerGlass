@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,9 @@ func seedUndeployed(t *testing.T) *Store {
 			exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'web.env.MODE','v','x',1)`, o, app)
 			exec(`INSERT INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(?,'acc',?,'h')`, o, app)
 			exec(`INSERT INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(?,?,'S',x'00','cli','x',1)`, o, app)
+			// The password of its database's read-only role, SheerGlass's own.
+			exec(`INSERT INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(?,?,?,x'00','generated','sheerglass',1)`,
+				o, DBReaderApp, DBReaderSecretPrefix(DataIdentity{Org: o, Name: app})+"r")
 			exec(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id) VALUES(?,?,'x','secret.set',?,'{}',1,'','',?)`, o, i+1, app+"/S", id)
 			exec(`INSERT INTO role_bindings(org_id,principal_kind,principal_id,role_id,scope_kind,scope_id,created_at,created_by)
 				VALUES(?,'account',?,'viewer','app',?,1,'x')`, o, removeBy, id)
@@ -155,12 +159,16 @@ func TestRemoveAppClassifiesEveryTable(t *testing.T) {
 func TestRemoveAppLeavesNothing(t *testing.T) {
 	s := seedUndeployed(t)
 	cols := appColumns(t, s)
+	shopReader := DBReaderSecretPrefix(DataIdentity{Org: "o1", Name: "shop"})
 	mentions := func(table string) string {
 		var or []string
 		for _, c := range cols[table] {
 			or = append(or, `instr(`+c+`,'`+removeID+`')>0`)
 			if c == "app" {
 				or = append(or, `(org_id='o1' AND app='shop')`)
+			}
+			if table == "secrets" && c == "app" {
+				or = append(or, `(org_id='o1' AND app='`+DBReaderApp+`' AND substr(name,1,`+strconv.Itoa(len(shopReader))+`)='`+shopReader+`')`)
 			}
 		}
 		if table == "notify_deliveries" {

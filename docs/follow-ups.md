@@ -1084,12 +1084,53 @@ listed.
   the service secrets; once a deploy or an env override no longer does, the
   old output opens to whoever holds `logs.read`. Fix: record the names of the
   secrets a run's env held when it starts, and decide on them.
-- **`db query`'s session options are the session's.** Its SQL runs as a
-  superuser and can `SET` the log and timeout options back, or `ALTER
-  SYSTEM`; another session's deadlock report and a crashed backend's line
+- **`db query --write`'s session options are the session's.** Its SQL runs
+  as a superuser and can `SET` the log and timeout options back, or `ALTER
+  SYSTEM` (as can a read-only query of postgres 13 and older, which runs as
+  the owner); another session's deadlock report and a crashed backend's line
   can still name the statement; and on postgres 13 and older a stopped run's
-  statement runs to its own end (bounded by the statement timeout). Fix, if
-  wanted: a role for queries that is not the owner.
+  statement runs to its own end (bounded by the statement timeout).
+- **The read-only role's session is bounded by its run, not by its
+  settings.** It may set its own time back (`SET statement_timeout = 0`,
+  `idle_session_timeout`, `client_connection_check_interval`), which no
+  role setting stops; what ends its session is its run (v0.20.6): the run's
+  shell ends the role's sessions from its container when psql ends or the
+  run is stopped (SIGTERM), and a run stopped or timed out gets
+  SheerGlass's short run that ends every session of the role. Gaps: a
+  container killed outright whose end the node reports as failed (the agent
+  restarted between the stop and the report), and a lost run, get no such
+  run, and its
+  session lasts until the next read-only query of the app that starts when
+  no other is under way; the end run ends every session of the role, so a
+  second read-only query of the app under way then fails. Fix, if wanted:
+  the node ends the sessions itself, from the stopped container's address.
+- **The read-only role can still take disk for the length of its run.**
+  With read-only transactions turned off (`SET default_transaction_read_only
+  = off`) it changes none of the app's data, but may make temporary tables,
+  which `temp_file_limit` (on the role, which it can't lift) does not cover
+  and which end with its session, and large objects (`lo_create`, which
+  needs no grant), which outlive it: the run's end, the end run and the next
+  setup unlink them, so a large object stays only while the role's query
+  runs, or after a run whose end did not run (a lost run) until the next
+  read-only query of the app. It may also change its own password, which
+  the next query's setup sets back.
+- **The read-only role's grants are in the database.** Its `SELECT` on the
+  app's tables shows in `\dp` and is carried by a `pg_dump` (SheerGlass's
+  restores use `--no-acl`; a restore elsewhere names a role that is not
+  there). A read-only query's run still carries the owner's password, for
+  the setup it runs first and the end it runs last, in the run container's
+  environment on the node. Fix, if wanted: make and grant the role from the
+  node's agent, outside the query's run.
+- **A database every role may do more in refuses the read-only role.** The
+  setup refuses, naming what to change but not which object, a database
+  where `PUBLIC` may create, run a `SECURITY DEFINER` function or one in an
+  untrusted language (C is allowed for the extensions postgres ships), or
+  write to a table or a sequence, and one with an event trigger, an
+  extension outside contrib, or a `SECURITY DEFINER` function a superuser
+  owns outside contrib. PostGIS and pgvector are refused until a resource
+  can run an image that carries them.
+  An app that relies on such a grant gets no read-only query until the
+  owner narrows it to the app's own role. Fix, if wanted: name the objects.
 
 - **`runs logs` and `logs` print an app's output as it is,** as `docker logs`
   does: a container can put what a terminal acts on into it. Fix: an option
@@ -2519,3 +2560,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   operator's rotation that makes a new key and redeploys every gated app,
   the node's apply admitting by both keys meanwhile (the agent already
   does during an apply).
+
+## First install by an outsider (v0.20.6)
+
+- **install.md assumes LVM:** step 1's `host-setup-plan.sh` refuses a box without a volume group, and nothing says what to do there (a plain folder at `/srv/sheerglass` worked). Fix: a path for a box without LVM.
+- **No private or local quick path:** `domain` and `registry` are required before any deploy, and nothing says what to set for prebuilt public images on a box with no domain. Fix: say it in step 11, or let a deploy of images that need neither go without them.
+- **No checklist for a new organisation:** agents.md's "Organisations, members and tokens" does not say that a new organisation needs a node grant (`platform nodes grant`), the node key's approval and its own `domain` and `registry`, and before the grant `status` shows no node and no hint. Fix: the list in the docs, and a hint in `status`.
+- **The invite's hand-over is silent:** `invite` prints only the code; the invited person also needs the server's address and the certificate pin. Fix: print them beside the code (or a line saying to send them).
+- **A failed platform container is named by no command:** `platform nodes show` counts `3 failed` but no command names the container (`sg-caddy` here); the reason was in the agent's journal only. Fix: name the failed platform containers in `platform nodes show`.

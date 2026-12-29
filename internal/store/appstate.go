@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -23,6 +25,20 @@ const (
 // database, its backup tags. It is set once, when the app is made, and a
 // rename or a move never changes it.
 type DataIdentity struct{ Org, Name string }
+
+// DBReaderApp is the vault's pseudo-app that keeps the passwords of the
+// databases' read-only roles (postgres.ReaderApp): SheerGlass's own, which
+// no secrets route reaches.
+const DBReaderApp = "_dbread"
+
+// DBReaderSecretPrefix begins the vault name, in DBReaderApp, of every
+// password of a read-only role of the app whose data identity is id
+// (postgres.ReaderSecret adds the resource's part): an app's removal and
+// move find them by it. Lower case and dotted, it is no secret's name.
+func DBReaderSecretPrefix(id DataIdentity) string {
+	sum := sha256.Sum256([]byte(id.Org + "\x00" + id.Name))
+	return "reader." + hex.EncodeToString(sum[:16]) + "."
+}
 
 // AppState is the handle's app app's state (AppStateNone, AppRenaming or
 // AppMoving) and since when; ErrNotFound for an app that does not exist or

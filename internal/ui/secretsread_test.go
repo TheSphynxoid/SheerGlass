@@ -87,41 +87,84 @@ func TestShowAndDownloadSecrets(t *testing.T) {
 }
 
 // The resources page offers a query of each database, behind the same
-// proof; a query is a run, which the answer opens.
+// proof; a query is a run, which the answer opens. Letting it write is
+// offered to whoever holds secrets.read (and deploy); a read-only query to
+// whoever holds db.read: a deployer sees the box without the tick, a viewer
+// no box.
 func TestQueryDatabaseUI(t *testing.T) {
 	f := newSecretsFixture(t)
 	page := getPage(t, f, "/apps/galerie/resources")
-	if !strings.Contains(page, `action="/apps/galerie/resources/db/query"`) || !strings.Contains(page, `name="sql"`) {
-		t.Fatal("the resources page has no query box")
+	if !strings.Contains(page, `action="/apps/galerie/resources/db/query"`) || !strings.Contains(page, `name="sql"`) || !strings.Contains(page, `name="write"`) {
+		t.Fatal("the resources page has no query box, or no tick to let it write")
 	}
-	res := f.post(t, "/apps/galerie/resources/db/query", url.Values{"sql": {"select 1"}})
-	if loc := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/galerie/runs/rn-") {
-		t.Fatalf("query: %d %q %s", res.StatusCode, loc, body(t, res))
+	query := func(v url.Values) (run, fp string) {
+		t.Helper()
+		before := len(f.auditOf(t, "db.query"))
+		res := f.post(t, "/apps/galerie/resources/db/query", v)
+		if loc := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/galerie/runs/rn-") {
+			t.Fatalf("query: %d %q %s", res.StatusCode, loc, body(t, res))
+		}
+		es := f.auditOf(t, "db.query")
+		if len(es) != before+1 || es[len(es)-1].Data["sql_fp"] == nil || strings.Contains(toJSONString(es), "select 1") {
+			t.Fatalf("db.query entries %+v", es)
+		}
+		fp, _ = es[len(es)-1].Data["sql_fp"].(string)
+		return res.Header.Get("Location"), fp
 	}
-	es := f.auditOf(t, "db.query")
-	if len(es) != 1 || es[0].Data["sql_fp"] == nil || strings.Contains(toJSONString(es[0].Data), "select 1") {
-		t.Fatalf("db.query entries %+v", es)
+	// Whoever holds secrets.read queries as the owner (as in v0.20.5).
+	if !strings.Contains(page, "It runs as the database's owner, read-only by default") {
+		t.Error("the owner's query box does not say it runs as the owner")
 	}
-	fp, _ := es[0].Data["sql_fp"].(string)
-	run := res.Header.Get("Location")
-	if page := getPage(t, f, run); !strings.Contains(page, "SQL fingerprint <code>"+fp+"</code>") || strings.Contains(page, "select 1") {
-		t.Errorf("the run page for whoever holds secrets.read lacks the fingerprint, or shows the SQL")
-	}
-
-	// A deployer, without secrets.read, sees the run and its state, and
-	// neither its output nor its SQL's fingerprint.
-	f.signInAs(t, f.account(t, "dep", api.RoleDeployer))
-	page = getPage(t, f, run)
-	for _, want := range []string{"Database query", "Its SQL and output need the secrets.read permission", "database&#39;s content"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("a deployer's run page lacks %q", want)
+	ownerRun, ownerFP := query(url.Values{"sql": {"select 1"}})
+	writeRun, writeFP := query(url.Values{"sql": {"select 1 as w"}, "write": {"yes"}})
+	for run, fp := range map[string]string{ownerRun: ownerFP, writeRun: writeFP} {
+		if page := getPage(t, f, run); !strings.Contains(page, "SQL fingerprint <code>"+fp+"</code>") || strings.Contains(page, "select 1") {
+			t.Errorf("the run page for whoever holds secrets.read lacks the fingerprint, or shows the SQL")
 		}
 	}
-	if strings.Contains(page, fp) || strings.Contains(page, "sse-connect") || strings.Contains(page, "psql") {
-		t.Error("a deployer's run page shows the fingerprint, the command or the output")
+
+	// A deployer holds db.read, not secrets.read: it is offered a read-only
+	// query, run as the read-only role, and sees its run whole; of a query
+	// run as the owner, it sees the run and its state, neither its output
+	// nor its SQL's fingerprint.
+	f.signInAs(t, f.account(t, "dep", api.RoleDeployer))
+	page = getPage(t, f, "/apps/galerie/resources")
+	if !strings.Contains(page, `action="/apps/galerie/resources/db/query"`) || strings.Contains(page, `name="write"`) {
+		t.Error("a deployer is not offered a read-only query, or is offered to let it write")
 	}
-	if res := f.get(t, f.client, run+"/output?from=0", nil); res.StatusCode != http.StatusForbidden {
-		t.Errorf("a deployer's output stream: %d", res.StatusCode)
+	if !strings.Contains(page, "It runs as the database's read-only role") || strings.Contains(page, "as the database's owner") {
+		t.Error("the deployer's query box does not say it runs as the read-only role")
+	}
+	readRun, readFP := query(url.Values{"sql": {"select 1"}})
+	if page := getPage(t, f, readRun); !strings.Contains(page, "SQL fingerprint <code>"+readFP+"</code>") {
+		t.Error("a deployer's page of its read-only query lacks its fingerprint")
+	}
+	for _, run := range []string{ownerRun, writeRun} {
+		page = getPage(t, f, run)
+		for _, want := range []string{"Database query", "Its SQL and output need the secrets.read permission", "database&#39;s content"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("a deployer's run page lacks %q", want)
+			}
+		}
+		if strings.Contains(page, writeFP) || strings.Contains(page, ownerFP) || strings.Contains(page, "sse-connect") || strings.Contains(page, "psql") {
+			t.Error("a deployer's run page shows the fingerprint, the command or the output")
+		}
+		if res := f.get(t, f.client, run+"/output?from=0", nil); res.StatusCode != http.StatusForbidden {
+			t.Errorf("a deployer's output stream: %d", res.StatusCode)
+		}
+	}
+	res := f.post(t, "/apps/galerie/resources/db/query", url.Values{"sql": {"select 2"}, "write": {"yes"}})
+	if b := body(t, res); res.StatusCode < 400 || !strings.Contains(b, "secrets.read") {
+		t.Errorf("a deployer's query that may write: %d %s", res.StatusCode, b)
+	}
+
+	// A viewer holds neither: no box, and no query's run.
+	f.signInAs(t, f.account(t, "vic", api.RoleViewer))
+	if page := getPage(t, f, "/apps/galerie/resources"); strings.Contains(page, `/resources/db/query"`) {
+		t.Error("a viewer is offered a query")
+	}
+	if res := f.get(t, f.client, readRun, nil); res.StatusCode == http.StatusOK && strings.Contains(body(t, res), readFP) {
+		t.Error("a viewer's page of a read-only query shows its fingerprint")
 	}
 }
 

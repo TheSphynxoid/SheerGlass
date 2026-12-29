@@ -75,7 +75,7 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.startAndFollow(ctx, pos[0], *detach, func(ctx context.Context) (api.RunInfo, error) {
+		return c.startAndFollow(ctx, pos[0], *detach, func(ctx context.Context, cl *api.Client) (api.RunInfo, error) {
 			return cl.RunJob(ctx, pos[0], *job)
 		}, cl)
 	}
@@ -113,22 +113,30 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	if len(env) > 0 {
 		req.Env = env
 	}
-	return c.startAndFollow(ctx, app, *detach, func(ctx context.Context) (api.RunInfo, error) {
+	return c.startAndFollow(ctx, app, *detach, func(ctx context.Context, cl *api.Client) (api.RunInfo, error) {
 		return cl.StartRun(ctx, app, req)
 	}, cl)
 }
 
-// startAndFollow starts a run of app with start and, unless detach,
-// follows it. A start that timed out or lost the connection may still
-// have queued the run, so it says where to look.
-func (c *CLI) startAndFollow(ctx context.Context, app string, detach bool, start func(context.Context) (api.RunInfo, error), cl *api.Client) error {
-	// Ctrl-C cannot cancel this: once the run exists its id must be shown.
-	base := context.WithoutCancel(ctx)
-	sctx, cancel := context.WithTimeout(base, c.runCall())
-	info, err := start(sctx)
-	cancel()
+// startAndFollow starts a run of app with start, which sends its request
+// through the client it is given, and, unless detach, follows it. A start
+// that timed out or lost the connection may still have queued the run, so
+// it says where to look; one held for approval and not sent again ran
+// nothing, which it says.
+func (c *CLI) startAndFollow(ctx context.Context, app string, detach bool, start func(context.Context, *api.Client) (api.RunInfo, error), cl *api.Client) error {
+	// Each request has a limit, and Ctrl-C cannot cancel one: once the run
+	// exists its id must be shown. A wait for a person's approval between
+	// two has no limit but the hold's, and Ctrl-C ends it.
+	sc := *cl
+	sc.Each = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), c.runCall())
+	}
+	info, err := start(ctx, &sc)
 	if err != nil {
-		if !refused(err) {
+		switch {
+		case errors.Is(err, api.ErrHeldNotSent):
+			fmt.Fprintln(c.Stderr, "nothing ran: the request was held for approval and not sent again; run the command again to ask anew")
+		case !refused(err):
 			fmt.Fprintf(c.Stderr, "the run may have been queued: sheerglass runs %s\n", app)
 		}
 		return err

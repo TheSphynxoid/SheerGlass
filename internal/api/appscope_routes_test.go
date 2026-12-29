@@ -140,6 +140,11 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	markDone(t, f, "x")
+	// x's database has its password, so a read-only query (db.read, which
+	// dee's role holds) is served on x.
+	if err := f.vault.Set(ctx, allApps(f.st, org), "x", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
 	// x's web has a domain override, so resetting it is served on x.
 	if _, err := svc.SetDomain(ctx, r.owner, "x", "web", "x2.example.net", false); err != nil {
 		t.Fatal(err)
@@ -214,7 +219,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"DELETE /v1/apps/{app}/secrets/{name}":      {kind: scopeApp, query: "plan=sha256:x"},
 		"POST /v1/apps/{app}/secrets/{name}/reveal": {kind: scopeApp},
 		"POST /v1/apps/{app}/secrets/export":        {kind: scopeApp},
-		"POST /v1/apps/{app}/db/query":              {kind: scopeApp, body: appBody(func(string) any { return DBQueryRequest{SQL: "select 1"} })},
+		"POST /v1/apps/{app}/db/query":              {kind: scopeApp, held: true, body: appBody(func(string) any { return DBQueryRequest{SQL: "select 1"} })},
 		"POST /v1/apps/{app}/secrets/{name}/fill":   {kind: scopeApp},
 		"GET /v1/apps/{app}/logs":                   {kind: scopeApp, held: true, query: "since=1m"},
 		"GET /v1/apps/{app}/metrics":                {kind: scopeApp, held: true},

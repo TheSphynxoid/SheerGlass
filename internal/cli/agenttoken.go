@@ -68,11 +68,26 @@ func (t tokenFile) needsRenewal(now time.Time) bool {
 	return t.agent() && !now.Add(renewWindow).Before(t.Expires)
 }
 
+// notSignedIn is a token file that isn't there: nobody signed in with this
+// configuration yet.
+type notSignedIn struct {
+	path string
+	err  error
+}
+
+func (e notSignedIn) Error() string {
+	return fmt.Sprintf("not signed in (there is no token at %s): sign in with `sheerglass login`, or take an invite with `sheerglass accept-invite <code>`", e.path)
+}
+func (e notSignedIn) Unwrap() error { return e.err }
+
 // readTokenFile reads the token file at path: a JSON object (first byte
 // `{`) is an agent's, anything else a plain token. Errors name the file,
 // never its content.
 func readTokenFile(path string) (tokenFile, error) {
 	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return tokenFile{}, notSignedIn{path, err}
+	}
 	if err != nil {
 		return tokenFile{}, fmt.Errorf("owner token: %w", err)
 	}

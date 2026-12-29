@@ -28,6 +28,14 @@ func (e unknownCommand) Error() string {
 	return fmt.Sprintf("unknown command %q; run sheerglass help", string(e))
 }
 
+// flagFirst is a flag given before the command's name, where this program
+// reads a command: flags go after it.
+type flagFirst string
+
+func (e flagFirst) Error() string {
+	return fmt.Sprintf("%s comes before the command: put flags after the command, as in `sheerglass status %s ...`; run sheerglass help", string(e), string(e))
+}
+
 // unknownSubcommand marks what a group of commands answers to a subcommand it
 // doesn't know. The text and the exit code stay those of err, which doesn't
 // repeat the word: somebody may have typed a secret there.

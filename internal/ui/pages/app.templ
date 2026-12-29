@@ -653,12 +653,14 @@ templ SecretsPanel(p AppProps) {
 										<button type="submit" id={ actionID(SecretShowPath(p.Name, s.Name)) } class="btn" aria-label={ "Show the value of " + s.Name }>Show</button>
 									</form>
 								}
-								@components.RowActions("rotate-"+s.Name+"-menu", "Actions for "+s.Name) {
-									@components.ActionItem("rotate-"+s.Name, "Rotate…")
-									@secretDeleteItem(s.Name, SecretDeletePath(p.Name, s.Name))
-								}
-								@components.Dialog("rotate-"+s.Name, "Rotate "+s.Name) {
-									@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate", Dialog: "rotate-" + s.Name})
+								if p.Actions.CanWriteSecrets {
+									@components.RowActions("rotate-"+s.Name+"-menu", "Actions for "+s.Name) {
+										@components.ActionItem("rotate-"+s.Name, "Rotate…")
+										@secretDeleteItem(s.Name, SecretDeletePath(p.Name, s.Name))
+									}
+									@components.Dialog("rotate-"+s.Name, "Rotate "+s.Name) {
+										@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate", Dialog: "rotate-" + s.Name})
+									}
 								}
 							</td>
 						</tr>
@@ -676,7 +678,9 @@ templ SecretsPanel(p AppProps) {
 			@secretsRead(p)
 		}
 		@deleteSlot(p.SecretDelete)
-		@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
+		if p.Actions.CanWriteSecrets {
+			@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
+		}
 		<p class="panel-note">A value is shown only on request, and the audit log records it. A change applies at the next deploy.</p>
 	</section>
 }

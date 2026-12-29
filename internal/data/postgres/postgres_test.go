@@ -466,3 +466,43 @@ func TestPostgresIdentityAsBefore(t *testing.T) {
 		t.Error("the outputs differ from v0.16.0's")
 	}
 }
+
+// A read-only role's password is kept under a name of its own in a
+// pseudo-app: no secret name (so no secrets route takes it), one per data
+// identity and resource.
+func TestReaderSecret(t *testing.T) {
+	id := store.DataIdentity{Org: "org-1", Name: "galerie"}
+	n := ReaderSecret(id, "db")
+	if !strings.HasPrefix(ReaderApp, "_") {
+		t.Errorf("ReaderApp %q is no pseudo-app", ReaderApp)
+	}
+	if secretRe.MatchString(n) {
+		t.Errorf("ReaderSecret %q is a secret's name: a secrets route would take it", n)
+	}
+	for _, other := range []string{ReaderSecret(id, "db2"), ReaderSecret(store.DataIdentity{Org: "org-2", Name: "galerie"}, "db"),
+		ReaderSecret(store.DataIdentity{Org: "org-1", Name: "perline"}, "db")} {
+		if other == n {
+			t.Errorf("two resources share %q", n)
+		}
+	}
+}
+
+// The verifier a read-only role's password is set with is postgres's
+// SCRAM-SHA-256 form (<iterations>:<salt>$<stored key>:<server key>), with a
+// fresh salt each time and nothing of the password; a real postgres logs in
+// with it (TestDBReaderAgainstPostgres, tag docker).
+func TestSCRAMVerifier(t *testing.T) {
+	salt := []byte("0123456789abcdef")
+	v := scramVerifier("pencil", salt, 4096)
+	if v != scramVerifier("pencil", salt, 4096) || v == scramVerifier("pencil2", salt, 4096) {
+		t.Errorf("verifier %q is not one per password and salt", v)
+	}
+	if !strings.HasPrefix(v, "SCRAM-SHA-256$4096:MDEyMzQ1Njc4OWFiY2RlZg==$") || strings.Count(v, "$") != 2 || strings.Count(v, ":") != 2 ||
+		strings.Contains(v, "pencil") || strings.ContainsAny(v, "'\\\n ") {
+		t.Errorf("verifier %q", v)
+	}
+	got, err := SCRAMVerifier("pencil")
+	if err != nil || got == v || !strings.HasPrefix(got, "SCRAM-SHA-256$4096:") {
+		t.Errorf("SCRAMVerifier = %q, %v: want a fresh salt each time", got, err)
+	}
+}

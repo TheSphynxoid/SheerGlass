@@ -10,14 +10,18 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
-// decideWhenHeld waits for a pending hold and calls decide with its id.
+// decideWhenHeld waits for a pending hold and calls decide with its id,
+// then moves the CLI's clock past the wait's next look at the approval.
 func (e *agentEnv) decideWhenHeld(t *testing.T, decide func(id string)) {
 	t.Helper()
+	mark := e.clk.Mark()
 	go func() {
 		for end := time.Now().Add(testwait.Ceiling); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			hs, err := allApps(e.st, api.DefaultOrg).Holds(context.Background(), "", "pending")
 			if err == nil && len(hs) > 0 {
 				decide(hs[0].ID)
+				e.clk.BlockUntilNew(mark, 1)
+				e.clk.Advance(time.Minute)
 				return
 			}
 		}

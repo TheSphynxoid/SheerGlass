@@ -36,7 +36,7 @@ func deployedByName() []string {
 var removeOtherwise = map[string]string{
 	"apps":    "the app's own row, deleted last",
 	"objects": "a recorded Docker object refuses the removal",
-	"secrets": "deleted by the caller, through the vault; one left refuses the removal",
+	"secrets": "deleted by the caller, through the vault; one left refuses the removal. The passwords of its databases' read-only roles (DBReaderApp, by its data identity), SheerGlass's own, are deleted",
 	"audit":   "kept: the log stays, under the id of an app that is gone",
 
 	"role_bindings":  "DropAppAccess, before; one left refuses the removal",
@@ -172,6 +172,9 @@ func withoutApp(ids []string, id string) []string {
 // what went. It joins the caller's transaction, and needs a handle on
 // every app of the organisation.
 //
+// The passwords of its databases' read-only roles (DBReaderApp), which only
+// a query of a deployed app makes, go with it.
+//
 // Refused, with nothing written: an app with a record of a deployment
 // (ErrAppDeployed); one that still has secrets or access, which the caller
 // takes away first (the vault, DropAppAccess). An app that isn't there is
@@ -212,6 +215,17 @@ func (sc *Scoped) RemoveApp(ctx context.Context, app string) (AppRecords, error)
 			if err := exec(table, AppPredicate("app")+` AND app=@app`); err != nil {
 				return err
 			}
+		}
+		// The passwords of its databases' read-only roles: SheerGlass's own,
+		// in a pseudo-app, by its data identity.
+		data, err := tx.AppData(ctx, app)
+		if err != nil {
+			return err
+		}
+		prefix := DBReaderSecretPrefix(data)
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM secrets WHERE org_id=@sg_org AND `+AppPredicate("app")+` AND app=@reader
+			AND substr(name, 1, @n)=@prefix`, sql.Named("reader", DBReaderApp), sql.Named("n", len(prefix)), sql.Named("prefix", prefix)); err != nil {
+			return fmt.Errorf("store: remove app: the read-only roles' passwords: %w", err)
 		}
 		rules, err := tx.NotifyRules(ctx)
 		if err != nil {
