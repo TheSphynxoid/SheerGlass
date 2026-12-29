@@ -818,7 +818,7 @@ func TestStrangerClosedAtAccept(t *testing.T) {
 // connection is closed at once, and once one closes a new one is served.
 func TestConnectionsCapped(t *testing.T) {
 	v, _ := loopbackVerifier(t)
-	v.maxConns = 3
+	v.maxConns, v.maxPeerConns = 3, 3
 	addr := serveVerifier(t, v)
 	keep := func() (net.Conn, *bufio.Reader, int) {
 		c, err := net.Dial("tcp", addr)
@@ -860,6 +860,53 @@ func TestConnectionsCapped(t *testing.T) {
 	}
 	for _, c := range open[1:] {
 		c.Close()
+	}
+}
+
+// One peer can't take every connection: past its share (perPeerConns), its
+// new connection is closed at once while another peer's is served, under
+// the cap they share.
+func TestOnePeerCantTakeEveryConnection(t *testing.T) {
+	v, p := loopbackVerifier(t)
+	other := netip.MustParseAddr("127.0.0.2")
+	p.set("sg-caddypublic", other)
+	v.refresh(context.Background())
+	v.maxConns, v.maxPeerConns = 6, 2
+	addr := serveVerifier(t, v)
+	keep := func(from netip.Addr) (net.Conn, int) {
+		t.Helper()
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: from.AsSlice()}}
+		c, err := d.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		c.SetDeadline(time.Now().Add(testwait.Ceiling))
+		io.WriteString(c, strings.Replace(checkText(""), "Connection: close\r\n", "", 1))
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			return c, 0
+		}
+		resp.Body.Close()
+		return c, resp.StatusCode
+	}
+	if verifyMaxPeerConns < 1 || verifyMaxPeerConns >= verifyMaxConns {
+		t.Fatalf("a peer's share of %d is %d", verifyMaxConns, verifyMaxPeerConns)
+	}
+	share := v.perPeerConns()
+	caddy := netip.MustParseAddr("127.0.0.1")
+	for i := range share {
+		if _, code := keep(caddy); code != 200 {
+			t.Fatalf("the flooding peer's connection %d within its share: %d", i, code)
+		}
+	}
+	for i := range 3 {
+		if _, code := keep(caddy); code != 0 {
+			t.Errorf("the flooding peer's connection %d past its share was answered %d", i, code)
+		}
+	}
+	if _, code := keep(other); code != 200 {
+		t.Errorf("the other peer, while one floods: %d", code)
 	}
 }
 

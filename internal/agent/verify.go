@@ -81,6 +81,10 @@ const (
 	// stranger's is closed at Accept). Caddy keeps a small idle pool for
 	// each upstream.
 	verifyMaxConns = 512
+	// verifyMaxPeerConns bounds one peer's (by address) of them: a third,
+	// so that a peer that holds connections open (a broken or taken-over
+	// sg-tailnet) leaves the others theirs.
+	verifyMaxPeerConns = verifyMaxConns / 3
 	// verifyMaxBuckets bounds the rate limiter's memory: past it, the
 	// buckets that refilled are dropped, and when none did, all.
 	verifyMaxBuckets = 4096
@@ -146,8 +150,14 @@ type Verifier struct {
 	// conns counts the connections the door let in and that are open, at
 	// most maxConns. refreshing is set while a refresh a stranger's
 	// connection asked for runs (refreshSoon).
-	conns      atomic.Int64
-	maxConns   int64
+	conns    atomic.Int64
+	maxConns int64
+	// maxPeerConns: verifyMaxPeerConns.
+	maxPeerConns int64
+	// peerConns counts them by the peer's address, at most perPeerConns
+	// each (peerMu).
+	peerMu     sync.Mutex
+	peerConns  map[netip.Addr]int
 	refreshing atomic.Bool
 
 	// Counted in memory only, never logged with anything of a request.
@@ -246,7 +256,7 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 	if peers == nil {
 		peers = noPeers{}
 	}
-	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns,
+	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns, maxPeerConns: verifyMaxPeerConns,
 		asksOf: map[string]int{}, asksOfOrg: map[string]int{}}
 	v.known.Store(&peerAddrs{})
 	return v
@@ -470,7 +480,8 @@ func (l *doorListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		if l.v.letIn(l.ctx, c.RemoteAddr()) {
-			return &doorConn{Conn: c, v: l.v}, nil
+			a, _ := connAddr(c.RemoteAddr())
+			return &doorConn{Conn: c, v: l.v, from: a}, nil
 		}
 		shut(c)
 	}
@@ -494,11 +505,30 @@ func (v *Verifier) letIn(ctx context.Context, addr net.Addr) bool {
 		v.refreshSoon(ctx)
 		return false
 	}
+	v.peerMu.Lock()
+	defer v.peerMu.Unlock()
+	if v.peerConns[a] >= v.perPeerConns() {
+		return false
+	}
 	if v.conns.Add(1) > v.maxConns {
 		v.conns.Add(-1)
 		return false
 	}
+	if v.peerConns == nil {
+		v.peerConns = map[netip.Addr]int{}
+	}
+	v.peerConns[a]++
 	return true
+}
+
+// letOut counts out a connection from a that letIn let in.
+func (v *Verifier) letOut(a netip.Addr) {
+	v.peerMu.Lock()
+	defer v.peerMu.Unlock()
+	if v.peerConns[a]--; v.peerConns[a] <= 0 {
+		delete(v.peerConns, a)
+	}
+	v.conns.Add(-1)
 }
 
 // connAddr is the address a connection comes from, unmapped.
@@ -527,13 +557,18 @@ func shut(c net.Conn) {
 type doorConn struct {
 	net.Conn
 	v    *Verifier
+	from netip.Addr
 	once sync.Once
 }
 
 func (c *doorConn) Close() error {
-	c.once.Do(func() { c.v.conns.Add(-1) })
+	c.once.Do(func() { c.v.letOut(c.from) })
 	return c.Conn.Close()
 }
+
+// perPeerConns is the most connections one peer (by address) may hold
+// open of maxConns (verifyMaxPeerConns).
+func (v *Verifier) perPeerConns() int { return int(v.maxPeerConns) }
 
 // openConns is how many connections the door let in are open.
 func (v *Verifier) openConns() int { return int(v.conns.Load()) }
