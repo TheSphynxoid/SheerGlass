@@ -1065,16 +1065,18 @@ Two permissions on an app lead into what it keeps (v0.20.6 on):
   needs `secrets.write`. Owners and admins hold both; deployers and viewers
   do not.
 
-Whoever holds `secrets.read` queries as the database's owner, a superuser,
-read-only by default (which its SQL can turn off), as before v0.20.6. A
-read-only query of whoever holds `db.read` without `secrets.read` (a
-deployer, a `db.read` token or agent) runs as the database's **read-only
+Whoever holds `secrets.read` and `deploy` queries as the database's owner, a
+superuser, read-only by default (which its SQL can turn off), as before
+v0.20.6. A read-only query of whoever holds `db.read` without both (a
+deployer, a `db.read` token or agent, a token without `deploy`) runs as the database's **read-only
 role**, on postgres 14 and newer: a role SheerGlass makes in the database
 the first time one is asked for, named `sg_read_<data>_<hash>` after the
 app's data (a rename or a move keeps it). Before each such query, the
 database's owner sets the role up again in the same throwaway container: a
 login with SheerGlass's own password for it, no superuser or other power, a
-member of no role, the owner of nothing, no right of its own but `SELECT`,
+member of no role, the owner of nothing (its large objects and temporary
+objects removed, never handed to another role), no right of its own but
+`SELECT`,
 at most 3 sessions at once, read-only transactions, a `search_path` of
 `pg_catalog, public`, a `temp_file_limit` of 1GB (which it can't lift), a
 60-second `idle_session_timeout`, nothing of its sessions in the server's
@@ -1107,15 +1109,25 @@ query, with one sentence that says what to change, as the owner, first:
 - create in a schema (postgres 14 lets every role create in schema
   `public`): `sheerglass db query <app> --write -- "REVOKE CREATE ON SCHEMA
   public FROM PUBLIC"`, the default from postgres 15 on;
-- run a function that runs as its owner (`SECURITY DEFINER`), or one in a
-  language that is not trusted (`plpython3u`, `plperlu`, `pltclu`, or C
-  outside the extensions postgres ships, PostGIS and pgvector): `REVOKE
+- a function that runs as its owner (`SECURITY DEFINER`) which every role
+  may run, or which a superuser owns outside postgres's own extensions (an
+  aggregate, a type or a cast reaches one without the right to run it):
+  `ALTER FUNCTION <the function> SECURITY INVOKER`;
+- run a function in a language that is not trusted (`plpython3u`,
+  `plperlu`, `pltclu`, or C outside postgres's own extensions): `REVOKE
   EXECUTE ON FUNCTION <the function> FROM PUBLIC`;
+- an event trigger, whose function runs as its owner when the role makes a
+  temporary object: `DROP EVENT TRIGGER <the trigger>`;
+- an extension postgres does not ship (anything but its contrib and
+  `plpgsql`; PostGIS and pgvector too, which the resource's image does not
+  carry): `DROP EXTENSION <the extension>`;
 - write to a table or a sequence (`INSERT`, `UPDATE`, `DELETE` or `TRUNCATE`,
   or a sequence's `USAGE` or `UPDATE`): `REVOKE INSERT, UPDATE, DELETE,
   TRUNCATE ON <the table> FROM PUBLIC`.
 
-On postgres 13 and older a query with only `db.read` is refused ("this
+A session of the role that does not end, or anything it owns that is not
+temporary, is refused too: as the owner, `DROP OWNED BY <the read-only
+role>`. On postgres 13 and older a query with only `db.read` is refused ("this
 database runs postgres 13; a query with only db.read needs postgres 14 or
 newer"). A query that may write runs as the owner on every version.
 
@@ -1135,7 +1147,7 @@ reveal every password and token of the app: the scope carries `db.read` and
 `app.read` alone, so the agent follows its own queries (`runs logs`) and
 reads none of the app's logs. The approval page shows the SQL whole, as
 code, and whether it runs as the read-only role, as the owner read-only by
-default (an agent that holds `secrets.read`), or may write; approving needs
+default (an agent that holds `secrets.read` and `deploy`), or may write; approving needs
 `db.read` on the app, and `secrets.read` and `deploy` for one that may
 write. An agent without them is refused at once, never held. An agent's
 reveal or export of a secret is held (and needs `secrets.read`) as before.

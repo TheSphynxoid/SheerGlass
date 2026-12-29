@@ -1162,14 +1162,15 @@ shell line, and psql takes it as SQL only: a line that begins with a backslash
 is refused.
 
 - **Read-only** (no `--write`) needs `db.read` on the app (owners, admins and
-  deployers; since v0.20.6). Whoever also holds `secrets.read` runs it as the
+  deployers; since v0.20.6). Whoever also holds `secrets.read` and `deploy` runs it as the
   owner, read-only by default (`PGOPTIONS=-c default_transaction_read_only=on`),
   which its SQL can turn off, as before v0.20.6. Whoever holds `db.read`
   without `secrets.read` (a deployer, a `db.read` token or agent) runs it,
   on postgres 14 and newer, as the database's read-only role,
   `sg_read_<data>_<hash>`, which the database's owner sets up again in the
   same run before each query: no superuser or other power, a member of no
-  role, the owner of nothing, no right of its own but `SELECT` on the
+  role, the owner of nothing (its large objects and temporary objects are
+  removed), no right of its own but `SELECT` on the
   tables, views and sequences of every schema that is not postgres's own,
   read-only transactions, `search_path` `pg_catalog, public`, a
   `temp_file_limit` it can't lift, nothing logged of its sessions. It cannot
@@ -1199,7 +1200,7 @@ The passwords are in the run container's environment (the owner's as
 never in the run's command, its recorded env names or the output. An agent's
 query is always held for the person's approval, read-only or not: the approval
 shows the SQL as code and says how it runs (as the read-only role, as the
-owner read-only by default for an agent that holds `secrets.read`, or able to
+owner read-only by default for an agent that holds `secrets.read` and `deploy`, or able to
 write). An agent's query that it could
 never run (`--write` without `secrets.read`, postgres 13 without it) is refused
 at once with the reason, never held; approving one that may write needs

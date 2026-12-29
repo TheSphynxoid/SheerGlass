@@ -1106,12 +1106,14 @@ listed.
   the node ends the sessions itself, from the stopped container's address.
 - **The read-only role can still take disk for the length of its run.**
   With read-only transactions turned off (`SET default_transaction_read_only
-  = off`) it changes none of the app's data, but may make large objects
-  (`lo_create`, which needs no grant) and temporary tables, which
-  `temp_file_limit` (on the role, which it can't lift) does not cover; they
-  take space until removed or the session ends, with its run. It may also
-  change its own password, which the next query's setup sets back. Fix, if
-  wanted: a check in the setup that removes large objects the role owns.
+  = off`) it changes none of the app's data, but may make temporary tables,
+  which `temp_file_limit` (on the role, which it can't lift) does not cover
+  and which end with its session, and large objects (`lo_create`, which
+  needs no grant), which outlive it: the run's end, the end run and the next
+  setup unlink them, so a large object stays only while the role's query
+  runs, or after a run whose end did not run (a lost run) until the next
+  read-only query of the app. It may also change its own password, which
+  the next query's setup sets back.
 - **The read-only role's grants are in the database.** Its `SELECT` on the
   app's tables shows in `\dp` and is carried by a `pg_dump` (SheerGlass's
   restores use `--no-acl`; a restore elsewhere names a role that is not
@@ -1122,8 +1124,11 @@ listed.
 - **A database every role may do more in refuses the read-only role.** The
   setup refuses, naming what to change but not which object, a database
   where `PUBLIC` may create, run a `SECURITY DEFINER` function or one in an
-  untrusted language (C is allowed for the extensions postgres ships and a
-  few common ones: PostGIS, pgvector), or write to a table or a sequence.
+  untrusted language (C is allowed for the extensions postgres ships), or
+  write to a table or a sequence, and one with an event trigger, an
+  extension outside contrib, or a `SECURITY DEFINER` function a superuser
+  owns outside contrib. PostGIS and pgvector are refused until a resource
+  can run an image that carries them.
   An app that relies on such a grant gets no read-only query until the
   owner narrows it to the app's own role. Fix, if wanted: name the objects.
 

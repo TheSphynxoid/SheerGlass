@@ -17,17 +17,17 @@ release you know. The whole story of a release is in
   Deployers now read every table of their apps' databases. A query with
   `--write` needs `secrets.read` and `deploy` as before (and `db.read`,
   which every role that has `secrets.read` holds).
-- Whoever holds `secrets.read` queries as before: as the database's owner,
-  read-only by default, on every postgres. Nothing changes for owners and
-  admins.
-- A read-only query of whoever holds `db.read` without `secrets.read` runs
+- Whoever holds `secrets.read` and `deploy` queries as before: as the
+  database's owner, read-only by default, on every postgres. Nothing changes
+  for owners and admins.
+- A read-only query of whoever holds `db.read` without both runs
   as the database's read-only role, `sg_read_<data>_<hash>`, on postgres 14
   and newer: its SQL can no longer write, create, alter a role, read the
   server's files or `pg_authid`, lift its `temp_file_limit` or turn the
   quiet log settings off, even after `SET default_transaction_read_only =
   off`. SheerGlass makes the role in the database on the first such query,
-  sets it up again before each one (taking away any right of its own but
-  `SELECT`), and grants it `SELECT` on the tables, views and sequences of
+  sets it up again before each one (removing its large objects and
+  temporary objects and any right of its own), and grants it `SELECT` on the tables, views and sequences of
   every schema that is not postgres's own. Those `GRANT`s show in `\dp`
   and are in the app's own dumps: restoring a dump on a server without the
   role, with `ON_ERROR_STOP` or `--exit-on-error`, fails on them (create
@@ -37,7 +37,9 @@ release you know. The whole story of a release is in
   than read: create in a schema (postgres 14's default for `public`), run a
   `SECURITY DEFINER` function or one in an untrusted language (`plpython3u`,
   `plperlu`, `pltclu`, or C outside the extensions postgres ships), or
-  write to a table or a sequence. On postgres 13 and older it is refused
+  write to a table or a sequence; and on one with an event trigger, an
+  extension outside contrib (PostGIS and pgvector too), or a `SECURITY
+  DEFINER` function a superuser owns outside contrib. On postgres 13 and older it is refused
   ("this database runs postgres 13; a query with only db.read needs
   postgres 14 or newer").
 - The read-only role's sessions end with its query's run: when psql ends
