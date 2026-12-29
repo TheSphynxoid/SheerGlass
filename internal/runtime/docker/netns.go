@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"maps"
 	"net/netip"
 	"os"
@@ -180,11 +181,20 @@ func (d *Driver) holderStarted(id, name string) {
 // (Report.Held): the server words each itself.
 const (
 	reasonEngineTooOld = "tailnet-engine-too-old: not started: Docker keeps the default route of its network namespace on its gateway network only from Docker 28 (API 1.48) on"
-	reasonRouteUnsafe  = "tailnet-route-unsafe: stopped: a default route of its network namespace went through another network than its gateway network, or could not be read"
+	reasonRouteUnsafe  = "tailnet-route-unsafe: stopped: a default route of its network namespace went through another network than its gateway network; tried again once its config or networks change"
+	reasonRouteUnread  = "tailnet-route-unread: stopped: the routes of its network namespace could not be read; tried again within a minute"
 )
 
 // minGatewayAPI is the first API version whose engine honours gw-priority.
 const minGatewayAPI = "1.48"
+
+// routeRetry is how long a holder whose routes could not be read is kept
+// off before it is tried again (the agent is woken then).
+const routeRetry = time.Minute
+
+// maxRouteFile bounds what is read of a namespace's route table: a larger
+// one is a table that can't be read.
+const maxRouteFile = 256 << 10
 
 // hasIPv6 reports whether the kernel has IPv6 (ProcRoot/sys/net/ipv6).
 func (d *Driver) hasIPv6() bool {
@@ -213,20 +223,71 @@ func gatewayPrint(c model.Container) string {
 	return c.ConfigHash + "\x00" + strings.Join(nets, "\x00")
 }
 
+// routeBlocks is what the driver keeps of holders it stopped: those whose
+// default route left their gateway network (unsafe, by name, with their
+// gatewayPrint), kept in the record so that an agent restart starts no
+// unsafe namespace again, and those whose routes could not be read
+// (unread, by name, until when they stay off), in memory.
+func (d *Driver) routeBlocks() (unsafe map[string]string, unread map[string]time.Time) {
+	d.own.mu.Lock()
+	unsafe = maps.Clone(d.record().RouteBlocked)
+	d.own.mu.Unlock()
+	d.mu.Lock()
+	unread = maps.Clone(d.routeUnread)
+	d.mu.Unlock()
+	return unsafe, unread
+}
+
+// noteRoutes records what checkGateways found of holder c: unsafe, its
+// routes left its gateway network; unread, they could not be read; neither,
+// they are safe.
+func (d *Driver) noteRoutes(c model.Container, unsafe, unread bool) {
+	d.own.mu.Lock()
+	r := d.record()
+	if _, had := r.RouteBlocked[c.Name]; unsafe || had {
+		if unsafe {
+			if r.RouteBlocked == nil {
+				r.RouteBlocked = map[string]string{}
+			}
+			r.RouteBlocked[c.Name] = gatewayPrint(c)
+		} else {
+			delete(r.RouteBlocked, c.Name)
+		}
+		d.saveRecord()
+	}
+	d.own.mu.Unlock()
+	d.mu.Lock()
+	if unread {
+		if d.routeUnread == nil {
+			d.routeUnread = map[string]time.Time{}
+		}
+		until := d.clk().Now().Add(routeRetry)
+		d.routeUnread[c.Name] = until
+		d.mu.Unlock()
+		j := d.jobs()
+		j.mu.Lock()
+		d.wakeAt(j, d.clk(), until)
+		j.mu.Unlock()
+		return
+	}
+	delete(d.routeUnread, c.Name)
+	d.mu.Unlock()
+}
+
 // pairOff takes out of cs each container with a gateway network that can't
 // run as it must, with every container that shares its namespace, and
 // says why (by name, Report.Held): on an engine before minGatewayAPI, which
-// ignores gw-priority; and one whose default route left its gateway network
-// (checkGateways), until its config or networks change. What is taken out
-// is not made, and an existing one goes as a container the assignment no
-// longer has: nothing serves where the namespace's route can't be trusted.
-// Every other container is applied as ever.
+// ignores gw-priority; one whose default route left its gateway network
+// (checkGateways), until its config or networks change; and one whose
+// routes could not be read, for routeRetry. What is taken out is not made,
+// and an existing one goes as a container the assignment no longer has:
+// nothing serves where the namespace's route can't be trusted. Every other
+// container is applied as ever.
 func (d *Driver) pairOff(cs []model.Container) ([]model.Container, map[string]string) {
 	off := map[string]string{}
 	v := d.cli.ClientVersion()
-	d.mu.Lock()
-	blocked := maps.Clone(d.routeBlocked)
-	d.mu.Unlock()
+	unsafe, unread := d.routeBlocks()
+	now := d.clk().Now()
 	for _, c := range cs {
 		if c.GatewayNetwork == "" {
 			continue
@@ -234,8 +295,10 @@ func (d *Driver) pairOff(cs []model.Container) ([]model.Container, map[string]st
 		switch {
 		case v == "" || versions.LessThan(v, minGatewayAPI):
 			off[c.Name] = reasonEngineTooOld
-		case blocked[c.Name] != "" && blocked[c.Name] == gatewayPrint(c):
+		case unsafe[c.Name] != "" && unsafe[c.Name] == gatewayPrint(c):
 			off[c.Name] = reasonRouteUnsafe
+		case !unread[c.Name].IsZero() && now.Before(unread[c.Name]):
+			off[c.Name] = reasonRouteUnread
 		}
 	}
 	for _, c := range cs {
@@ -249,29 +312,24 @@ func (d *Driver) pairOff(cs []model.Container) ([]model.Container, map[string]st
 	return slices.DeleteFunc(slices.Clone(cs), func(c model.Container) bool { _, ok := off[c.Name]; return ok }), off
 }
 
-// checkGateways reads, after the apply, the default routes (IPv4 and IPv6)
-// of each running container of cs with a gateway network. One through any
-// other network, or routes that can't be read, stop it and every container
-// sharing its namespace, said so in off (reasonRouteUnsafe); pairOff keeps
-// them out until their config or networks change. It fails closed: a
-// gateway Docker did not keep (an engine that ignores gw-priority, an IPv6
-// route of an app network) never carries the namespace's traffic.
-func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, off map[string]string, event func(string, ...any)) {
+// checkGateways reads the default routes (IPv4 and IPv6) of each running
+// container of cs with a gateway network that only (nil: every one)
+// admits. One through any other network, or routes that can't be read,
+// stop it and every container sharing its namespace, said so in the map it
+// returns (reasonRouteUnsafe, reasonRouteUnread); pairOff keeps them out
+// (until their config or networks change, or for routeRetry). It fails
+// closed: a gateway Docker did not keep (an engine that ignores gw-priority,
+// an IPv6 route of an app network) never carries the namespace's traffic.
+// It runs as soon as the holder's turn ends, so that window is that turn's
+// alone, and again at the end of the apply for a holder no turn applied.
+func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, only func(model.Container) bool, event func(string, ...any)) map[string]string {
+	var off map[string]string
 	for _, c := range cs {
-		if c.GatewayNetwork == "" {
+		if c.GatewayNetwork == "" || only != nil && !only(c) {
 			continue
 		}
-		why := d.leavesItsGateway(ctx, c)
-		d.mu.Lock()
-		if why == "" {
-			delete(d.routeBlocked, c.Name)
-		} else {
-			if d.routeBlocked == nil {
-				d.routeBlocked = map[string]string{}
-			}
-			d.routeBlocked[c.Name] = gatewayPrint(c)
-		}
-		d.mu.Unlock()
+		why, unread := d.leavesItsGateway(ctx, c)
+		d.noteRoutes(c, why != "" && !unread, unread)
 		if why == "" {
 			continue
 		}
@@ -287,26 +345,43 @@ func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, off ma
 				event("container %s could not be stopped", n)
 			}
 		}
+		reason := reasonRouteUnsafe
+		if unread {
+			reason = reasonRouteUnread
+		}
+		if off == nil {
+			off = map[string]string{}
+		}
 		for _, n := range names {
-			off[n] = reasonRouteUnsafe
+			off[n] = reason
 		}
 		event("stopped container %s and those in its network namespace: %s", c.Name, why)
 	}
+	return off
 }
 
 // leavesItsGateway says why a default route of running container c's
 // namespace goes elsewhere than its gateway network's gateway, or can't be
-// told ("" when every one goes there, or it does not run).
-func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) string {
+// told (unread), "" when every one goes there, or it does not run. The
+// routes are read from the host's proc filesystem (ProcRoot/<pid>/net),
+// never through the container, whose programs could print another table,
+// and bounded (maxRouteFile). The container is inspected again after the
+// read: one that stopped or was replaced meanwhile (its pid perhaps
+// another process's) is a table that can't be read.
+func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) (why string, unread bool) {
 	r, err := d.cli.ContainerInspect(ctx, c.Name, client.ContainerInspectOptions{})
 	if err != nil {
 		if cerrdefs.IsNotFound(err) {
-			return ""
+			return "", false
 		}
-		return "its state could not be read"
+		return "its state could not be read", true
 	}
 	if r.Container.State == nil || !r.Container.State.Running {
-		return ""
+		return "", false
+	}
+	pid, started := r.Container.State.Pid, r.Container.State.StartedAt
+	if pid <= 0 {
+		return "its process could not be told", true
 	}
 	allowed := map[netip.Addr]bool{}
 	if ns := r.Container.NetworkSettings; ns != nil && ns.Networks[c.GatewayNetwork] != nil {
@@ -317,27 +392,51 @@ func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) string
 			}
 		}
 	}
-	var v4, v6 strings.Builder
-	if err := d.run(ctx, r.Container.ID, c.Name, []string{"cat", "/proc/net/route"}, nil, nil, &v4); err != nil {
-		return "its IPv4 routes could not be read"
+	dir := filepath.Join(cmp.Or(d.RouteRoot, d.ProcRoot, "/proc"), strconv.Itoa(pid), "net")
+	v4, err := readBounded(filepath.Join(dir, "route"))
+	if err != nil {
+		return "its IPv4 routes could not be read", true
 	}
-	gws, ok := defaultRoutes4(v4.String())
+	gws, ok := defaultRoutes4(v4)
 	if !ok {
-		return "its IPv4 routes could not be read"
+		return "its IPv4 routes could not be read", true
 	}
-	if err := d.run(ctx, r.Container.ID, c.Name, []string{"cat", "/proc/net/ipv6_route"}, nil, nil, &v6); err != nil {
+	if v6, err := readBounded(filepath.Join(dir, "ipv6_route")); err != nil {
 		if d.hasIPv6() {
-			return "its IPv6 routes could not be read"
+			return "its IPv6 routes could not be read", true
 		}
 	} else {
-		gws = append(gws, defaultRoutes6(v6.String())...)
+		gws = append(gws, defaultRoutes6(v6)...)
+	}
+	again, err := d.cli.ContainerInspect(ctx, c.Name, client.ContainerInspectOptions{})
+	if err != nil || again.Container.ID != r.Container.ID || again.Container.State == nil || !again.Container.State.Running ||
+		again.Container.State.Pid != pid || again.Container.State.StartedAt != started {
+		return "it changed while its routes were read", true
 	}
 	for _, gw := range gws {
 		if !allowed[gw] {
-			return "a default route goes through another network than " + c.GatewayNetwork
+			return "a default route goes through another network than " + c.GatewayNetwork, false
 		}
 	}
-	return ""
+	return "", false
+}
+
+// readBounded is the file at path, refused when it holds more than
+// maxRouteFile bytes.
+func readBounded(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxRouteFile+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxRouteFile {
+		return "", fmt.Errorf("%s holds more than %d bytes", filepath.Base(path), maxRouteFile)
+	}
+	return string(b), nil
 }
 
 // defaultRoutes4 are the gateways of the default routes in a

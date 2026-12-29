@@ -799,6 +799,7 @@ func (r *rig) applyHeld(a *model.Assignment) runtime.Report {
 func TestTailnetStoppedWhenItsRouteLeaves(t *testing.T) {
 	r := newRig(t)
 	r.d.ProcRoot = t.TempDir()
+	r.d.RouteRoot = "/proc" // the routes, as the kernel has them
 	if err := os.MkdirAll(filepath.Join(r.d.ProcRoot, "sys", "net", "ipv4"), 0o755); err != nil {
 		t.Fatal(err)
 	}

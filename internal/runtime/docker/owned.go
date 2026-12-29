@@ -63,6 +63,11 @@ type ownRecord struct {
 	// Aside is each stop-first update under way, by the container's name
 	// (setaside.go): written before the old container stops.
 	Aside map[string]*asideRecord `json:"set_aside,omitempty"`
+	// RouteBlocked is, by name, each holder of a network namespace whose
+	// default route left its gateway network, and what it is remembered by
+	// (gatewayPrint, netns.go): kept off until either changes, an agent
+	// restart included.
+	RouteBlocked map[string]string `json:"route_blocked,omitempty"`
 }
 
 // recordState is the driver's ownRecord, loaded from RecordFile on first
@@ -117,6 +122,7 @@ func (d *Driver) record() *ownRecord {
 	}
 	d.own.rec.Pulls = r.Pulls
 	d.own.rec.Aside = r.Aside
+	d.own.rec.RouteBlocked = r.RouteBlocked
 	return &d.own.rec
 }
 

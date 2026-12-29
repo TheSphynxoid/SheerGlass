@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // nsSysctls are sg-tailnet's: no forwarding, no IPv6.
@@ -46,20 +49,31 @@ func procRoute(gw netip.Addr) string {
 // loopback's reject route.
 const procRoute6NoDefault = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n"
 
-// nsFake is a live fake engine whose holder's routes are as they should
-// be: its default route through sg-egress, none for IPv6.
+// nsPID is the process every running container of nsFake has: its
+// namespace's routes are read from <ProcRoot>/nsPID/net.
+const nsPID = 4242
+
+// nsFake is a live fake engine whose containers run as nsPID.
 func nsFake() *fakeEngine {
-	f := &fakeEngine{images: true, live: true, startedAt: map[string]string{}, gateways: nsGateways}
-	f.execOut = func(_ string, cmd []string) (string, int) {
-		switch strings.Join(cmd, " ") {
-		case "cat /proc/net/route":
-			return procRoute(nsGateways["sg-egress"]), 0
-		case "cat /proc/net/ipv6_route":
-			return procRoute6NoDefault, 0
-		}
-		return "", 127
+	return &fakeEngine{images: true, live: true, startedAt: map[string]string{}, gateways: nsGateways, pid: nsPID}
+}
+
+// nsRoutes writes the host's view of nsPID's routes under d's ProcRoot;
+// "" leaves a file out (it can't be read).
+func nsRoutes(t *testing.T, d *Driver, v4, v6 string) {
+	t.Helper()
+	dir := filepath.Join(d.ProcRoot, strconv.Itoa(nsPID), "net")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	return f
+	for name, text := range map[string]string{"route": v4, "ipv6_route": v6} {
+		os.Remove(filepath.Join(dir, name))
+		if text != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 // nsPair is a platform container holding a network namespace (on the edge
@@ -90,6 +104,9 @@ func nsDriver(t *testing.T, f *fakeEngine) *Driver {
 	if err := os.MkdirAll(filepath.Join(d.ProcRoot, "sys", "net", "ipv6"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The holder's routes as they should be: through sg-egress, none for
+	// IPv6.
+	nsRoutes(t, d, procRoute(nsGateways["sg-egress"]), procRoute6NoDefault)
 	return d
 }
 
@@ -365,6 +382,7 @@ func TestSysctlsWithoutIPv6(t *testing.T) {
 		}
 		f := nsFake()
 		d := nsDriver(t, f)
+		d.RouteRoot = d.ProcRoot
 		d.ProcRoot = root
 		if _, err := d.Apply(context.Background(), nsPair()); err != nil {
 			t.Fatal(err)
@@ -445,39 +463,39 @@ func TestPairNeedsAnEngineThatKeepsItsGateway(t *testing.T) {
 	}
 }
 
-// After every apply, the holder's default routes are read: one, IPv4 or
-// IPv6, through any network but its gateway network stops the pair, said
-// so (tailnet-route-unsafe), and the pair is not made again until its
-// config or its networks change. One that can't be read stops it too.
+// As its turn ends, and after the apply for one no turn applied, the
+// holder's default routes are read from the host (never through the
+// container): one, IPv4 or IPv6, through any network but its gateway
+// network stops the pair, said so (tailnet-route-unsafe), and the pair is
+// not made again until its config or its networks change, an agent restart
+// included. Routes that can't be read stop it too (tailnet-route-unread),
+// tried again after routeRetry.
 func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
 	ctx := context.Background()
 	appGW := nsGateways["sg-aa-shop-default"]
-	routes := map[string]func(cmd string) (string, int){
-		"IPv4 through an app network": func(cmd string) (string, int) {
-			if cmd == "cat /proc/net/route" {
-				return procRoute(appGW), 0
-			}
-			return procRoute6NoDefault, 0
-		},
-		"IPv6 through an app network": func(cmd string) (string, int) {
-			if cmd == "cat /proc/net/route" {
-				return procRoute(nsGateways["sg-egress"]), 0
-			}
-			return "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fd000249000200000000000000000001 00000400 00000001 00000000 00000003     eth1\n" + procRoute6NoDefault, 0
-		},
-		"routes that can't be read": func(cmd string) (string, int) { return "", 1 },
+	cases := map[string]struct {
+		v4, v6 string
+		word   string
+	}{
+		"IPv4 through an app network": {procRoute(appGW), procRoute6NoDefault, "tailnet-route-unsafe"},
+		"IPv6 through an app network": {procRoute(nsGateways["sg-egress"]),
+			"00000000000000000000000000000000 00 00000000000000000000000000000000 00 fd000249000200000000000000000001 00000400 00000001 00000000 00000003     eth1\n" + procRoute6NoDefault,
+			"tailnet-route-unsafe"},
+		"routes that can't be read": {"", "", "tailnet-route-unread"},
+		"a table too large to read": {procRoute(nsGateways["sg-egress"]) + strings.Repeat("\n", maxRouteFile), procRoute6NoDefault, "tailnet-route-unread"},
 	}
-	for name, out := range routes {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := nsFake()
-			f.execOut = func(_ string, cmd []string) (string, int) { return out(strings.Join(cmd, " ")) }
 			d := nsDriver(t, f)
+			d.RecordFile = filepath.Join(t.TempDir(), "record.json")
+			nsRoutes(t, d, tc.v4, tc.v6)
 			rep, err := d.Apply(ctx, nsPair())
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, n := range []string{"sg-holder", "sg-shared"} {
-				if w := heldWord(rep, n); w != "tailnet-route-unsafe" {
+				if w := heldWord(rep, n); w != tc.word {
 					t.Errorf("%s held as %q", n, rep.Held[n])
 				}
 			}
@@ -496,26 +514,109 @@ func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
 				t.Errorf("still running: %v", r)
 			}
 			// Applied again, as its stop wakes nothing and a tick may: the
-			// pair is not started again.
+			// pair is not started again, by this agent or (an unsafe route)
+			// by one started anew on the same record.
 			before := len(f.created)
 			rep, err = d.Apply(ctx, nsPair())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r := running(); len(r) != 0 || len(f.created) != before || heldWord(rep, "sg-holder") != "tailnet-route-unsafe" {
+			if r := running(); len(r) != 0 || len(f.created) != before || heldWord(rep, "sg-holder") != tc.word {
 				t.Errorf("applied again: running %v, %d made, held %v", r, len(f.created)-before, rep.Held)
 			}
-			// Its networks change: it is tried again.
-			f.execOut = nsFake().execOut
+			if tc.word == "tailnet-route-unsafe" {
+				again := nsDriver(t, f)
+				again.ProcRoot, again.RecordFile = d.ProcRoot, d.RecordFile
+				if rep, err = again.Apply(ctx, nsPair()); err != nil || heldWord(rep, "sg-holder") != tc.word || len(f.created) != before {
+					t.Errorf("after a restart: %v, held %v, %d made", err, rep.Held, len(f.created)-before)
+				}
+			}
+			nsRoutes(t, d, procRoute(nsGateways["sg-egress"]), procRoute6NoDefault)
 			a := nsPair()
-			a.Containers[1].Networks = []string{"sg-egress"}
+			if tc.word == "tailnet-route-unsafe" {
+				// Its networks change: it is tried again.
+				a.Containers[1].Networks = []string{"sg-egress"}
+			} else {
+				// A minute on: it is tried again.
+				d.mu.Lock()
+				for n := range d.routeUnread {
+					d.routeUnread[n] = time.Now().Add(-time.Second)
+				}
+				d.mu.Unlock()
+			}
 			if rep, err = d.Apply(ctx, a); err != nil || len(rep.Held) != 0 {
-				t.Fatalf("with another network: %v, held %v", err, rep.Held)
+				t.Fatalf("tried again: %v, held %v", err, rep.Held)
 			}
 			if r := running(); len(r) != 2 {
-				t.Errorf("with another network, running %v", r)
+				t.Errorf("tried again, running %v", r)
 			}
 		})
+	}
+}
+
+// The holder is checked as its own turn ends, while another app's turn
+// still waits (here for a dependency whose state does not come): an unsafe
+// route is not left up for the whole apply.
+func TestPairCheckedAsItsTurnEnds(t *testing.T) {
+	f := nsFake()
+	d := nsDriver(t, f)
+	nsRoutes(t, d, procRoute(nsGateways["sg-aa-shop-default"]), procRoute6NoDefault)
+	a := nsPair()
+	labels := func(svc string) map[string]string {
+		return map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "default", resolve.LabelApp: "shop",
+			resolve.LabelService: svc, resolve.LabelConfigHash: "h-" + svc}
+	}
+	a.Containers = append(a.Containers,
+		model.Container{Name: "sg-aa-shop-db", Image: "db:1", ConfigHash: "h-db", Labels: labels("db"), Networks: []string{"sg-aa-shop-default"}},
+		model.Container{Name: "sg-aa-shop-web", Image: "web:1", ConfigHash: "h-web", Labels: labels("web"), Networks: []string{"sg-aa-shop-default"},
+			DependsOn: []string{"sg-aa-shop-db"}})
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free) // a failed wait never leaves the apply waiting
+	f.mu.Lock()
+	f.inspectHold = map[string]chan struct{}{"sg-aa-shop-db": release}
+	f.mu.Unlock()
+	done := make(chan runtime.Report, 1)
+	go func() {
+		rep, err := d.Apply(context.Background(), a)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- rep
+	}()
+	stopped := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, c := range f.changes {
+			if strings.HasPrefix(c, "POST /containers/sg-holder/stop") {
+				return true
+			}
+		}
+		return false
+	}
+	testwait.For(t, "the holder stopped while the shop's turn waits", stopped)
+	select {
+	case <-done:
+		t.Error("the apply ended before the holder was stopped")
+	default:
+	}
+	free()
+	if rep := <-done; heldWord(rep, "sg-holder") != "tailnet-route-unsafe" || heldWord(rep, "sg-shared") != "tailnet-route-unsafe" {
+		t.Errorf("held %v", rep.Held)
+	}
+}
+
+// The routes are never read through the container: nothing is run in it.
+func TestRoutesReadFromTheHost(t *testing.T) {
+	f := nsFake()
+	f.execOut = func(string, []string) (string, int) {
+		t.Error("a command was run in the holder")
+		return "", 1
+	}
+	d := nsDriver(t, f)
+	if rep, err := d.Apply(context.Background(), nsPair()); err != nil || len(rep.Held) != 0 {
+		t.Fatalf("%v, held %v", err, rep.Held)
 	}
 }
 

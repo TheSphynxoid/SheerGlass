@@ -140,6 +140,11 @@ type fakeEngine struct {
 	gateways map[string]netip.Addr
 	execOut  func(container string, cmd []string) (string, int)
 	execRuns map[string]execRun
+	// pid, live, is the process id inspect gives a running container.
+	// inspectHold keeps an inspect of the container it names (as asked
+	// for) waiting until its channel is closed.
+	pid         int
+	inspectHold map[string]chan struct{}
 }
 
 type execRun struct {
@@ -223,6 +228,11 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && p != "/containers/json" && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+			if ch := f.inspectHold[id]; ch != nil {
+				f.mu.Unlock()
+				<-ch
+				f.mu.Lock()
+			}
 			i := find(id)
 			if i < 0 || f.gone[f.containers[i].ID] {
 				notFound()
@@ -230,6 +240,9 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			}
 			c := f.containers[i]
 			st := &container.State{Status: c.State, Running: c.State == container.StateRunning, StartedAt: f.startedAt[c.ID]}
+			if st.Running {
+				st.Pid = f.pid
+			}
 			if c.Health != nil {
 				st.Health = &container.Health{Status: c.Health.Status}
 			}

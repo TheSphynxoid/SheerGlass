@@ -49,14 +49,19 @@ const DefaultHealthWait = 120 * time.Second
 type Driver struct {
 	cli *client.Client
 	// ProcRoot is where the host's proc filesystem is ("" for /proc): an
-	// IPv6 sysctl is set only where the kernel has IPv6 (netns.go).
-	ProcRoot string
+	// IPv6 sysctl is set only where the kernel has IPv6, and a namespace's
+	// routes are read there (netns.go). RouteRoot, when set, is where the
+	// routes are read instead (a test's kernel without IPv6 has its own
+	// ProcRoot).
+	ProcRoot  string
+	RouteRoot string
 	// holders are the containers of the last assignment another shares the
 	// network namespace of (netns.go): a start of one wakes the agent.
 	holders atomic.Pointer[map[string]bool]
-	// routeBlocked is, by name, each holder whose default route left its
-	// gateway network, and what it is remembered by (gatewayPrint).
-	routeBlocked map[string]string
+	// routeUnread is, by name, each holder whose routes could not be read,
+	// and until when it is kept off (netns.go); a route that left the
+	// gateway network is kept in the record (ownRecord.RouteBlocked).
+	routeUnread map[string]time.Time
 	// DataRoot holds volume directories under <DataRoot>/volumes and
 	// container files under <DataRoot>/platform.
 	DataRoot string
@@ -371,7 +376,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	// A namespace whose route can't be trusted is not served (netns.go).
 	cs, pairHeld := d.pairOff(cs)
+	var pairMu sync.Mutex
 	defer func() {
+		pairMu.Lock()
+		defer pairMu.Unlock()
 		for n, why := range pairHeld {
 			if rep.Held == nil {
 				rep.Held = map[string]string{}
@@ -700,6 +708,31 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	d.pruneFailures(cs)
 	var late lateHolds
+	// A holder of a namespace whose routes must stay on its gateway network
+	// is checked as soon as its turn ends (netns.go), not after every
+	// other app's: that turn alone is the window.
+	gatewayChecked := map[string]bool{}
+	checkTurn := func(turn []int) {
+		var mine []string
+		for _, i := range turn {
+			if cs[i].GatewayNetwork != "" && !steps[i].held && !late.has(identityOf(cs[i])) {
+				mine = append(mine, cs[i].Name)
+			}
+		}
+		if len(mine) == 0 {
+			return
+		}
+		off := d.checkGateways(ctx, cs, func(c model.Container) bool { return slices.Contains(mine, c.Name) }, turnEvent)
+		pairMu.Lock()
+		defer pairMu.Unlock()
+		for _, n := range mine {
+			gatewayChecked[n] = true
+		}
+		if pairHeld == nil {
+			pairHeld = map[string]string{}
+		}
+		maps.Copy(pairHeld, off)
+	}
 	turns := appTurns(cs)
 	errs := make([]error, len(turns))
 	var wg sync.WaitGroup
@@ -726,6 +759,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 				late.add(c, containerWhy(err))
 				skipped[c.Name] = true
 			}
+			checkTurn(turn)
 		}()
 	}
 	wg.Wait()
@@ -765,10 +799,17 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// update of the holder taken back) joins it again, as it is.
 	d.restartHeldSharers(ctx, cs, func(c model.Container) bool { _, ok := hold.why(c); return ok }, event)
 	// The routes of a namespace that must keep its gateway, as they are now.
+	// Those no turn checked (held, or failed in theirs) are read now.
+	pairMu.Lock()
+	checked := maps.Clone(gatewayChecked)
+	pairMu.Unlock()
+	off := d.checkGateways(ctx, cs, func(c model.Container) bool { return !checked[c.Name] }, event)
+	pairMu.Lock()
 	if pairHeld == nil {
 		pairHeld = map[string]string{}
 	}
-	d.checkGateways(ctx, cs, pairHeld, event)
+	maps.Copy(pairHeld, off)
+	pairMu.Unlock()
 
 	// The new containers are up: retire what the assignment no longer has.
 	// A roll's old container left by a crash drains with its service's
