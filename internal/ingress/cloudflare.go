@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -27,6 +28,15 @@ type Cloudflare interface {
 	// ManagedComment. A record for host without that tag is ErrNotOurs and
 	// is never changed.
 	EnsureCNAME(ctx context.Context, zoneID, host, target string) error
+	// EnsureAddresses points host at addrs (the box's tailnet addresses)
+	// through DNS-only (never proxied) A and AAAA records tagged
+	// ManagedComment, one for each address, removing a tagged record of
+	// host that is no longer one of them. A record for host without that
+	// tag is ErrNotOurs, and nothing is changed.
+	EnsureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) error
+	// DeleteAddresses removes host's tagged A and AAAA records; any other
+	// record of host is left alone.
+	DeleteAddresses(ctx context.Context, zoneID, host string) error
 	// ListZones returns every zone the token can see.
 	ListZones(ctx context.Context) ([]Zone, error)
 	// VerifyToken checks the API token and the permissions SheerGlass needs.
@@ -360,6 +370,101 @@ func (c *CloudflareAPI) EnsureCNAME(ctx context.Context, zoneID, host, target st
 		return err
 	}
 	return c.audit(ctx, "dns.change", host, map[string]any{"host": host, "action": "update", "target": target})
+}
+
+// EnsureAddresses makes host's records the tagged, DNS-only A and AAAA
+// records of addrs: each missing one is created, each tagged record of
+// host that is none of them (a tunnel's CNAME before, an old address) is
+// removed, after. Any untagged record of host refuses it with no write.
+func (c *CloudflareAPI) EnsureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) error {
+	if len(addrs) == 0 {
+		return fmt.Errorf("cloudflare: %s: no address to point at", host)
+	}
+	path := recordsPath(zoneID)
+	var recs []dnsRecord
+	if err := c.call(ctx, http.MethodGet, path, url.Values{"name": {host}}, nil, &recs); err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if r.Comment != ManagedComment {
+			return fmt.Errorf("%s (%s record): %w", host, r.Type, ErrNotOurs)
+		}
+	}
+	addrType := func(a netip.Addr) string {
+		if a.Is4() {
+			return "A"
+		}
+		return "AAAA"
+	}
+	var want []dnsRecord
+	for _, a := range addrs {
+		a = a.Unmap()
+		want = append(want, dnsRecord{Type: addrType(a), Name: host, Content: a.String(), Proxied: false, TTL: 1, Comment: ManagedComment})
+	}
+	same := func(a, b dnsRecord) bool {
+		return a.Type == b.Type && a.Content == b.Content && !a.Proxied && !b.Proxied
+	}
+	var made, gone []string
+	for _, w := range want {
+		if slices.ContainsFunc(recs, func(r dnsRecord) bool { return same(r, w) }) {
+			continue
+		}
+		// An old CNAME of the host is removed first: no other record may
+		// stand beside one.
+		for _, r := range recs {
+			if r.Type == "CNAME" && !slices.Contains(gone, r.ID) {
+				if err := c.call(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil, nil); err != nil {
+					return err
+				}
+				gone = append(gone, r.ID)
+			}
+		}
+		if err := c.call(ctx, http.MethodPost, path, nil, w, nil); err != nil {
+			return err
+		}
+		made = append(made, w.Type+" "+w.Content)
+	}
+	for _, r := range recs {
+		if slices.Contains(gone, r.ID) || slices.ContainsFunc(want, func(w dnsRecord) bool { return same(r, w) }) {
+			continue
+		}
+		if err := c.call(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil, nil); err != nil {
+			return err
+		}
+		gone = append(gone, r.ID)
+	}
+	if len(made) == 0 && len(gone) == 0 {
+		return nil
+	}
+	targets := make([]string, len(want))
+	for i, w := range want {
+		targets[i] = w.Content
+	}
+	return c.audit(ctx, "dns.change", host, map[string]any{"host": host, "action": "addresses", "target": strings.Join(targets, ","), "proxied": false})
+}
+
+// DeleteAddresses deletes host's tagged A and AAAA records. A record of
+// host without the tag, or of another type, is left alone.
+func (c *CloudflareAPI) DeleteAddresses(ctx context.Context, zoneID, host string) error {
+	path := recordsPath(zoneID)
+	var recs []dnsRecord
+	if err := c.call(ctx, http.MethodGet, path, url.Values{"name": {host}}, nil, &recs); err != nil {
+		return err
+	}
+	n := 0
+	for _, r := range recs {
+		if r.Comment != ManagedComment || (r.Type != "A" && r.Type != "AAAA") {
+			continue
+		}
+		if err := c.call(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil, nil); err != nil {
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	return c.audit(ctx, "dns.change", host, map[string]any{"host": host, "action": "delete addresses"})
 }
 
 func recordsPath(zoneID string) string {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -95,6 +96,10 @@ func (r *registrarFake) PutTunnelIngress(context.Context, string, []string, stri
 	panic("not used")
 }
 func (r *registrarFake) EnsureCNAME(context.Context, string, string, string) error { panic("not used") }
+func (r *registrarFake) EnsureAddresses(context.Context, string, string, []netip.Addr) error {
+	panic("not used")
+}
+func (r *registrarFake) DeleteAddresses(context.Context, string, string) error { panic("not used") }
 func (r *registrarFake) ManagedRecords(ctx context.Context, zoneID string) ([]ingress.Record, error) {
 	r.mu.Lock()
 	block, recs := r.blockRecords, append([]ingress.Record(nil), r.records[zoneID]...)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,12 @@ type fakeCloudflare struct {
 	// onEnsure and onHostRecords, when set, are called with the host of
 	// each EnsureCNAME and HostRecords, outside mu.
 	onEnsure, onHostRecords func(host string)
+	// addrs is each host's DNS-only address records (EnsureAddresses),
+	// addrZone the zone they were written in, addrsGone the hosts whose
+	// were deleted (DeleteAddresses). dns[host] fails either.
+	addrs     map[string][]netip.Addr
+	addrZone  map[string]string
+	addrsGone []string
 }
 
 func newFakeCloudflare() *fakeCloudflare {
@@ -148,6 +155,33 @@ func (f *fakeCloudflare) TunnelRoutes(context.Context, string) ([]string, error)
 	defer f.mu.Unlock()
 	f.reads++
 	return slices.Clone(f.routes), nil
+}
+
+func (f *fakeCloudflare) EnsureAddresses(_ context.Context, zoneID, host string, addrs []netip.Addr) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.dns[host]; err != nil {
+		return err
+	}
+	if f.addrs == nil {
+		f.addrs, f.addrZone = map[string][]netip.Addr{}, map[string]string{}
+	}
+	f.addrs[host], f.addrZone[host] = slices.Clone(addrs), zoneID
+	delete(f.cnames, host) // a tagged CNAME of the host is replaced
+	return nil
+}
+
+func (f *fakeCloudflare) DeleteAddresses(_ context.Context, zoneID, host string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.dns[host]; err != nil {
+		return err
+	}
+	if _, ok := f.addrs[host]; ok {
+		delete(f.addrs, host)
+		f.addrsGone = append(f.addrsGone, host)
+	}
+	return nil
 }
 
 func (f *fakeCloudflare) EnsureCNAME(_ context.Context, zoneID, host, target string) error {

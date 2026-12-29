@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -601,5 +602,63 @@ func TestAuditContextAddsFieldsOrSilencesTheEntry(t *testing.T) {
 	}
 	if es := e.audit(t, "dns.delete"); len(es) != 0 {
 		t.Errorf("dns.delete entries = %d, want none", len(es))
+	}
+}
+
+// The box's tailnet addresses go into tagged, DNS-only A and AAAA records:
+// a tunnel's tagged CNAME of the host before is replaced, an untagged
+// record refuses the host with no write, an old address goes, and
+// DeleteAddresses takes only the tagged A and AAAA records.
+func TestEnsureAddressesTaggedDNSOnly(t *testing.T) {
+	e := newCFEnv(t)
+	ctx := context.Background()
+	v4, v6 := netip.MustParseAddr("100.64.0.7"), netip.MustParseAddr("fd7a:115c:a1e0::7")
+	e.f.records = []fakeRecord{{ID: "c1", Type: "CNAME", Name: "ops.example.test", Content: "tun-1.cfargotunnel.com", Proxied: true, Comment: ManagedComment}}
+	if err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{v4, v6}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range e.f.records {
+		if r.Proxied || r.Comment != ManagedComment {
+			t.Errorf("record %+v is proxied or untagged", r)
+		}
+		got = append(got, r.Type+" "+r.Content)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"A 100.64.0.7", "AAAA fd7a:115c:a1e0::7"}) {
+		t.Fatalf("records %v", got)
+	}
+	if len(e.audit(t, "dns.change")) != 1 {
+		t.Errorf("want one dns.change entry")
+	}
+	writes := len(e.f.writes)
+	if err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{v4, v6}); err != nil || len(e.f.writes) != writes {
+		t.Errorf("unchanged: %v, %v", err, e.f.writes[writes:])
+	}
+	// A new address replaces the old one.
+	if err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{netip.MustParseAddr("100.64.0.8")}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.f.records) != 1 || e.f.records[0].Content != "100.64.0.8" {
+		t.Errorf("after a new address: %+v", e.f.records)
+	}
+	// Untagged: refused, nothing written.
+	e.f.records = append(e.f.records, fakeRecord{ID: "u1", Type: "TXT", Name: "own.example.test", Content: "x"})
+	writes = len(e.f.writes)
+	if err := e.cf.EnsureAddresses(ctx, zoneID, "own.example.test", []netip.Addr{v4}); !errors.Is(err, ErrNotOurs) || len(e.f.writes) != writes {
+		t.Errorf("an untagged record: %v, writes %v", err, e.f.writes[writes:])
+	}
+	// Delete: the tagged address alone.
+	e.f.records = append(e.f.records, fakeRecord{ID: "u2", Type: "A", Name: "ops.example.test", Content: "192.0.2.9"})
+	if err := e.cf.DeleteAddresses(ctx, zoneID, "ops.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range e.f.records {
+		if r.Name == "ops.example.test" && r.Comment == ManagedComment {
+			t.Errorf("left %+v", r)
+		}
+	}
+	if !slices.ContainsFunc(e.f.records, func(r fakeRecord) bool { return r.ID == "u2" }) {
+		t.Error("deleted an untagged record")
 	}
 }

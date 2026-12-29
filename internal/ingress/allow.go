@@ -72,7 +72,11 @@ type AllowRule struct {
 	// Tailnet: the request must come from a device of the box's tailnet,
 	// as the verifier tells by WhoIs on sg-tailnet (Sg-Peer). Only a list
 	// of the tailnet edge (NewTailnetAllow, sg-caddytailnet) holds one.
+	// Tags are its tailnet_tags: a tagged device passes only with one of
+	// them. Like Token, they are the server's, for the verifier's table,
+	// and never written into Caddy's config.
 	Tailnet bool
+	Tags    []string
 }
 
 // NewAllow is the list l of the route routeID as the public edge (sg-caddy,
@@ -131,7 +135,7 @@ func newAllow(routeID string, l []spec.AllowEntry, tailnet bool) (*Allow, error)
 		if e.Tailnet && !tailnet {
 			continue
 		}
-		rule := AllowRule{Slot: -1, Tailnet: e.Tailnet}
+		rule := AllowRule{Slot: -1, Tailnet: e.Tailnet, Tags: slices.Clone(e.TailnetTags)}
 		for _, s := range e.IPs {
 			p, err := netip.ParsePrefix(s)
 			if err != nil || p.String() != s {
