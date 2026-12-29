@@ -4724,11 +4724,11 @@ release with migrations. What to know:
   the ingress node can't check it; `routes` by anyone but an operator, or
   outside the default organisation; a tailnet entry outside the default
   organisation. See "v0.21.0" in docs/changes.md.
-- **A rollback to v0.20.5 opens what the lists closed.** Every upgrade
+- **A rollback below v0.21.0 opens what the lists closed.** Every upgrade
   copies the database first, and a rollback puts that copy back ("Rolling
-  back an upgrade"): it holds no list, no route and no tailnet entry, as
-  v0.20.5 knows none, and nothing done since the upgrade. (v0.20.5 never
-  reads v0.21.0's database: it refuses one with migrations it does not
+  back an upgrade"): it holds no list, no route and no tailnet entry, as a
+  release below v0.21.0 (v0.20.6, or v0.20.5) knows none, and nothing done
+  since the upgrade. (Such a release never reads v0.21.0's database: it refuses one with migrations it does not
   know.) The ingress node keeps serving what it runs, lists included, until
   it takes an assignment from the rolled-back server (after a deploy on it,
   or a save that recomposes it). From then on each service is served as

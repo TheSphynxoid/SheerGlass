@@ -24,7 +24,8 @@ release you know. The whole story of a release is in
   v0.21.0, no node key, the verifier's port clashing or its key unreadable);
   `routes` deployed by anyone but an operator, or outside the default
   organisation.
-- A rollback to v0.20.5 opens what the lists closed: it puts back the
+- A rollback below v0.21.0 (to v0.20.6, or v0.20.5) opens what the lists
+  closed: it puts back the
   database from before the upgrade, which has none, so once the ingress node
   takes an assignment from the rolled-back server, every service that got a
   list since the upgrade is open to everybody, and routes and tailnet-only
