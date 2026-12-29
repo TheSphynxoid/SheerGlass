@@ -469,7 +469,7 @@ func TestSubnetChangeRefusedWhileARunUsesTheNetwork(t *testing.T) {
 	}
 	// So does dropNetwork, which looks again: a run may start in between.
 	managed := map[string]container.Summary{"sg-shop-web": f.containers[0]}
-	err = d.dropNetwork(ctx, &network.Summary{Network: n.Network}, managed, func(string, ...any) {})
+	err = d.dropNetwork(ctx, &network.Summary{Network: n.Network}, managed, nil, func(string, ...any) {})
 	if err == nil || !errors.Is(err, runtime.ErrRunHoldsNetwork) || !strings.Contains(err.Error(), "rn-0a1b") {
 		t.Fatalf("dropNetwork err = %v, want one naming run rn-0a1b", err)
 	}

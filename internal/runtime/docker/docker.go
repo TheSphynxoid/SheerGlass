@@ -424,14 +424,23 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		exists[n.Name] = true
 	}
 	for _, p := range plans {
-		if p.refused != nil || (p.existing != nil && (hold.joins(cs, p.spec.Name) || keptForHeld[p.spec.Name])) {
+		if p.refused != nil || (p.existing != nil && (hold.joins(cs, p.spec) || keptForHeld[p.spec.Name])) {
 			// Not made, nor made again: what a held app has stays as it is.
 			// One that isn't there yet is made all the same: no held
 			// container is on it, and the others that join it need it.
 			continue
 		}
 		if p.recreate {
-			if err := d.dropNetwork(ctx, p.existing, managed, event); err != nil {
+			// The held namespace part is taken off it, not removed: it
+			// keeps serving, and joins the network made again as it runs.
+			leave := func(name string) bool {
+				if isPlatformNet(p.spec) {
+					return false
+				}
+				id, ok := d.recordedApp(name)
+				return ok && hold.has(id) && leavesNetworksAsIs(id)
+			}
+			if err := d.dropNetwork(ctx, p.existing, managed, leave, event); err != nil {
 				if !errors.Is(err, runtime.ErrRunHoldsNetwork) {
 					return err
 				}
@@ -1330,8 +1339,10 @@ func (d *Driver) networkUsers(ctx context.Context, n *network.Summary) ([]contai
 
 // dropNetwork removes a managed network and the managed containers using
 // it (planNetworks made sure no other container, and no run, does).
-// Removed containers leave managed, so they are created again.
-func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed map[string]container.Summary, event func(string, ...any)) error {
+// Removed containers leave managed, so they are created again. Those leave
+// (by name; nil: none) names are taken off the network instead, and kept,
+// as they run: managed then lists them off it.
+func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed map[string]container.Summary, leave func(string) bool, event func(string, ...any)) error {
 	// Users are looked up again: one may have joined since planNetworks.
 	// Every one is checked before any is removed.
 	users, err := d.networkUsers(ctx, n)
@@ -1347,6 +1358,20 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 	for _, u := range users {
 		if isRunContainer(u) {
 			continue // refused above; never removed here
+		}
+		if name := containerName(u); leave != nil && leave(name) {
+			if _, err := d.cli.NetworkDisconnect(ctx, n.ID, client.NetworkDisconnectOptions{Container: u.ID, Force: true}); err != nil {
+				return &containerErr{name, fmt.Errorf("leave network %s: %w", n.Name, err)}
+			}
+			if m, ok := managed[name]; ok && m.NetworkSettings != nil {
+				ns := *m.NetworkSettings
+				ns.Networks = maps.Clone(ns.Networks)
+				delete(ns.Networks, n.Name)
+				m.NetworkSettings = &ns
+				managed[name] = m
+			}
+			event("took container %s off network %s to make it again; it is held, and keeps running", name, n.Name)
+			continue
 		}
 		if err := d.remove(ctx, u.ID, 0); err != nil {
 			return &containerErr{containerName(u), err}

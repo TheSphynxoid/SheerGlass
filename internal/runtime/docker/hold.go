@@ -125,15 +125,24 @@ func (h *heldApps) close(cs []model.Container) {
 	}
 }
 
-// joins reports whether a held container of cs joins the network name.
-func (h *heldApps) joins(cs []model.Container, name string) bool {
+// joins reports whether a held container of cs joins the network n. The
+// platform's held namespace part (partNamespace) keeps no app network: it
+// is taken off one made again (dropNetwork) and joins the new one, as it
+// runs.
+func (h *heldApps) joins(cs []model.Container, n model.NetworkSpec) bool {
 	for _, c := range cs {
-		if _, ok := h.why(c); ok && slices.Contains(c.Networks, name) {
+		if _, ok := h.why(c); ok && slices.Contains(c.Networks, n.Name) && !(isNamespacePart(c) && !isPlatformNet(n)) {
 			return true
 		}
 	}
 	return false
 }
+
+// leavesNetworksAsIs reports whether the container recorded as of app id,
+// held, is taken off an app network made again rather than removed with it
+// (dropNetwork): the platform's namespace part, whose failure keeps no app
+// network.
+func leavesNetworksAsIs(id appIdentity) bool { return id.Part == partNamespace }
 
 // reasons is why each held container of cs is held (nil when none is), as
 // an error of that container's reads.
@@ -154,17 +163,18 @@ func (h *heldApps) reasons(cs []model.Container) map[string]string {
 }
 
 // heldRunOn reports whether a running container of a held app (by its
-// recorded app) is on the network name, and whether one of those apps
-// failed (or all wait).
-func (d *Driver) heldRunOn(managed map[string]container.Summary, h heldApps, name string) (on, failing bool) {
+// recorded app) is on the network spec, and whether one of those apps
+// failed (or all wait). The platform's namespace part keeps no app network
+// (leavesNetworksAsIs).
+func (d *Driver) heldRunOn(managed map[string]container.Summary, h heldApps, spec model.NetworkSpec) (on, failing bool) {
 	for n, c := range managed {
 		if c.NetworkSettings == nil {
 			continue
 		}
-		if _, ok := c.NetworkSettings.Networks[name]; !ok {
+		if _, ok := c.NetworkSettings.Networks[spec.Name]; !ok {
 			continue
 		}
-		if id, ok := d.recordedApp(n); ok && h.has(id) {
+		if id, ok := d.recordedApp(n); ok && h.has(id) && !(leavesNetworksAsIs(id) && !isPlatformNet(spec)) {
 			on = true
 			failing = failing || !h.waiting(id)
 		}
@@ -181,7 +191,7 @@ func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, manag
 	for changed := true; changed; {
 		changed = false
 		for _, p := range plans {
-			on, failing := d.heldRunOn(managed, *h, p.spec.Name)
+			on, failing := d.heldRunOn(managed, *h, p.spec)
 			if p.refused != nil || !p.recreate || !on {
 				continue
 			}

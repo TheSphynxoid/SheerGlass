@@ -785,7 +785,7 @@ func TestDropNetworkRechecksUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	managed := map[string]container.Summary{}
-	err = e.d.dropNetwork(e.ctx, &nets.Items[0], managed, func(string, ...any) {})
+	err = e.d.dropNetwork(e.ctx, &nets.Items[0], managed, nil, func(string, ...any) {})
 	if err == nil || !strings.Contains(err.Error(), plain) {
 		t.Fatalf("err = %v, want one naming %s", err, plain)
 	}

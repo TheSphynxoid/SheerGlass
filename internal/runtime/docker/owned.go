@@ -37,12 +37,20 @@ import (
 
 // appIdentity is an app as the control plane gave it in an assignment: its
 // id (ID) or, from a control plane that sent none, its organisation and
-// name.
+// name. Part sets apart a part of the platform held on its own
+// (partNamespace).
 type appIdentity struct {
-	ID  string `json:"id,omitempty"`
-	Org string `json:"org,omitempty"`
-	App string `json:"app,omitempty"`
+	ID   string `json:"id,omitempty"`
+	Org  string `json:"org,omitempty"`
+	App  string `json:"app,omitempty"`
+	Part string `json:"part,omitempty"`
 }
+
+// partNamespace is the part of the platform that holds a network namespace
+// of its own on a gateway network, with what shares it (the tailnet pair,
+// sg-tailnet and sg-caddytailnet): its waits, failures and their memory
+// hold it alone, never Caddy, cloudflared, the verifier or an app.
+const partNamespace = "netns"
 
 // ownRecord is what the driver made and was told: Created, the ids of the
 // containers it created; Names, each container name an assignment named,
@@ -142,7 +150,18 @@ func identityOf(c model.Container) appIdentity {
 	if c.AppID != "" {
 		return appIdentity{ID: c.AppID}
 	}
-	return appIdentity{Org: c.Labels[resolve.LabelOrg], App: c.Labels[resolve.LabelApp]}
+	id := appIdentity{Org: c.Labels[resolve.LabelOrg], App: c.Labels[resolve.LabelApp]}
+	if isNamespacePart(c) {
+		id.Part = partNamespace
+	}
+	return id
+}
+
+// isNamespacePart reports whether c is of the platform's partNamespace: a
+// platform container with a gateway network (the namespace's holder) or in
+// another's namespace.
+func isNamespacePart(c model.Container) bool {
+	return c.AppID == "" && isPlatform(c) && (c.GatewayNetwork != "" || c.NetworkOf != "")
 }
 
 // noteAssignment records the names cs, an assignment's containers, give,
