@@ -766,37 +766,83 @@ func (s *Store) NodeTailnet(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "tailnet", nodeID)
 }
 
-// NodeTailnetJoin is what a node's tailnet device last told of its join:
-// joinedAt, the time (unix ns) the auth key it joined with was set (0: it
-// never joined), and lostAt, since when it has said it needs a login
-// again (0: it has not). A node that does not exist is ErrNotFound.
-func (s *Store) NodeTailnetJoin(ctx context.Context, nodeID string) (joinedAt, lostAt int64, err error) {
-	err = s.q.QueryRowContext(ctx, `SELECT tailnet_joined_at, tailnet_lost_at FROM nodes WHERE id=?`, nodeID).Scan(&joinedAt, &lostAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, ErrNotFound
-	}
-	return joinedAt, lostAt, err
+// TailnetJoin is what decides the ingress node's tailnet join and the
+// pair's state volumes (migrations 0039 and 0040): every field is the
+// server's own, none a node's text.
+type TailnetJoin struct {
+	// JoinedAt is the time (unix ns) the auth key the device joined with
+	// was set (0: it has not joined the current control server); LostAt
+	// since when it has said it needs a login again (0: it has not).
+	JoinedAt, LostAt int64
+	// Server is the hash of the control server it last joined ("" none).
+	Server string
+	// KeyGen is the first generation of the node's assignment that carried
+	// the auth key set at KeyGenAt, for the current control server (0:
+	// none yet).
+	KeyGen, KeyGenAt int64
+	// States are the pair's state volumes the node was composed with.
+	States []string
+	// RemovalDue: the join's composition without the key is to be audited
+	// once the node applied it.
+	RemovalDue bool
 }
 
-// SetNodeTailnetJoin records what a node's tailnet device told of its join
-// (NodeTailnetJoin); changed reports whether either moved. A node that
-// does not exist is ErrNotFound.
-func (s *Store) SetNodeTailnetJoin(ctx context.Context, nodeID string, joinedAt, lostAt int64) (changed bool, err error) {
-	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET tailnet_joined_at=?, tailnet_lost_at=? WHERE id=? AND (tailnet_joined_at<>? OR tailnet_lost_at<>?)`,
-		joinedAt, lostAt, nodeID, joinedAt, lostAt)
-	if err != nil {
-		return false, err
+// NodeTailnetJoin is node nodeID's TailnetJoin. A node that does not
+// exist is ErrNotFound.
+func (s *Store) NodeTailnetJoin(ctx context.Context, nodeID string) (TailnetJoin, error) {
+	var j TailnetJoin
+	var states string
+	var due int
+	err := s.q.QueryRowContext(ctx, `SELECT tailnet_joined_at, tailnet_lost_at, tailnet_server, tailnet_key_gen, tailnet_key_gen_at, tailnet_states, tailnet_removal_due
+		FROM nodes WHERE id=?`, nodeID).Scan(&j.JoinedAt, &j.LostAt, &j.Server, &j.KeyGen, &j.KeyGenAt, &states, &due)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TailnetJoin{}, ErrNotFound
 	}
-	n, err := res.RowsAffected()
 	if err != nil {
-		return false, err
+		return TailnetJoin{}, err
 	}
-	if n == 0 {
-		if _, _, err := s.NodeTailnetJoin(ctx, nodeID); err != nil {
-			return false, err
+	if states != "" {
+		if err := json.Unmarshal([]byte(states), &j.States); err != nil {
+			return TailnetJoin{}, fmt.Errorf("node %s: its tailnet states: %w", nodeID, err)
 		}
 	}
-	return n > 0, nil
+	j.RemovalDue = due != 0
+	return j, nil
+}
+
+// UpdateNodeTailnetJoin changes node nodeID's TailnetJoin by fn, in one
+// transaction; changed reports whether fn changed it. A node that does
+// not exist is ErrNotFound.
+func (s *Store) UpdateNodeTailnetJoin(ctx context.Context, nodeID string, fn func(*TailnetJoin)) (changed bool, err error) {
+	err = s.Tx(ctx, func(tx *Store) error {
+		j, err := tx.NodeTailnetJoin(ctx, nodeID)
+		if err != nil {
+			return err
+		}
+		was, _ := json.Marshal(j)
+		fn(&j)
+		now, _ := json.Marshal(j)
+		if string(was) == string(now) {
+			return nil
+		}
+		changed = true
+		states := ""
+		if len(j.States) > 0 {
+			b, err := json.Marshal(j.States)
+			if err != nil {
+				return err
+			}
+			states = string(b)
+		}
+		due := 0
+		if j.RemovalDue {
+			due = 1
+		}
+		_, err = tx.q.ExecContext(ctx, `UPDATE nodes SET tailnet_joined_at=?, tailnet_lost_at=?, tailnet_server=?, tailnet_key_gen=?, tailnet_key_gen_at=?,
+			tailnet_states=?, tailnet_removal_due=? WHERE id=?`, j.JoinedAt, j.LostAt, j.Server, j.KeyGen, j.KeyGenAt, states, due, nodeID)
+		return err
+	})
+	return changed, err
 }
 
 // MarkRecomposeDue records that a change to node nodeID committed and could

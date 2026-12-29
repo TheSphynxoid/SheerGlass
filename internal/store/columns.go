@@ -140,6 +140,8 @@ var columnGroups = []columnGroup{
 		notify_state.open oauth_clients.first_party oauth_codes.used runs.stop_requested`},
 	{KindPublic, "a capability flag the agent announces on its poll", `nodes.verify nodes.tailnet`},
 	{KindPublic, "a time (unix ns) the ingress node's tailnet device joined with a key set then, or began to need a login", `nodes.tailnet_joined_at nodes.tailnet_lost_at`},
+	{KindPublic, "what decides the ingress node's tailnet join: a control server's hash, a generation and a key's time, state volume names, a flag", `
+		nodes.tailnet_server nodes.tailnet_key_gen nodes.tailnet_key_gen_at nodes.tailnet_states nodes.tailnet_removal_due`},
 	{KindPublic, "a count of changes to a node that committed and are not composed into its assignment yet", `nodes.recompose_due`},
 	{KindPublic, "an address a person signs in with or was sent a code at; queries find the account by it, and it is shown to operators", `
 		accounts.email email_verifications.email`},

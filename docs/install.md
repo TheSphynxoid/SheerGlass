@@ -1485,14 +1485,26 @@ made in your tailnet's admin (or `headscale preauthkeys create --tags
 tag:<name>`), whose tag your tailnet's policy lets your people reach on port
 443 alone. A deploy is refused without them, with the reason. The key is in
 `sg-tailnet`'s container config (`docker inspect`, and Docker's files on the
-node) until the device first joins: once the node reports it joined,
-`sg-tailnet` is made again without it, which stops the tailnet's routes for a
-few seconds, once (the deploy that brings the pair says so). Its state in
-`sg-tailnetstate` keeps it joined from then on. Use a single-use key all the
-same: until that join anyone who can read Docker's config could use it. A
-key saved while the device is joined is not sent to it (nothing stops); one
-saved after the device said it needs a login is, and leaves again at the
-next join. If the node
+node) until the device first joins: once the node reports it joined (a
+report of the device running on the control server `tailnet.control_url`
+names, from an assignment that carried the key), `sg-tailnet` is made again
+without it, which stops the tailnet's routes for a few seconds, once (the
+deploy or the save that sends a key says so). Its state in
+`sg-tailnetstate-<hash>`, a volume of that control server's, keeps it joined
+from then on. Use a single-use key all the same: until that join anyone who
+can read Docker's config could use it. A key saved while the device is
+joined is not sent to it (nothing stops); one saved after the device said it
+needs a login is, and leaves again at the next join.
+
+Changing `tailnet.control_url`, once the device has joined, resets the pair:
+the save needs a new `tailnet.auth_key` with it. `sg-tailnet` starts on an
+empty state volume of the new server's (never the old server's state), and
+from the save until the device has joined the new server the routes on the
+tailnet answer 403, so that the old tailnet's devices keep no access;
+`sheerglass status` says `tailnet-server-changed` meanwhile. Once it has
+joined, the key leaves its config (a few seconds' stop) and the old server's
+state volume is removed from the node. The old device stays in the old
+server's admin: delete it there. If the node
 can't run the pair later (its agent rolled back, the key can't be read),
 those routes are served on no edge, never open, and `sheerglass status`
 warns `tailnet-off` with the reason in parentheses; the other routes go on.
@@ -5345,7 +5357,7 @@ System setting: an operator saves it.
 
 Tailnet control server. Type: string. Default: `""`. Scope: server. Applies: recompose.
 
-The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. Empty is Tailscale's own (controlplane.tailscale.com). The auth key was made for one server: changing this needs tailnet.auth_key again in the same save. Only operators see its value.
+The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. Empty is Tailscale's own (controlplane.tailscale.com). The auth key was made for one server: changing this needs tailnet.auth_key again in the same save. A change resets the box's tailnet device: it starts on an empty state of the new server's, the tailnet's routes answer 403 until it has joined there, and the old server's state is removed then. Only operators see its value.
 
 System setting: an operator saves it.
 

@@ -432,7 +432,9 @@ var registry = []Entry{
 		Type: "string", Default: "", Example: "https://headscale.example.net", OperatorValue: true,
 		Explain: "The tailnet's control server, as an https:// URL with no user, query or fragment: a Headscale server's. " +
 			"Empty is Tailscale's own (" + DefaultTailnetControlHost + "). The auth key was made for one server: " +
-			"changing this needs tailnet.auth_key again in the same save. Only operators see its value.",
+			"changing this needs tailnet.auth_key again in the same save. A change resets the box's tailnet device: it starts on an " +
+			"empty state of the new server's, the tailnet's routes answer 403 until it has joined there, and the old server's " +
+			"state is removed then. Only operators see its value.",
 	}, "", validTailnetControlURL, func(s *Snapshot, v string) { s.Tailnet.ControlURL = v }),
 	def(Entry{
 		Key: "tailnet.image", Title: "Tailnet image", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,

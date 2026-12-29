@@ -14,6 +14,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -41,7 +42,16 @@ const (
 	TailnetNoNodeKey         = "tailnet-no-node-key"
 	TailnetNoAuthKey         = "tailnet-no-auth-key"
 	TailnetAuthKeyUnreadable = "tailnet-auth-key-unreadable"
+	// TailnetServerChanged: tailnet.control_url names another server than
+	// the one the device last joined; the pair runs to join it, and the
+	// routes on the tailnet answer 403 until it has, so that the old
+	// tailnet's devices never keep access.
+	TailnetServerChanged = "tailnet-server-changed"
 )
+
+// tailnetServerNote is what a save that changes the control server says.
+const tailnetServerNote = "the box's tailnet device starts anew on the new control server, from an empty state: the routes served on the tailnet answer 403 until it has joined there (tailnet-server-changed), " +
+	"and its state of the old server is removed then; the old device stays in the old server's admin: delete it there"
 
 // tailnetLoginGrace is how long the box's device may say it needs a login
 // (needs-login, needs-machine-auth), on the server's clock, before status
@@ -132,17 +142,46 @@ func (s *Service) tailnetEntry(ctx context.Context, snap *settings.Snapshot, ing
 	return t, "", nil
 }
 
-// tailnetJoin is what decides whether sg-tailnet is given the auth key:
-// the ingress node's join (NodeTailnetJoin) and the time tailnet.auth_key
-// was set (keyAt, 0 when there is none).
-type tailnetJoin struct{ joinedAt, lostAt, keyAt int64 }
+// tailnetJoin is what decides whether sg-tailnet is given the auth key,
+// and what the pair's state volumes are: the ingress node's join
+// (store.TailnetJoin) and the time tailnet.auth_key was set (keyAt, 0 when
+// there is none).
+type tailnetJoin struct {
+	store.TailnetJoin
+	keyAt int64
+}
 
-// withKey reports whether sg-tailnet gets the key: before the device first
-// joined, and again only once a person saved a key after the device said
-// it lost its state (needs a login). A key saved while it is joined is not
-// sent: TS_AUTH_ONCE would not use it, and it would sit in the config.
+// withKey reports whether sg-tailnet gets the key: before the device
+// joined the current control server, and again only once a person saved a
+// key after the device said it lost its state (needs a login). A key saved
+// while it is joined is not sent: TS_AUTH_ONCE would not use it, and it
+// would sit in the config.
 func (j tailnetJoin) withKey() bool {
-	return j.joinedAt == 0 || j.lostAt > 0 && j.keyAt > j.lostAt
+	return j.JoinedAt == 0 || j.LostAt > 0 && j.keyAt > j.LostAt
+}
+
+// closedFor reports whether the routes on the tailnet are closed under
+// the control server whose hash is server: the device last joined
+// another, and has not joined this one yet (TailnetServerChanged).
+func (j tailnetJoin) closedFor(server string) bool {
+	return j.Server != "" && j.Server != server
+}
+
+// dropsFor are the state volumes the node drops under the control server
+// controlURL: once the device joined it, every other state it was composed
+// with.
+func (j tailnetJoin) dropsFor(controlURL string) []string {
+	if j.JoinedAt == 0 || j.Server != ingress.TailnetServer(controlURL) {
+		return nil
+	}
+	cur := ingress.TailnetStateVolume(controlURL)
+	var out []string
+	for _, v := range j.States {
+		if v != cur && names.IsTailnetState(v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // tailnetJoinOf is the ingress node ingID's tailnetJoin. The key's time is
@@ -150,28 +189,118 @@ func (j tailnetJoin) withKey() bool {
 func (s *Service) tailnetJoinOf(ctx context.Context, ingID string) (tailnetJoin, error) {
 	var j tailnetJoin
 	var err error
-	if j.joinedAt, j.lostAt, err = s.st.NodeTailnetJoin(ctx, ingID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if j.TailnetJoin, err = s.st.NodeTailnetJoin(ctx, ingID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return j, err
 	}
+	j.keyAt, err = s.tailnetKeyAt(ctx)
+	return j, err
+}
+
+// tailnetKeyAt is the time (unix ns) tailnet.auth_key was set, 0 for none,
+// from its vault record, read without opening the value.
+func (s *Service) tailnetKeyAt(ctx context.Context) (int64, error) {
 	ms, err := s.vault.List(ctx, s.systemScope(s.settings.DefaultOrg()), settings.PlatformApp)
 	if err != nil {
-		return j, err
+		return 0, err
 	}
 	for _, m := range ms {
 		if m.Name == settings.TailnetAuthKeyVault {
-			j.keyAt = m.SetAt.UnixNano()
+			return m.SetAt.UnixNano(), nil
 		}
 	}
-	return j, nil
+	return 0, nil
 }
 
-// noteTailnetJoin takes what the ingress node nodeID's report told of the
-// device's join, after the report's transaction. A device that runs, having
-// been given the key, joined: that key's time is recorded and the node
-// composed again, so sg-tailnet is made without the key (the one stop the
-// setup announced). A device that needs a login, having joined, lost its
-// state: recorded, so that a key a person saves after it is sent.
-func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, facts *TailnetFacts) {
+// tailnetParts are what the ingress node's join makes of the pair under
+// snap: the state volumes it drops, and whether the routes on the tailnet
+// are closed (TailnetServerChanged).
+func (s *Service) tailnetParts(ctx context.Context, snap *settings.Snapshot, ingID string) (drop []string, closed bool, err error) {
+	if snap == nil || ingID == "" {
+		return nil, false, nil
+	}
+	j, err := s.tailnetJoinOf(ctx, ingID)
+	if err != nil {
+		return nil, false, err
+	}
+	return j.dropsFor(snap.Tailnet.ControlURL), j.closedFor(ingress.TailnetServer(snap.Tailnet.ControlURL)), nil
+}
+
+// noteTailnetServed records what the ingress node nodeID was sent of the
+// pair in a, its assignment as served: the state volume its sg-tailnet
+// mounts, and, when sg-tailnet carries the key, the first generation that
+// sent the key set now (a join counts only from a report at or after it).
+func (s *Service) noteTailnetServed(ctx context.Context, nodeID string, a *model.Assignment) {
+	c, ok := assignmentContainer(a, ingress.TailnetName)
+	if !ok {
+		return
+	}
+	state := pairStateOf(a)
+	keyed := slices.Contains(c.SecretEnv, "TS_AUTHKEY")
+	j, err := s.st.NodeTailnetJoin(ctx, nodeID)
+	if err != nil {
+		return
+	}
+	var keyAt int64
+	if keyed {
+		if keyAt, err = s.tailnetKeyAt(ctx); err != nil {
+			log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
+			return
+		}
+	}
+	newState := names.IsTailnetState(state) && !slices.Contains(j.States, state)
+	newKey := keyed && keyAt > 0 && (j.KeyGen == 0 || j.KeyGenAt != keyAt)
+	if !newState && !newKey {
+		return
+	}
+	if _, err := s.st.UpdateNodeTailnetJoin(ctx, nodeID, func(j *store.TailnetJoin) {
+		if names.IsTailnetState(state) && !slices.Contains(j.States, state) {
+			j.States = append(j.States, state)
+			if len(j.States) > maxTailnetStates {
+				j.States = j.States[len(j.States)-maxTailnetStates:]
+			}
+		}
+		if keyed && keyAt > 0 && (j.KeyGen == 0 || j.KeyGenAt != keyAt) {
+			j.KeyGen, j.KeyGenAt = a.Generation, keyAt
+		}
+	}); err != nil {
+		log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
+	}
+}
+
+// maxTailnetStates bounds the state volumes kept in a node's record: one
+// for each control server the box used before it joined another.
+const maxTailnetStates = 8
+
+// pairStateOf is the state volume a's sg-tailnet mounts, "" for none.
+func pairStateOf(a *model.Assignment) string {
+	c, ok := assignmentContainer(a, ingress.TailnetName)
+	if !ok {
+		return ""
+	}
+	for _, m := range c.Mounts {
+		if names.IsTailnetState(m.Volume) {
+			return m.Volume
+		}
+	}
+	return ""
+}
+
+// noteTailnetJoin takes what the ingress node nodeID's report, at applied
+// generation gen, told of the device's join, after the report's
+// transaction.
+//
+// A device that runs on the control server the settings name (its hash in
+// the report), having been sent the key at or before gen, joined: that
+// key's time and the server are recorded and the node composed again, so
+// sg-tailnet is made without the key (the stop the save or the deploy
+// announced), the routes on the tailnet open, and the old servers' state
+// is dropped. A report from before the key was sent, or of another server,
+// is no join. A device that needs a login, having joined, lost its state:
+// recorded, so that a key a person saves after it is sent.
+//
+// Once the node applied the composition without the key, its removal is
+// audited (node.tailnet_key_removed).
+func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, gen int64, facts *TailnetFacts) {
 	if facts == nil {
 		return
 	}
@@ -179,60 +308,106 @@ func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, facts *Tai
 	if err != nil || ingID != nodeID {
 		return
 	}
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		return
+	}
 	j, err := s.tailnetJoinOf(ctx, nodeID)
 	if err != nil {
 		log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
 		return
 	}
+	update := func(fn func(*store.TailnetJoin)) bool {
+		changed, err := s.st.UpdateNodeTailnetJoin(ctx, nodeID, fn)
+		if err != nil {
+			log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
+		}
+		return changed && err == nil
+	}
+	if j.RemovalDue && s.appliedWithoutKey(ctx, nodeID, gen) {
+		if update(func(j *store.TailnetJoin) { j.RemovalDue = false }) {
+			if err := s.auditSystem(ctx, platformOrg, "node.tailnet_key_removed", nodeID, map[string]any{"generation": gen}); err != nil {
+				log.Printf("sheerglassd: api: audit node.tailnet_key_removed %s: %v", nodeID, err)
+			}
+		}
+	}
+	server := ingress.TailnetServer(snap.Tailnet.ControlURL)
 	switch facts.State {
 	case "running":
+		if facts.Server != server {
+			return // on another server, or none told: no join here
+		}
 		if !j.withKey() {
-			if j.lostAt > 0 { // back without a key: as joined
-				if _, err := s.st.SetNodeTailnetJoin(ctx, nodeID, j.joinedAt, 0); err != nil {
-					log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
-				}
+			if j.LostAt > 0 { // back without a key: as joined
+				update(func(j *store.TailnetJoin) { j.LostAt = 0 })
 			}
 			return
 		}
-		if j.keyAt == 0 {
-			return // no key was ever given: nothing to take away
+		if j.keyAt == 0 || j.KeyGen == 0 || j.KeyGenAt != j.keyAt || gen < j.KeyGen {
+			return // the key it runs with was not sent by then
 		}
-		if _, err := s.st.SetNodeTailnetJoin(ctx, nodeID, j.keyAt, 0); err != nil {
-			log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
+		keyAt := j.keyAt
+		if !update(func(j *store.TailnetJoin) {
+			j.JoinedAt, j.LostAt, j.Server, j.RemovalDue = keyAt, 0, server, true
+		}) {
 			return
 		}
 		if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
 			// The join is recorded: the node's next composition leaves the
 			// key out.
-			log.Printf("sheerglassd: api: node %s: sg-tailnet without its auth key is composed at the next change: %v", nodeID, err)
+			log.Printf("sheerglassd: api: node %s: sg-tailnet without its auth key is composed at the next poll: %v", nodeID, err)
+			s.recomposeDue.Store(nodeID, true)
 			if err := s.st.MarkRecomposeDue(ctx, nodeID); err != nil {
 				log.Printf("sheerglassd: api: node %s: mark its recompose due: %v", nodeID, err)
 			}
 		}
-		if err := s.auditSystem(ctx, platformOrg, "node.tailnet_joined", nodeID, map[string]any{"key_removed": true}); err != nil {
+		if err := s.auditSystem(ctx, platformOrg, "node.tailnet_joined", nodeID, map[string]any{"generation": gen}); err != nil {
 			log.Printf("sheerglassd: api: audit node.tailnet_joined %s: %v", nodeID, err)
 		}
 	case "needs-login", "needs-machine-auth":
-		if j.joinedAt > 0 && j.lostAt == 0 {
-			if _, err := s.st.SetNodeTailnetJoin(ctx, nodeID, j.joinedAt, s.now().UnixNano()); err != nil {
-				log.Printf("sheerglassd: api: the tailnet join of %s: %v", nodeID, err)
-			}
+		if j.JoinedAt > 0 && j.LostAt == 0 {
+			now := s.now().UnixNano()
+			update(func(j *store.TailnetJoin) {
+				if j.JoinedAt > 0 && j.LostAt == 0 {
+					j.LostAt = now
+				}
+			})
 		}
 	}
 }
 
+// appliedWithoutKey reports whether nodeID applied, at gen, its stored
+// assignment, whose sg-tailnet carries no key (or that has none).
+func (s *Service) appliedWithoutKey(ctx context.Context, nodeID string, gen int64) bool {
+	body, stored, err := s.st.Assignment(ctx, nodeID)
+	if err != nil || gen < stored {
+		return false
+	}
+	var a model.Assignment
+	if json.Unmarshal(body, &a) != nil {
+		return false
+	}
+	c, ok := assignmentContainer(&a, ingress.TailnetName)
+	return !ok || !slices.Contains(c.SecretEnv, "TS_AUTHKEY")
+}
+
 // tailnetServerChanged records, after a save that moved tailnet.control_url
-// (old to cur), that the device has joined no tailnet of the new server:
-// the key saved with it goes to sg-tailnet until it joins there.
+// (old to cur) to another server, that the device has joined no tailnet of
+// the new server: the key saved with it goes to sg-tailnet, on the new
+// server's state volume, until it joins there; the server it last joined
+// is kept, which closes the routes on the tailnet meanwhile.
 func (s *Service) tailnetServerChanged(ctx context.Context, org string, old, cur *settings.Snapshot) {
-	if org != s.settings.DefaultOrg() || old == nil || cur == nil || old.Tailnet.ControlURL == cur.Tailnet.ControlURL {
+	if org != s.settings.DefaultOrg() || old == nil || cur == nil ||
+		ingress.TailnetServer(old.Tailnet.ControlURL) == ingress.TailnetServer(cur.Tailnet.ControlURL) {
 		return
 	}
 	_, ingID, err := s.boxIngress(ctx, s.st)
 	if err != nil || ingID == "" {
 		return
 	}
-	if _, err := s.st.SetNodeTailnetJoin(ctx, ingID, 0, 0); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.st.UpdateNodeTailnetJoin(ctx, ingID, func(j *store.TailnetJoin) {
+		j.JoinedAt, j.LostAt, j.KeyGen, j.KeyGenAt = 0, 0, 0, 0
+	}); err != nil && !errors.Is(err, store.ErrNotFound) {
 		log.Printf("sheerglassd: api: the tailnet join of %s: %v", ingID, err)
 	}
 }
@@ -299,6 +474,11 @@ func (s *Service) tailnetPartOf(ctx context.Context, q *store.Store, nodeID stri
 			continue
 		}
 		r := h.onTailnet()
+		if plat != nil && plat.tailnetClosed {
+			// The device has not joined the server the settings name: the
+			// old tailnet's devices never keep access meanwhile.
+			r.Closed = true
+		}
 		t.routes = append(t.routes, r)
 		t.hosted = append(t.hosted, h)
 		if h.network != "" && !r.Closed {
@@ -692,7 +872,8 @@ func (s *Service) tailnetSaveNotes(ctx context.Context, org string, values map[s
 	}
 	_, keyGiven := values["tailnet.auth_key"]
 	_, tokenGiven := values["public.dns01_token"]
-	if !keyGiven && !tokenGiven {
+	moved := ingress.TailnetServer(cur.Tailnet.ControlURL) != ingress.TailnetServer(proposed.Tailnet.ControlURL)
+	if !keyGiven && !tokenGiven && !moved {
 		return nil, nil
 	}
 	_, ingID, err := s.boxIngress(ctx, s.st)
@@ -704,13 +885,19 @@ func (s *Service) tailnetSaveNotes(ctx context.Context, org string, values map[s
 		return nil, err
 	}
 	var out []string
-	if keyGiven {
-		// A key saved now is newer than any loss; a new server has no join.
-		sent := j.joinedAt == 0 || j.lostAt > 0 || cur.Tailnet.ControlURL != proposed.Tailnet.ControlURL
-		switch {
-		case !sent:
-			out = append(out, tailnetKeptNote)
-		case dryRun:
+	if moved {
+		out = append(out, tailnetServerNote)
+	}
+	// Whether the save sends a key: a new server's device has no join; a
+	// key saved now is newer than any loss.
+	sent := moved || keyGiven && (j.JoinedAt == 0 || j.LostAt > 0)
+	switch {
+	case keyGiven && !sent:
+		out = append(out, tailnetKeptNote)
+	case sent:
+		// Its second stop, once the device joined, is announced with it.
+		out = append(out, tailnetJoinNote)
+		if dryRun {
 			out = append(out, tailnetStopNote)
 		}
 	}
@@ -1017,6 +1204,9 @@ func (s *Service) tailnetWord(ctx context.Context, ingID string) (string, error)
 	if err != nil || word != "" {
 		return word, err
 	}
+	if j.closedFor(ingress.TailnetServer(snap.Tailnet.ControlURL)) {
+		return TailnetServerChanged, nil
+	}
 	_, keyState, err := s.verifierKeyState(ctx, ingID)
 	if err != nil {
 		return "", err
@@ -1043,7 +1233,7 @@ func (s *Service) tailnetKeyReadable(ctx context.Context, keyAt int64) (bool, er
 	}
 	var ok bool
 	v, err := s.vault.Resolve(ctx, s.systemScope(s.settings.DefaultOrg()), settings.PlatformApp, settings.TailnetAuthKeyVault)
-	clear([]byte(v))
+	_ = v // only whether it opens is kept; a Go string cannot be cleared
 	switch {
 	case err == nil:
 		ok = true
@@ -1072,6 +1262,10 @@ func (s *Service) boxSnapshotOrNil(ctx context.Context) *settings.Snapshot {
 // pair's word, or a gate's (the verifier can't decide the tailnet's
 // entries: they answer 403 on the tailnet).
 func tailnetOffMessage(word, node string) string {
+	if word == TailnetServerChanged {
+		return fmt.Sprintf("the routes with a tailnet entry answer 403 to every request on the tailnet until the box's device on %s has joined the control server tailnet.control_url names (%s): "+
+			"it was sent the new key; if it does not join, check the key and the server's admin (sheerglass status says tailnet-needs-login when it needs a login)", node, word)
+	}
 	if w, ok := gateWords[word]; ok {
 		return fmt.Sprintf("the routes with a tailnet entry answer 403 to every request on the tailnet, as the ingress node %s's verifier can't decide them (%s): %s", node, word, w)
 	}

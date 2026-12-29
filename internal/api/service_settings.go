@@ -171,7 +171,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := checkPullToken(req.Values, cur, proposed); err != nil {
 		return SettingsResult{}, err
 	}
-	if err := checkTailnetKey(req.Values, cur, proposed); err != nil {
+	if err := s.checkTailnetKey(ctx, req.Values, cur, proposed); err != nil {
 		return SettingsResult{}, err
 	}
 	if _, ok := req.Values["ingress.edge_subnet"]; ok && s.publicListen != "" {
@@ -276,7 +276,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		if err := checkPullToken(req.Values, old, proposed); err != nil {
 			return err
 		}
-		if err := checkTailnetKey(req.Values, old, proposed); err != nil {
+		if err := s.checkTailnetKey(ctx, req.Values, old, proposed); err != nil {
 			return err
 		}
 		if crossesBoundary(req.Values) {

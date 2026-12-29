@@ -538,7 +538,8 @@ func (r *rig) udpProbe(in string, to []string) map[string]bool {
 // made again Joined, neither container of the pair holds the key anywhere
 // Docker shows or keeps (its env, its whole inspect), and sg-tailnet stays
 // the same device of the tailnet, from its state and TS_AUTH_ONCE, also
-// after the pair was taken away and brought back.
+// after the pair was taken away and brought back; the state of a control
+// server the box left is dropped, never the current one.
 func TestTailnetKeyGoneOnceJoined(t *testing.T) {
 	r := newRig(t)
 	r.pulled(settings.DefaultTailnetImage)
@@ -584,5 +585,28 @@ func TestTailnetKeyGoneOnceJoined(t *testing.T) {
 	r.apply(r.realTailnetAssignmentOf(ingress.TailnetEntry{Joined: true}))
 	if again := r.tailnetIP(r.tailHolder(), socket); again != before {
 		t.Errorf("brought back without its key, the device is %s, was %s", again, before)
+	}
+	// The state of a control server the box left is dropped; the current
+	// server's, which sg-tailnet binds, is kept, and the device with it.
+	left := ingress.TailnetStateSpec("default", ingress.TailnetStateVolume("https://left.example.test"))
+	cur := ingress.TailnetStateSpec("default", ingress.TailnetStateVolume(headscaleURL))
+	leftDir := filepath.Join(r.d.DataRoot, "volumes", filepath.FromSlash(left.Path))
+	if err := os.MkdirAll(filepath.Join(leftDir, "files"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftDir, "files", "tailscaled.state"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := r.realTailnetAssignmentOf(ingress.TailnetEntry{Joined: true})
+	a.DropVolumes = []model.VolumeSpec{left, cur}
+	r.apply(a)
+	if _, err := os.Stat(leftDir); !os.IsNotExist(err) {
+		t.Errorf("the left server's state stays: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.d.DataRoot, "volumes", filepath.FromSlash(cur.Path))); err != nil {
+		t.Errorf("the current server's state went: %v", err)
+	}
+	if again := r.tailnetIP(r.tailHolder(), socket); again != before {
+		t.Errorf("after the drop, the device is %s, was %s", again, before)
 	}
 }

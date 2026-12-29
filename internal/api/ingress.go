@@ -72,6 +72,11 @@ type platform struct {
 	// (tailnetEntry), nil when it can't be: tailnetWord says why.
 	tailnet     *ingress.TailnetEntry
 	tailnetWord string
+	// tailnetDrop are the pair's state volumes of servers the device left,
+	// which the node drops; tailnetClosed closes the routes on the tailnet
+	// until the device joined the server the settings name.
+	tailnetDrop   []string
+	tailnetClosed bool
 }
 
 // selfReaches is what the control plane reaches beyond the box under
@@ -447,6 +452,9 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, tail
 		}
 		a.Containers = append(a.Containers, cs...)
 		a.Volumes = append(a.Volumes, vs...)
+		for _, v := range p.tailnetDrop {
+			a.DropVolumes = append(a.DropVolumes, ingress.TailnetStateSpec(org, v))
+		}
 	}
 	return nil
 }

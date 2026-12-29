@@ -1094,6 +1094,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			prevEff, _ = listsAside(effectiveApp(prev, ovr))
 		}
 		warnings = append(warnings, tailnetWarnings(sp, snap, facts)...)
+		if sp.UsesTailnet() {
+			if _, closed, err := s.tailnetParts(ctx, snap, ingID); err == nil && closed {
+				warnings = append(warnings, fmt.Sprintf("app %s: its services on the tailnet answer 403 until the box's tailnet device has joined the new control server (%s)", app, TailnetServerChanged))
+			}
+		}
 		warnings = append(warnings, tailnetDNSLines(sp, prevEff, facts)...)
 		join, err := s.tailnetJoinOf(ctx, in.box.nodeID)
 		if err != nil {

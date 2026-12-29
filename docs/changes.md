@@ -90,7 +90,11 @@ release you know. The whole story of a release is in
   config until the device first joins; then sg-tailnet is made again
   without it (the tailnet's routes stop for a few seconds, once, as the
   deploy that brings the pair says). A key saved while the device is joined
-  is not sent: save one after `tailnet-needs-login`.
+  is not sent: save one after `tailnet-needs-login`. The pair's state is a
+  volume of its control server's (`sg-tailnetstate-<hash>`): changing
+  `tailnet.control_url` once the device joined needs a new key in the same
+  save, and closes the routes on the tailnet (`tailnet-server-changed`) until
+  the device joined the new server; the old state is then removed.
 - A list with a tailnet entry and no token needs the verifier as a token
   does: its deploy is refused while `ingress.verify_port` clashes or the
   verifier key can't be read. An agent older than v0.21.0 is never sent the

@@ -362,10 +362,14 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	if err != nil {
 		return nil, err
 	}
+	drop, closed, err := s.tailnetParts(ctx, snap, ingNode)
+	if err != nil {
+		return nil, err
+	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct, snap: snap,
 		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey, verifyKeyState: keyState,
-		tailnet: tail, tailnetWord: tailWord}, nil
+		tailnet: tail, tailnetWord: tailWord, tailnetDrop: drop, tailnetClosed: closed}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones

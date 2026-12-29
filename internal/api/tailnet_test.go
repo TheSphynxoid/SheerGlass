@@ -267,9 +267,7 @@ func TestTailnetNeedsAKey(t *testing.T) {
 func TestTailnetPairRemovedKeepsState(t *testing.T) {
 	f, _, _ := tailnetBox(t)
 	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
-	if err := f.node.Report(context.Background(), f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
-		t.Fatal(err)
-	}
+	tailnetReport(t, f, "running")
 	res := deployAs(t, f, org, "office", exposedSpec("office", "office.example.test"), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	if _, ok := container(a, ingress.TailnetName); ok {
@@ -651,9 +649,7 @@ func TestTailnetKeyOnlyUntilTheFirstJoin(t *testing.T) {
 	svc := f.srv.Service()
 	report := func(state string) {
 		t.Helper()
-		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: state}}); err != nil {
-			t.Fatal(err)
-		}
+		tailnetReport(t, f, state)
 	}
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
 	res := deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
@@ -708,8 +704,8 @@ func TestTailnetKeyOnlyUntilTheFirstJoin(t *testing.T) {
 	if has, _ := pairHasKey(t, f); !has {
 		t.Error("a key saved after the state was lost is not sent")
 	}
-	if !saysPart(r3.Warnings, tailnetStopNote) {
-		t.Errorf("the save that sends the key says %q", r3.Warnings)
+	if !saysPart(r3.Warnings, tailnetStopNote) || !saysPart(r3.Warnings, tailnetJoinNote) {
+		t.Errorf("the save that sends the key says %q, want its stop now and at the join", r3.Warnings)
 	}
 	report("running")
 	if has, _ := pairHasKey(t, f); has {
@@ -729,9 +725,7 @@ func TestTailnetSaveSaysWhatItDoes(t *testing.T) {
 	tailnetReady(t, f)
 	svc := f.srv.Service()
 	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.net", ""), nil)
-	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
-		t.Fatal(err)
-	}
+	tailnetReport(t, f, "running")
 	if has, _ := pairHasKey(t, f); has {
 		t.Fatal("joined, the key stays")
 	}
@@ -783,9 +777,7 @@ func TestTailnetKeyNeverInLogsOrAudit(t *testing.T) {
 	svc := f.srv.Service()
 	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", "      tailnet_dns: public\n"), nil)
 	for _, state := range []string{"starting", "running", "needs-login"} {
-		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: state}}); err != nil {
-			t.Fatal(err)
-		}
+		tailnetReport(t, f, state)
 	}
 	const next = "tskey-auth-l0ggedNeverKeyOfTheTailnet0123456789"
 	if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.auth_key": next}), false); err != nil {
@@ -1030,4 +1022,137 @@ func tailnetEntriesOf(a *model.Assignment, domain string) []model.VerifyEntry {
 		}
 	}
 	return out
+}
+
+// tailnetReport has the ingress node's agent take its assignment (a poll:
+// what the server sent it) and report its device in state, on the control
+// server the settings name, at the generation it took.
+func tailnetReport(t *testing.T, f *fixture, state string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	ans, err := f.node.Poll(ctx, f.nodeID, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g int64
+	if ans.Assignment != nil {
+		g = ans.Assignment.Generation
+	}
+	snap, err := f.srv.Service().snapshot(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportTailnetAt(t, f, g, TailnetFacts{IPv4: "100.64.0.7", State: state, Server: ingress.TailnetServer(snap.Tailnet.ControlURL)})
+	return g
+}
+
+// reportTailnetAt reports facts of the ingress node's device at generation g.
+func reportTailnetAt(t *testing.T, f *fixture, g int64, facts TailnetFacts) {
+	t.Helper()
+	if err := f.node.Report(context.Background(), f.nodeID, Report{Generation: g, Tailnet: &facts}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A change of tailnet.control_url resets the pair: refused without a new
+// key once the device has joined; with one, sg-tailnet starts on a state
+// volume of the new server's (never the old state), and the tailnet's
+// routes are closed, with a status word, until the device joined the new
+// server. A report from before the change, or one that names the old
+// server, counts as no join. The join takes the key away and drops the old
+// server's state; the key's removal is audited once the node applied it.
+func TestTailnetServerChangeResetsThePair(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	const domain = "office.example.test"
+	deployAs(t, f, org, "office", tailnetOnly("office", domain, ""), nil)
+	// A running report before the node took the key counts as no join.
+	reportTailnetAt(t, f, 0, TailnetFacts{State: "running", Server: ingress.TailnetServer("")})
+	if has, _ := pairHasKey(t, f); !has {
+		t.Fatal("a report before the key was sent counted as the join")
+	}
+	tailnetReport(t, f, "running")
+	a, oldGen := nodeAssignment(t, f, f.nodeID)
+	oldState := pairStateOf(a)
+	if has, _ := pairHasKey(t, f); has || oldState != ingress.TailnetStateVolume("") {
+		t.Fatalf("joined: key %v, state %q", has, oldState)
+	}
+	const hs = "https://hs.example.net"
+	if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.control_url": hs}), false); kindOf(err) != KindInvalid ||
+		!strings.Contains(err.Error(), "tailnet.auth_key") || !strings.Contains(err.Error(), "anew") {
+		t.Fatalf("a new server without a key: %v", err)
+	}
+	const key2 = "tskey-auth-h3adscaleKeyOfTheTailnet0123456789"
+	res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.control_url": hs, "tailnet.auth_key": key2}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saysPart(res.Warnings, tailnetServerNote) || !saysPart(res.Warnings, tailnetJoinNote) {
+		t.Errorf("the save says %q", res.Warnings)
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	if s := pairStateOf(a); s != ingress.TailnetStateVolume(hs) || s == oldState {
+		t.Errorf("the new server's device runs on %q", s)
+	}
+	if has, _ := pairHasKey(t, f); !has {
+		t.Fatal("the new key is not sent")
+	}
+	closedNow := func() bool {
+		a, _ := nodeAssignment(t, f, f.nodeID)
+		r := tailnetRouteOf(t, a, domain)
+		return r != nil && r.Closed
+	}
+	if !closedNow() {
+		t.Error("the old tailnet's devices keep the route until the new join")
+	}
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.Tailnet == TailnetServerChanged }) {
+		t.Errorf("status nodes %+v", st.Nodes)
+	}
+	res2 := deployAs(t, f, org, "office", tailnetOnly("office", domain, ""), nil)
+	if !saysPart(res2.Warnings, "("+TailnetServerChanged+")") {
+		t.Errorf("a deploy meanwhile says %q", res2.Warnings)
+	}
+	// Reports that are no join on the new server: one from before the
+	// change, one naming the old server.
+	reportTailnetAt(t, f, oldGen, TailnetFacts{State: "running", Server: ingress.TailnetServer(hs)})
+	g := tailnetReportAt(t, f)
+	reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: ingress.TailnetServer("")})
+	if has, _ := pairHasKey(t, f); !has || !closedNow() {
+		t.Fatalf("an early or old server's report counted as the join (key %v)", has)
+	}
+	if strings.Contains(auditText(t, f.st), "node.tailnet_key_removed") {
+		t.Error("the key's removal audited before it was")
+	}
+	// The join on the new server.
+	reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: ingress.TailnetServer(hs)})
+	if has, _ := pairHasKey(t, f); has || closedNow() {
+		t.Fatalf("joined the new server: key %v, closed %v", has, closedNow())
+	}
+	a, _ = nodeAssignment(t, f, f.nodeID)
+	if len(a.DropVolumes) != 1 || a.DropVolumes[0] != ingress.TailnetStateSpec(org, oldState) {
+		t.Errorf("drops %+v, want the old server's state alone", a.DropVolumes)
+	}
+	if strings.Contains(auditText(t, f.st), "node.tailnet_key_removed") {
+		t.Error("the key's removal audited before the node applied it")
+	}
+	tailnetReport(t, f, "running")
+	if n := strings.Count(auditText(t, f.st), "node.tailnet_key_removed"); n != 1 {
+		t.Errorf("the key's removal audited %d times", n)
+	}
+}
+
+// tailnetReportAt has the ingress node take its assignment and returns its
+// generation, without a report.
+func tailnetReportAt(t *testing.T, f *fixture) int64 {
+	t.Helper()
+	ans, err := f.node.Poll(context.Background(), f.nodeID, 0, "")
+	if err != nil || ans.Assignment == nil {
+		t.Fatalf("poll: %v", err)
+	}
+	return ans.Assignment.Generation
 }
