@@ -72,7 +72,7 @@ func (u *Upgrader) openWork(need, reserve int64) (err error) {
 }
 
 func (u *Upgrader) useWork() error {
-	if u.SetTempDir == nil {
+	if u.SetTempDir == nil || u.keepTempDir {
 		return nil
 	}
 	if err := u.SetTempDir(u.work); err != nil {

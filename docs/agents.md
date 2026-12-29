@@ -3530,6 +3530,8 @@ Flags:
   `--accept-open` on your own: show the person the services it names, and
   pass it only when they say to roll back all the same ("Rolling back an
   upgrade" in install.md).
+  A SIGINT or SIGTERM while it compares ends it, `--accept-open` or not:
+  it says "stopped by hand; nothing was changed" and exits non-zero.
 - Going back from v0.15.0 to v0.14.0 needs this snapshot: it is the only
   supported way back. Never run an older `sheerglassd` on a v0.15.0
   database, and do not count on reinstalling v0.15.0 to repair it:

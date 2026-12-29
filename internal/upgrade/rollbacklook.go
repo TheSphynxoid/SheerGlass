@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +23,19 @@ const rollbackLookTimeout = 5 * time.Minute
 // databases: the caller can't tell what the rollback would change.
 var ErrRollbackUnread = errors.New("can't be read")
 
+// ErrRollbackStopped is a stop by hand (SIGINT, SIGTERM) while
+// RollbackDatabases looked: the person called the rollback off, which no
+// flag overrides. It never wraps ErrRollbackUnread.
+var ErrRollbackStopped = errors.New("stopped by hand; nothing was changed")
+
+// notifyStop has c hear SIGINT and SIGTERM until the returned func is
+// called (signal.Notify, signal.Stop): after it, they end the process as
+// before the look.
+func notifyStop(c chan<- os.Signal) func() {
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	return func() { signal.Stop(c) }
+}
+
 // RollbackDatabases lets look read, before anything of rp is done, the
 // database as it is now and the one rp would put back, each from a copy in
 // the upgrade's working folder (root's own, in memory when there is room,
@@ -31,8 +45,16 @@ var ErrRollbackUnread = errors.New("can't be read")
 // the backup. SQLite's temporary files go to the working folder too. A plan
 // that puts no database back calls nothing and returns nil. A copy that
 // can't be made or opened, no room for both or a look past
-// rollbackLookTimeout is ErrRollbackUnread, naming which.
-func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look func(ctx context.Context, now, back *store.Store) error) error {
+// rollbackLookTimeout is ErrRollbackUnread, naming which. A SIGINT or
+// SIGTERM meanwhile ends the look and is ErrRollbackStopped, whatever the
+// look returned.
+//
+// SQLite's temporary files go to the state folder, for the look and the
+// rollback's own opens after it: the process reads the folder once
+// (modernc's libc copies the environment at its first use), and the
+// working folder is gone by then. They are deleted as they are opened, on
+// the disk that holds the database anyway.
+func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look func(ctx context.Context, now, back *store.Store) (err error)) (err error) {
 	u.defaults()
 	if !rp.Server || rp.Time.IsZero() {
 		return nil
@@ -46,9 +68,41 @@ func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look
 	}
 	ctx, cancel := context.WithTimeout(ctx, rollbackLookTimeout)
 	defer cancel()
-	// A stop by hand ends the look, and the working folder is erased.
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// A stop by hand ends the look, the working folder is erased, and the
+	// rollback ends: a signal is told from every other end of the look.
+	ctx, stopLook := context.WithCancelCause(ctx)
+	defer stopLook(nil)
+	stops := make(chan os.Signal, 1)
+	notify := u.notifyStop
+	if notify == nil {
+		notify = notifyStop
+	}
+	unnotify := notify(stops)
+	var stopped atomic.Bool
+	looked := make(chan struct{})
+	heard := make(chan struct{})
+	go func() {
+		defer close(heard)
+		select {
+		case <-stops:
+			stopped.Store(true)
+			stopLook(ErrRollbackStopped)
+		case <-looked:
+		}
+	}()
+	defer func() {
+		close(looked)
+		<-heard
+		select {
+		case <-stops: // one that came as the look ended
+			stopped.Store(true)
+		default:
+		}
+		unnotify()
+		if stopped.Load() {
+			err = fmt.Errorf("the look: %w", ErrRollbackStopped)
+		}
+	}()
 	masters, err := BoxMasters(u.Paths.MasterKey)
 	if err != nil {
 		return fmt.Errorf("the master key %w: %w", ErrRollbackUnread, err)
@@ -64,6 +118,13 @@ func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look
 	if err != nil {
 		return fmt.Errorf("the database the rollback puts back %w: %w", ErrRollbackUnread, err)
 	}
+	if u.SetTempDir != nil {
+		if err := u.SetTempDir(filepath.Dir(u.Paths.StateDB)); err != nil {
+			return fmt.Errorf("SQLite's folder for temporary files %w: %w", ErrRollbackUnread, err)
+		}
+	}
+	u.keepTempDir = true
+	defer func() { u.keepTempDir = false }()
 	// Each copy, and as much again for its WAL, its migration and SQLite's
 	// temporary files.
 	if err := u.openWork(2*(size+backSize), 0); err != nil {

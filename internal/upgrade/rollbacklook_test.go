@@ -3,6 +3,7 @@ package upgrade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,8 +65,10 @@ func TestRollbackDatabasesLookAtCopies(t *testing.T) {
 }
 
 // The look writes nothing in the state folder, which is the running server's
-// (its disk, its user): both copies are made in the working folder, where
-// SQLite's temporary files go too.
+// (its disk, its user): both copies are made in the working folder. SQLite's
+// temporary files, deleted as they are opened, go to the state folder, for
+// the look and for the rollback after it: the process can set that folder
+// once only.
 func TestRollbackLookWritesOnlyInTheWorkingFolder(t *testing.T) {
 	b := oldBox(t)
 	must(t, b.upgrader(true, false).Run(context.Background()))
@@ -84,7 +87,10 @@ func TestRollbackLookWritesOnlyInTheWorkingFolder(t *testing.T) {
 	if after := folderState(t, state); during != before || after != before {
 		t.Errorf("the state folder changed:\nbefore %s\nduring %s\nafter  %s", before, during, after)
 	}
-	if want := filepath.Join(b.paths.Backups, diskWorkDir); tempDir != want {
+	// SQLite takes its folder once for the process (modernc's libc copies
+	// the environment at its first use): the rollback's own opens after
+	// the look need the state folder, so the look sets that one.
+	if want := state; tempDir != want {
 		t.Errorf("SQLite's temporary files go to %q, want %q", tempDir, want)
 	}
 	b.noLeftovers(t)
@@ -127,4 +133,52 @@ func folderState(t *testing.T, dir string) string {
 		s += " " + e.Name()
 	}
 	return s
+}
+
+// A stop by hand (SIGINT, SIGTERM) during the look ends the rollback: it is
+// ErrRollbackStopped, never ErrRollbackUnread, which --accept-open goes
+// past; also when it comes as the look ends. A look that ran to the end and
+// could not decide is ErrRollbackUnread.
+func TestRollbackLookStoppedByHand(t *testing.T) {
+	b := oldBox(t)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	for _, c := range []struct {
+		name string
+		look func(ctx context.Context, stop func()) error
+	}{
+		{"during", func(ctx context.Context, stop func()) error {
+			stop()
+			<-ctx.Done()
+			return ctx.Err()
+		}},
+		{"as it ends", func(ctx context.Context, stop func()) error {
+			stop()
+			return nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u := b.upgrader(true, false)
+			var stops chan<- os.Signal
+			u.notifyStop = func(c chan<- os.Signal) func() { stops = c; return func() {} }
+			rp, err := u.PlanRollback("", true, false)
+			must(t, err)
+			err = u.RollbackDatabases(context.Background(), rp, func(ctx context.Context, _, _ *store.Store) error {
+				return c.look(ctx, func() { stops <- os.Interrupt })
+			})
+			if !errors.Is(err, ErrRollbackStopped) || errors.Is(err, ErrRollbackUnread) {
+				t.Errorf("a stop by hand: %v", err)
+			}
+			b.noLeftovers(t)
+		})
+	}
+	u := b.upgrader(true, false)
+	u.notifyStop = func(chan<- os.Signal) func() { return func() {} }
+	rp, err := u.PlanRollback("", true, false)
+	must(t, err)
+	err = u.RollbackDatabases(context.Background(), rp, func(ctx context.Context, _, _ *store.Store) error {
+		return fmt.Errorf("decide: %w", store.ErrNotFound)
+	})
+	if errors.Is(err, ErrRollbackStopped) {
+		t.Errorf("a look that could not decide: %v", err)
+	}
 }

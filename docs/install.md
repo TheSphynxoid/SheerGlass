@@ -3315,9 +3315,13 @@ damaged backup, no room for the copies, an app whose spec can't be read,
 the 5 minutes below run out), it is refused too, saying which and why.
 `--accept-open` (`sheerglass rollback --ssh ... --accept-open`, or `sudo
 sheerglassd rollback --yes --accept-open`) rolls back all the same, after
-naming them. Without `--yes`, `sheerglassd rollback` names them and exits
+naming them. Ctrl-C (or a SIGTERM, a closed SSH session) while the copies
+are compared ends the rollback, whatever `--accept-open` says: nothing was
+changed. Without `--yes`, `sheerglassd rollback` names them and exits
 with the refusal, so `sheerglass rollback` asks nothing. Nothing found says
-nothing.
+nothing. The copies are made in root's working folder; SQLite's temporary
+files, for the copies and the rollback after them, go to the state folder,
+deleted as they are opened.
 
 What it does not check:
 - a rollback of the agent alone, or one that puts no database back: neither

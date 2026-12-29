@@ -218,13 +218,17 @@ type Upgrader struct {
 	Progress func(msg string)
 
 	// What tests replace, and a call at each step, for those that stop there.
-	at         func(step string)
-	sleep      func(ctx context.Context, d time.Duration) error
-	diskFree   func(dir string) (int64, bool)
-	memFree    func() (int64, bool)
-	sameDisk   func(a, b string) bool
-	writeSpeed func(dir string, size int64) (float64, error)
-	foldWAL    func(ctx context.Context, path string) error
+	at       func(step string)
+	sleep    func(ctx context.Context, d time.Duration) error
+	diskFree func(dir string) (int64, bool)
+	// notifyStop is notifyStop (tests replace it); keepTempDir, while
+	// RollbackDatabases runs, keeps the working folder from being SQLite's.
+	notifyStop  func(c chan<- os.Signal) func()
+	keepTempDir bool
+	memFree     func() (int64, bool)
+	sameDisk    func(a, b string) bool
+	writeSpeed  func(dir string, size int64) (float64, error)
+	foldWAL     func(ctx context.Context, path string) error
 
 	from         string // the running server's version
 	master       []byte

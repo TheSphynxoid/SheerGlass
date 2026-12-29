@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -14,13 +15,19 @@ import (
 // which services and routes a list closes now that the database it puts
 // back would serve to everybody or more widely (opensOf: rollbackOpens), by
 // name alone. It returns the refusal of the rollback: when there is any, or
-// it can't be told, and accept (--accept-open) is false. Nothing found, or a
+// it can't be told, and accept (--accept-open) is false; and always when
+// the look was stopped by hand (upgrade.ErrRollbackStopped). Nothing found, or a
 // plan that puts no database back, says nothing and refuses nothing.
 func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, opensOf func() ([]api.Opening, error)) error {
 	if !rp.Server || rp.Time.IsZero() {
 		return nil
 	}
 	opens, err := opensOf()
+	if errors.Is(err, upgrade.ErrRollbackStopped) {
+		// The person called it off: no flag goes past that.
+		fmt.Fprintln(out, "The look was stopped by hand. Nothing was changed.")
+		return fmt.Errorf("refused: %w", err)
+	}
 	if err != nil {
 		fmt.Fprintf(out, "Which services the rollback would open to everybody can't be told: %v.\n", err)
 		if accept {
