@@ -30,7 +30,7 @@ import (
 
 // moveSteps are the steps of a move's transaction, as MoveFault names
 // them.
-var moveSteps = []string{"grant", "drops", "rows", "secrets", "hosts", "boundaries", "spec", "fragments", "state", "audit"}
+var moveSteps = []string{"grant", "drops", "rows", "secrets", "readers", "hosts", "boundaries", "spec", "fragments", "state", "audit"}
 
 // move is olga's move of galerie into acme as name, on the digest of the
 // plan made just before.
@@ -95,6 +95,11 @@ func TestMoveNeverInNeitherOrBoth(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			r := newMoveRig(t, nil)
 			r.moveAccess(t)
+			// The password of its database's read-only role goes with it too.
+			data, _ := allApps(r.st, org).AppData(context.Background(), "galerie")
+			if _, err := r.svc.readerPassword(context.Background(), org, data, "db"); err != nil {
+				t.Fatal(err)
+			}
 			p := r.plan(t, "perline")
 			before := dumpDB(t, r.st)
 			reached := 0

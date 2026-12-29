@@ -205,14 +205,16 @@ func PasswordSecret(name string) string {
 // read-only roles (names.DBReader) that queries with db.read run as. They
 // are SheerGlass's, not the app's: no secrets route reaches a pseudo-app, so
 // a member never lists, reveals, exports, pipes or deletes one.
-const ReaderApp = "_dbread"
+const ReaderApp = store.DBReaderApp
 
 // ReaderSecret is the vault name, in ReaderApp, of the read-only role's
-// password of resource name of the app whose data identity is id. It is no
-// secret's name (lower case, a dot), so no secrets route takes it either.
+// password of resource name of the app whose data identity is id: the
+// identity's prefix (store.DBReaderSecretPrefix), by which a removal or a
+// move finds it, and the resource's part. It is no secret's name (lower
+// case, dots), so no secrets route takes it either.
 func ReaderSecret(id store.DataIdentity, name string) string {
 	sum := sha256.Sum256([]byte(id.Org + "\x00" + id.Name + "\x00" + name))
-	return "reader." + hex.EncodeToString(sum[:16])
+	return store.DBReaderSecretPrefix(id) + hex.EncodeToString(sum[:8])
 }
 
 // ReaderPasswordBytes is the random length of a read-only role's password.

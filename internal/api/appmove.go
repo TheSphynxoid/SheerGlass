@@ -679,6 +679,12 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err := fault("secrets"); err != nil {
 			return err
 		}
+		if err := s.moveReaderPasswords(ctx, from, to, data, a.Name); err != nil {
+			return err
+		}
+		if err := fault("readers"); err != nil {
+			return err
+		}
 
 		// 7. Hosts.
 		raw, _, err := to.LatestSpec(ctx, name)
@@ -1403,4 +1409,34 @@ func planDigest(p *MovePlan, appID, srcID, dstID string) (string, error) {
 	}
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// moveReaderPasswords moves the passwords of the read-only roles of the
+// app whose data identity is data, SheerGlass's own in the vault's
+// pseudo-app (store.DBReaderApp), from from's organisation to to's, in the
+// move's transaction (both handles are bound to it and reach every app):
+// each is re-encrypted for the target, and none is left behind. The roles
+// keep their names, the data identity's, and so their passwords.
+func (s *Service) moveReaderPasswords(ctx context.Context, from, to *store.Scoped, data store.DataIdentity, actor string) error {
+	ms, err := s.vault.List(ctx, from, store.DBReaderApp)
+	if err != nil {
+		return err
+	}
+	prefix := store.DBReaderSecretPrefix(data)
+	for _, m := range ms {
+		if !strings.HasPrefix(m.Name, prefix) {
+			continue
+		}
+		v, err := s.vault.Resolve(ctx, from, store.DBReaderApp, m.Name)
+		if err != nil {
+			return err
+		}
+		if err := s.vault.Set(ctx, to, store.DBReaderApp, m.Name, v, actor); err != nil {
+			return err
+		}
+		if _, err := s.vault.Delete(ctx, from, store.DBReaderApp, m.Name, actor); err != nil {
+			return err
+		}
+	}
+	return nil
 }

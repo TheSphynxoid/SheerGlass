@@ -319,9 +319,10 @@ func TestDBReadSameRoleAfterRename(t *testing.T) {
 	}
 }
 
-// A query after a move into another organisation runs as the same role:
-// the data identity stays, and so does the role's name; the password is the
-// new organisation's own, which the setup sets on the role.
+// A query after a move into another organisation runs as the same role,
+// with the same password: the data identity stays, and so do the role's
+// name and its password, which moves into the new organisation's vault and
+// leaves none behind.
 func TestDBReadSameRoleAfterMove(t *testing.T) {
 	r := newMoveRig(t, func(c *moveRigConf) {
 		c.rolling = true
@@ -331,8 +332,19 @@ func TestDBReadSameRoleAfterMove(t *testing.T) {
 	if err := r.vault.Set(ctx, allApps(r.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	role, _ := readerOf(t, r.fixture, org, "galerie")
+	role, vaultName := readerOf(t, r.fixture, org, "galerie")
+	id, _ := allApps(r.st, org).AppData(ctx, "galerie")
+	pw, err := r.svc.readerPassword(ctx, org, id, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.move(t, "perline")
+	if _, err := r.vault.Resolve(ctx, allApps(r.st, org), postgres.ReaderApp, vaultName); err == nil {
+		t.Error("the role's password is left in the organisation the app left")
+	}
+	if got, err := r.vault.Resolve(ctx, allApps(r.st, r.acme.ID), postgres.ReaderApp, vaultName); err != nil || got != pw {
+		t.Errorf("the role's password in the app's new organisation: %v", err)
+	}
 	deployAs(t, r.fixture, r.acme.ID, "perline", strings.Replace(galerieOffboxSpec(t), "name: galerie", "name: perline", 1), moveImages)
 	markDoneIn(t, r.fixture, r.acme.ID, "perline")
 	if moved, _ := readerOf(t, r.fixture, r.acme.ID, "perline"); moved != role {
@@ -342,8 +354,8 @@ func TestDBReadSameRoleAfterMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row, _ := allApps(r.st, r.acme.ID).Run(ctx, info.ID); row.PendingEnv["PGUSER"] != role {
-		t.Errorf("the query after the move runs as %q, want %q", row.PendingEnv["PGUSER"], role)
+	if row, _ := allApps(r.st, r.acme.ID).Run(ctx, info.ID); row.PendingEnv["PGUSER"] != role || row.PendingEnv[queryReaderEnv] != pw {
+		t.Errorf("the query after the move runs as %q, want %q, or with another password", row.PendingEnv["PGUSER"], role)
 	}
 }
 
