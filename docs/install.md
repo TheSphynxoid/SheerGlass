@@ -1989,7 +1989,9 @@ default organisation's apps may have one. Once one of its routes on the
 ingress node has such an entry, that node runs the tailnet pair: `sg-tailnet`,
 the box's device in the tailnet (named `tailnet.hostname`, by default
 `sheerglass-<node name>`), and `sg-caddytailnet` in its network namespace,
-which serves those routes to the tailnet alone, on port 443. The verifier asks
+which serves those routes to the tailnet alone, on port 443. Neither
+publishes a port or mounts the Docker socket, and both drop every capability
+Docker gives a container. The verifier asks
 `sg-tailnet`'s tailscaled who each device is, and admits only a member of
 the tailnet: never a device of another tailnet (one the box's device is
 shared to), a tagged device (a server, not a person's) only when the
