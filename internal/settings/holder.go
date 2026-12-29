@@ -78,6 +78,15 @@ func (h *Holder) ensure(ctx context.Context, org string) error {
 	return nil
 }
 
+// Held is org's own snapshot as last loaded or swapped in, nil when none
+// is: it reads nothing, so it may be called inside a store transaction.
+// Set swaps a save's snapshot in before the save's then runs.
+func (h *Holder) Held(org string) *Snapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.own[org]
+}
+
 // Set swaps in org's snapshot (as built from its own stored settings). A
 // swap of the default org reaches every org's server-scoped settings.
 func (h *Holder) Set(org string, s *Snapshot) {

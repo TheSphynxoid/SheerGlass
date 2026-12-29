@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +49,10 @@ const (
 	// tailnet's devices never keep access.
 	TailnetServerChanged = "tailnet-server-changed"
 )
+
+// tailnetJoinHook and tailnetResetHook, when set (tests), run between what
+// noteTailnetJoin and tailnetServerChanged read and their update.
+var tailnetJoinHook, tailnetResetHook func()
 
 // tailnetServerNote is what a save that changes the control server says.
 const tailnetServerNote = "the box's tailnet device starts anew on the new control server, from an empty state: the routes served on the tailnet answer 403 until it has joined there (tailnet-server-changed), " +
@@ -339,15 +344,33 @@ func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, gen int64,
 		}
 		if !j.withKey() {
 			if j.LostAt > 0 { // back without a key: as joined
-				update(func(j *store.TailnetJoin) { j.LostAt = 0 })
+				joinedAt := j.JoinedAt
+				update(func(j *store.TailnetJoin) {
+					if j.JoinedAt == joinedAt && j.JoinedAt > 0 {
+						j.LostAt = 0
+					}
+				})
 			}
 			return
 		}
 		if j.keyAt == 0 || j.KeyGen == 0 || j.KeyGenAt != j.keyAt || gen < j.KeyGen {
 			return // the key it runs with was not sent by then
 		}
-		keyAt := j.keyAt
+		keyAt, read := j.keyAt, j.TailnetJoin
+		if tailnetJoinHook != nil {
+			tailnetJoinHook()
+		}
+		// Compare and set: a save that reset the join (another server) or
+		// a key served meanwhile since the read makes this report no join.
 		if !update(func(j *store.TailnetJoin) {
+			if !reflect.DeepEqual(*j, read) {
+				return
+			}
+			// The configured server, as a save swaps it in before its
+			// reset runs: a save since the read makes this no join here.
+			if cur := s.settings.Held(s.settings.DefaultOrg()); cur == nil || ingress.TailnetServer(cur.Tailnet.ControlURL) != server {
+				return
+			}
 			j.JoinedAt, j.LostAt, j.Server, j.RemovalDue = keyAt, 0, server, true
 		}) {
 			return
@@ -366,7 +389,9 @@ func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, gen int64,
 		}
 	case "needs-login", "needs-machine-auth":
 		if j.JoinedAt > 0 && j.LostAt == 0 {
-			now := s.now().UnixNano()
+			// The vault's clock, which keyAt is on: a key saved after the
+			// loss is newer than it.
+			now := time.Now().UnixNano()
 			update(func(j *store.TailnetJoin) {
 				if j.JoinedAt > 0 && j.LostAt == 0 {
 					j.LostAt = now
@@ -395,7 +420,9 @@ func (s *Service) appliedWithoutKey(ctx context.Context, nodeID string, gen int6
 // (old to cur) to another server, that the device has joined no tailnet of
 // the new server: the key saved with it goes to sg-tailnet, on the new
 // server's state volume, until it joins there; the server it last joined
-// is kept, which closes the routes on the tailnet meanwhile.
+// is kept, which closes the routes on the tailnet meanwhile. KeyGen is
+// kept: the new key has a time of its own (KeyGenAt no longer matches it),
+// and a generation already served with it counts.
 func (s *Service) tailnetServerChanged(ctx context.Context, org string, old, cur *settings.Snapshot) {
 	if org != s.settings.DefaultOrg() || old == nil || cur == nil ||
 		ingress.TailnetServer(old.Tailnet.ControlURL) == ingress.TailnetServer(cur.Tailnet.ControlURL) {
@@ -405,8 +432,11 @@ func (s *Service) tailnetServerChanged(ctx context.Context, org string, old, cur
 	if err != nil || ingID == "" {
 		return
 	}
+	if tailnetResetHook != nil {
+		tailnetResetHook()
+	}
 	if _, err := s.st.UpdateNodeTailnetJoin(ctx, ingID, func(j *store.TailnetJoin) {
-		j.JoinedAt, j.LostAt, j.KeyGen, j.KeyGenAt = 0, 0, 0, 0
+		j.JoinedAt, j.LostAt = 0, 0
 	}); err != nil && !errors.Is(err, store.ErrNotFound) {
 		log.Printf("sheerglassd: api: the tailnet join of %s: %v", ingID, err)
 	}

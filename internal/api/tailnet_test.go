@@ -1156,3 +1156,62 @@ func tailnetReportAt(t *testing.T, f *fixture) int64 {
 	}
 	return ans.Assignment.Generation
 }
+
+// A save that changes the control server while a report's join is under
+// way never stalls the new server's join: the join that was read before
+// the save does not count, and the new server's key is sent. A recompose
+// served with the new key before the save's reset still counts its join.
+func TestTailnetJoinRacesAServerChange(t *testing.T) {
+	ctx := context.Background()
+	const hs = "https://hs.example.net"
+	const key2 = "tskey-auth-h3adscaleKeyOfTheTailnet0123456789"
+	t.Run("join read before the save", func(t *testing.T) {
+		f, _, _ := tailnetBox(t)
+		svc := f.srv.Service()
+		deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+		g := tailnetReportAt(t, f)
+		tailnetJoinHook = func() {
+			tailnetJoinHook = nil
+			if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.control_url": hs, "tailnet.auth_key": key2}), false); err != nil {
+				t.Error(err)
+			}
+		}
+		t.Cleanup(func() { tailnetJoinHook = nil })
+		reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: ingress.TailnetServer("")})
+		if has, _ := pairHasKey(t, f); !has {
+			t.Fatal("the new server's key is not sent: the join of the old one was recorded over the change")
+		}
+		g = tailnetReportAt(t, f)
+		reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: ingress.TailnetServer(hs)})
+		if has, _ := pairHasKey(t, f); has {
+			t.Error("the new server's join did not count")
+		}
+	})
+	t.Run("served before the reset", func(t *testing.T) {
+		f, _, _ := tailnetBox(t)
+		svc := f.srv.Service()
+		// The device has not joined yet: the change's compositions carry
+		// the new key at once.
+		deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+		tailnetReportAt(t, f)
+		var g int64
+		tailnetResetHook = func() {
+			tailnetResetHook = nil
+			if _, err := svc.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+				t.Error(err)
+			}
+			g = tailnetReportAt(t, f)
+		}
+		t.Cleanup(func() { tailnetResetHook = nil })
+		if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.control_url": hs, "tailnet.auth_key": key2}), false); err != nil {
+			t.Fatal(err)
+		}
+		if g == 0 {
+			t.Fatal("the hook did not run")
+		}
+		reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: ingress.TailnetServer(hs)})
+		if has, _ := pairHasKey(t, f); has {
+			t.Error("the join of a generation served with the new key before the reset did not count")
+		}
+	})
+}
