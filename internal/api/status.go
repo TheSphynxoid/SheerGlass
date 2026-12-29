@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -198,9 +200,7 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, direct...)
-	if err := s.tailnetStatus(ctx, sc, &out); err != nil {
-		return Status{}, err
-	}
+	s.tailnetStatus(ctx, sc, &out)
 	return out, nil
 }
 
@@ -329,9 +329,7 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, direct...)
-	if err := s.tailnetStatus(ctx, sc, &out); err != nil {
-		return Status{}, err
-	}
+	s.tailnetStatus(ctx, sc, &out)
 	// A node's key is the box's: its node.key_rotate entries are in the
 	// platform log, and only those of the organisation's nodes are read.
 	rot, err := s.keyRotations(ctx, time.Now().Add(-keyChangeWindow))
@@ -711,7 +709,18 @@ func (s *Service) Nodes(ctx context.Context, org string) ([]NodeStatus, error) {
 // what the tailnet pair needs said when sc's apps have a tailnet list: the
 // ingress node's NodeStatus.Tailnet word and its warnings
 // (tailnetNodeWarnings).
-func (s *Service) tailnetStatus(ctx context.Context, sc *store.Scoped, out *Status) error {
+//
+// What can't be read is a WarnTailnetUnknown, logged: it never fails the
+// rest of status.
+func (s *Service) tailnetStatus(ctx context.Context, sc *store.Scoped, out *Status) {
+	if err := s.tailnetStatusOf(ctx, sc, out); err != nil {
+		log.Printf("sheerglassd: api: the tailnet's status: %v", err)
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnTailnetUnknown, Message: fmt.Sprintf(
+			"whether the box's tailnet pair serves its routes can't be told now (%s): the server log says why", WarnTailnetUnknown)})
+	}
+}
+
+func (s *Service) tailnetStatusOf(ctx context.Context, sc *store.Scoped, out *Status) error {
 	if sc.Org() != s.settings.DefaultOrg() {
 		return nil
 	}
@@ -727,10 +736,7 @@ func (s *Service) tailnetStatus(ctx context.Context, sc *store.Scoped, out *Stat
 	if err != nil {
 		return err
 	}
-	word, ws, err := s.tailnetNodeWarnings(ctx, ingID, name)
-	if err != nil {
-		return err
-	}
+	word, ws := s.tailnetNodeWarnings(ctx, ingID, name)
 	for i := range out.Nodes {
 		if out.Nodes[i].ID == ingID {
 			out.Nodes[i].Tailnet = word

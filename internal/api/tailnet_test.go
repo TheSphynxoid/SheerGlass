@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
@@ -787,5 +788,77 @@ func TestTailnetKeyNeverInLogsOrAudit(t *testing.T) {
 		if strings.Contains(all, k) {
 			t.Errorf("the key %q... is in the log or the audit", k[:12])
 		}
+	}
+}
+
+// A tailnet list without a token is a gated list like any: the verifier
+// decides it. A verifier port that clashes refuses its deploy, and one
+// that comes to clash later closes it on the tailnet with the gate's word,
+// in the gate's warning and the tailnet's. A verifier key that can't be
+// read refuses it too.
+func TestTokenlessTailnetListIsGated(t *testing.T) {
+	ctx := context.Background()
+	const domain = "office.example.test"
+	t.Run("refused", func(t *testing.T) {
+		f, _ := gateBox(t, func(o *fixtureConf) { o.Listen = "127.0.0.1:702" })
+		tailnetReady(t, f)
+		wantGateRefused(t, f, "office", tailnetOnly("office", domain, ""), "set ingress.verify_port to a free port")
+	})
+	t.Run("key unreadable", func(t *testing.T) {
+		f, _, _ := tailnetBox(t)
+		deployAs(t, f, org, "gate", gatedSpec("gate", "gate.example.test"), nil)
+		damageCell(t, f, "secrets", "value_enc", "app=? AND name=?", backup.PlatformApp, verifierKeyName(f.nodeID))
+		wantGateRefused(t, f, "office", tailnetOnly("office", domain, ""), "verifier key")
+	})
+	t.Run("closed later", func(t *testing.T) {
+		f, _, _ := tailnetBox(t)
+		deployAs(t, f, org, "office", tailnetOnly("office", domain, ""), nil)
+		f.srv.Service().listen = "127.0.0.1:702"
+		if _, err := f.srv.Service().recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		wantGateWord(t, f, "office", GatePortClash)
+		st, err := f.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.Tailnet == GatePortClash }) ||
+			!slices.ContainsFunc(st.Warnings, func(w Warning) bool {
+				return w.Kind == WarnTailnetOff && strings.Contains(w.Message, "("+GatePortClash+")")
+			}) {
+			t.Errorf("status: nodes %+v, warnings %+v", st.Nodes, st.Warnings)
+		}
+	})
+}
+
+// Status stands when the tailnet's state can't be read: that part is a
+// tailnet-unknown warning of its own, and the others (a device that needs
+// a login) are said as ever.
+func TestTailnetStatusSurvivesAnUnreadablePart(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	now := time.Now()
+	var mu sync.Mutex
+	svc.clock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{State: "needs-login"}}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	now = now.Add(tailnetLoginGrace)
+	mu.Unlock()
+	tailnetWordHook = func() error { return errors.New("the vault can't be read") }
+	t.Cleanup(func() { tailnetWordHook = nil })
+	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatalf("status failed with the tailnet's state: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, w := range st.Warnings {
+		kinds[w.Kind] = true
+	}
+	if !kinds[WarnTailnetUnknown] || !kinds[WarnTailnetNeedsLogin] {
+		t.Errorf("warnings %+v", st.Warnings)
 	}
 }

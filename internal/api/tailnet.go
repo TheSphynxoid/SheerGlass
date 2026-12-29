@@ -686,6 +686,13 @@ type tailnetSeen struct {
 	addrs     map[string]string    // node id -> the addresses last ensured, as joined
 	outcome   map[string]string    // domain -> the outcome last audited
 	needLogin map[string]time.Time // node id -> since when
+	keyOK     map[int64]keyCheck   // the auth key's time -> whether it opens
+}
+
+// keyCheck is whether a key opened, and until when that is kept.
+type keyCheck struct {
+	ok    bool
+	until time.Time
 }
 
 // retryRecords makes the next report of nodeID write its records again.
@@ -898,15 +905,19 @@ func (s *Service) publishTailnet(ctx context.Context, app, depID, ingID string, 
 // ingID (named node): why the pair does not run (WarnTailnetOff), and a
 // device that has needed a login for tailnetLoginGrace (WarnTailnetNeedsLogin).
 // word is the first's (NodeStatus.Tailnet).
-func (s *Service) tailnetNodeWarnings(ctx context.Context, ingID, node string) (word string, out []Warning, err error) {
-	entry, why, err := s.tailnetEntry(ctx, s.boxSnapshotOrNil(ctx), ingID)
-	if err != nil {
-		return "", nil, err
-	}
-	if word, err = s.tailnetProblem(ctx, s.st, ingID, entry, why); err != nil {
-		return "", nil, err
-	}
-	if word != "" {
+//
+// Each part stands alone: one that can't be read (the vault, the
+// database) is a WarnTailnetUnknown of its own, logged, and the others are
+// said as ever. The auth key is never opened for it: whether it can be is
+// asked once for each key (tailnetKeyReadable).
+func (s *Service) tailnetNodeWarnings(ctx context.Context, ingID, node string) (word string, out []Warning) {
+	word, err := s.tailnetWord(ctx, ingID)
+	switch {
+	case err != nil:
+		log.Printf("sheerglassd: api: the tailnet's status on %s: %v", ingID, err)
+		out = append(out, Warning{Kind: WarnTailnetUnknown, Key: node, Message: fmt.Sprintf(
+			"whether the box's tailnet pair on %s serves its routes can't be told now (%s): the server log says why", node, WarnTailnetUnknown)})
+	case word != "":
 		out = append(out, Warning{Kind: WarnTailnetOff, Key: node, Message: tailnetOffMessage(word, node)})
 	}
 	if since, ok := s.needsLoginSince(ingID); ok && s.now().Sub(since) >= tailnetLoginGrace {
@@ -914,7 +925,89 @@ func (s *Service) tailnetNodeWarnings(ctx context.Context, ingID, node string) (
 			"the box's tailnet device on %s has needed a login since %s (%s): its routes on the tailnet answer nobody; "+
 				"give it a new single-use key in tailnet.auth_key, or approve it in your tailnet's admin", node, since.UTC().Format(time.RFC3339), WarnTailnetNeedsLogin)})
 	}
-	return word, out, nil
+	return word, out
+}
+
+// tailnetWord is why the ingress node ingID's routes with a tailnet entry
+// are served on no edge, or answer 403 on the tailnet ("" when neither):
+// the pair's word (tailnetProblem), else, while the pair runs, the gate's
+// (gateProblem: the verifier can't decide them). It reads the auth key's
+// record, never its value.
+func (s *Service) tailnetWord(ctx context.Context, ingID string) (string, error) {
+	if tailnetWordHook != nil {
+		if err := tailnetWordHook(); err != nil {
+			return "", err
+		}
+	}
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		return "", err
+	}
+	j, err := s.tailnetJoinOf(ctx, ingID)
+	if err != nil {
+		return "", err
+	}
+	var entry *ingress.TailnetEntry
+	var why string
+	switch {
+	case !j.withKey():
+		entry = &ingress.TailnetEntry{Joined: true}
+	case !snap.Tailnet.AuthKeySet || j.keyAt == 0:
+		why = TailnetNoAuthKey
+	default:
+		ok, err := s.tailnetKeyReadable(ctx, j.keyAt)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			entry = &ingress.TailnetEntry{}
+		} else {
+			why = TailnetAuthKeyUnreadable
+		}
+	}
+	word, err := s.tailnetProblem(ctx, s.st, ingID, entry, why)
+	if err != nil || word != "" {
+		return word, err
+	}
+	_, keyState, err := s.verifierKeyState(ctx, ingID)
+	if err != nil {
+		return "", err
+	}
+	return s.gateProblem(ctx, s.st, ingID, snap.Ingress, keyState)
+}
+
+// tailnetWordHook, when set (tests), fails tailnetWord.
+var tailnetWordHook func() error
+
+// tailnetKeyRecheck is how long whether the auth key opens is kept.
+const tailnetKeyRecheck = 10 * time.Minute
+
+// tailnetKeyReadable reports whether the auth key set at keyAt can be
+// opened. It is opened once for each key and tailnetKeyRecheck (the answer
+// kept in memory), not at every status.
+func (s *Service) tailnetKeyReadable(ctx context.Context, keyAt int64) (bool, error) {
+	t := &s.tailnet
+	t.mu.Lock()
+	c, known := t.keyOK[keyAt]
+	t.mu.Unlock()
+	if known && s.now().Before(c.until) {
+		return c.ok, nil
+	}
+	var ok bool
+	v, err := s.vault.Resolve(ctx, s.systemScope(s.settings.DefaultOrg()), settings.PlatformApp, settings.TailnetAuthKeyVault)
+	clear([]byte(v))
+	switch {
+	case err == nil:
+		ok = true
+	case unreadable(err), errors.Is(err, store.ErrNotFound):
+		ok = false
+	default:
+		return false, err
+	}
+	t.mu.Lock()
+	t.keyOK = map[int64]keyCheck{keyAt: {ok: ok, until: s.now().Add(tailnetKeyRecheck)}}
+	t.mu.Unlock()
+	return ok, nil
 }
 
 // boxSnapshotOrNil is the default organisation's settings, nil when they
@@ -927,8 +1020,13 @@ func (s *Service) boxSnapshotOrNil(ctx context.Context) *settings.Snapshot {
 	return snap
 }
 
-// tailnetOffMessage is WarnTailnetOff's message for word on node.
+// tailnetOffMessage is WarnTailnetOff's message for word on node: a
+// pair's word, or a gate's (the verifier can't decide the tailnet's
+// entries: they answer 403 on the tailnet).
 func tailnetOffMessage(word, node string) string {
+	if w, ok := gateWords[word]; ok {
+		return fmt.Sprintf("the routes with a tailnet entry answer 403 to every request on the tailnet, as the ingress node %s's verifier can't decide them (%s): %s", node, word, w)
+	}
 	what := map[string]string{
 		TailnetAgentTooOld:       "its agent is older than v0.21.0; upgrade it (see \"Upgrading\" in docs/install.md)",
 		TailnetNoNodeKey:         "it has no node key to seal the tailnet's key to; its agent makes one when it starts",
@@ -936,6 +1034,18 @@ func tailnetOffMessage(word, node string) string {
 		TailnetAuthKeyUnreadable: "the tailnet's key (tailnet.auth_key) can't be read; an operator saves a new one",
 	}[word]
 	return fmt.Sprintf("the routes with a tailnet entry are served on no edge, as the ingress node %s can't run the tailnet pair (%s): %s", node, word, what)
+}
+
+// appUsesTailnet reports whether app's deployed lists (its latest spec,
+// with its overrides) hold a tailnet entry; a spec that can't be read
+// tells nothing.
+func appUsesTailnet(ctx context.Context, sc *store.Scoped, app string) bool {
+	raw, _, err := sc.LatestSpec(ctx, app)
+	if err != nil {
+		return false
+	}
+	a, err := listsAside(effectiveSpec(ctx, sc, app, raw))
+	return err == nil && a.UsesTailnet()
 }
 
 // appsUseTailnet reports whether some app of sc on the ingress node has a

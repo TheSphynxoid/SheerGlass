@@ -447,7 +447,9 @@ type NodeStatus struct {
 	// Tailnet is, on the box's ingress node when the reader's apps have a
 	// list with a tailnet entry there, why those routes are served on no
 	// edge: tailnet-agent-too-old, tailnet-no-node-key,
-	// tailnet-no-auth-key or tailnet-auth-key-unreadable. Empty otherwise
+	// tailnet-no-auth-key or tailnet-auth-key-unreadable; or, while the pair
+	// runs, the gate's word (Gate's words) when the verifier can't decide
+	// them, so that they answer 403 on the tailnet. Empty otherwise
 	// (WarnTailnetOff says what to do).
 	Tailnet string `json:"tailnet,omitempty"`
 }
@@ -680,6 +682,10 @@ const (
 	// five minutes or more: its routes on the tailnet answer nobody.
 	// Message names tailnet.auth_key.
 	WarnTailnetNeedsLogin = "tailnet-needs-login"
+	// WarnTailnetUnknown: whether the tailnet pair on the ingress node
+	// (Key) serves its routes can't be told now (its state could not be
+	// read); the server log says why.
+	WarnTailnetUnknown = "tailnet-unknown"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

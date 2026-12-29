@@ -372,6 +372,10 @@ func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app stri
 		if a.UsesTailnet() && ingID != "" {
 			if _, state, err := s.verifierKeyState(ctx, ingID); err != nil {
 				return nil, err
+			} else if state == GateKeyUnreadable {
+				// As for a token: never made again by a deploy.
+				return nil, errDeployInvalid{fmt.Sprintf("app %s exposes a list with a tailnet entry, which the verifier decides, and the verifier key of the ingress node %s can't be read; "+
+					"an operator replaces it with `sheerglass platform verifier-key replace <node>`", app, ingID)}
 			} else if state == GateKeyMissing {
 				key, err := s.verifierKey(ctx, ingID)
 				if err != nil {
@@ -436,6 +440,19 @@ func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.S
 		return msg, err
 	}
 	toks := gateTokens(a)
+	if len(toks) == 0 && a.UsesTailnet() && ingID != "" {
+		// A tailnet entry is the verifier's as a token is: its port must be
+		// one it can take (tailnetRefusal checked its agent and node key).
+		snap, err := s.snapshot(ctx, sc.Org())
+		if err != nil {
+			return "", err
+		}
+		if whose := s.verifyPortClash(snap.Ingress); whose != "" {
+			return fmt.Sprintf("app %s has a tailnet entry, which the verifier decides, and ingress.verify_port %d is also %s; set ingress.verify_port to a free port",
+				a.Name, snap.Ingress.VerifyPort, whose), nil
+		}
+		return "", nil
+	}
 	if len(toks) == 0 || ingID == "" {
 		return "", nil
 	}
@@ -725,7 +742,12 @@ func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) 
 			continue
 		}
 		var f model.Assignment
-		if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil || f.Verify == nil {
+		if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil {
+			continue
+		}
+		// A list with a tailnet entry and no token is the verifier's too,
+		// with no table in the fragment.
+		if f.Verify == nil && !appUsesTailnet(ctx, sc, r.app) {
 			continue
 		}
 		gs = append(gs, gated{app: r.app, f: &f})
@@ -852,7 +874,7 @@ func (s *Service) gateClosedWarnings(ctx context.Context, sc *store.Scoped, app 
 		if word == "" || rank(c.word) > rank(word) {
 			word = c.word
 		}
-		msg := fmt.Sprintf("The services of %s whose expose.allow has a token answer 403 to every request (%s): %s", c.app, c.word, gateWords[c.word])
+		msg := fmt.Sprintf("The services of %s whose expose.allow has a token or a tailnet entry answer 403 to every request (%s): %s", c.app, c.word, gateWords[c.word])
 		if w, ok := appGateWords[c.word]; ok {
 			msg = fmt.Sprintf("The gate of %s refuses tokens its expose.allow names (%s): %s", c.app, c.word, w)
 		}
