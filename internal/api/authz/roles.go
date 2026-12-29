@@ -99,35 +99,40 @@ func BuiltinRole(id RoleID) (Set, bool) {
 }
 
 // ScopeSet maps a token's or agent grant's scope names to the permissions
-// they carry. Unknown names, and builds, add nothing. db.read carries read
-// and db.read alone; secrets carries db.read too, as who reads the
-// database's password may read the database. tokens.manage comes
+// they carry. Unknown names, and builds, add nothing. db.read carries
+// db.read and app.read (to find the app) alone: no logs.read, as an app's
+// output can carry its secrets. db.read comes with secrets only beside
+// deploy, as a query needed both before v0.20.6. tokens.manage comes
 // only with write or admin; settings.write only with admin, or write and
 // secrets together. An integration token never holds tokens.manage,
 // members.manage, org.delete or app.move.
 func ScopeSet(scopes []string, integration bool) Set {
 	var s Set
-	var write, secrets bool
+	var write, secrets, deploy bool
 	for _, name := range scopes {
 		switch name {
 		case "read":
 			s |= readSet
 		case "deploy":
+			deploy = true
 			s |= readSet | SetOf(Deploy, EnvWrite, DomainWrite)
 		case "write":
 			write = true
 			s |= readSet | SetOf(DataImport, AppManage, NotifyManage, DNSWrite, OrgWrite, MembersInvite, TokensManage)
 		case "db.read":
-			s |= readSet | SetOf(DBRead)
+			s |= SetOf(AppRead, DBRead)
 		case "secrets":
 			secrets = true
-			s |= readSet | SetOf(DBRead, SecretsRead, SecretsWrite)
+			s |= readSet | SetOf(SecretsRead, SecretsWrite)
 		case "admin":
 			s |= ownerSet
 		}
 	}
 	if write && secrets {
 		s |= SetOf(SettingsWrite)
+	}
+	if deploy && secrets {
+		s |= SetOf(DBRead)
 	}
 	if integration {
 		s &^= integrationDenied

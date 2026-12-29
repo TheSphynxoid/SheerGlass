@@ -102,14 +102,20 @@ func TestScopeSet(t *testing.T) {
 	if !integ.Has(SettingsWrite) || !integ.Has(SecretsWrite) {
 		t.Errorf("integration admin = %v", integ.Names())
 	}
-	// db.read carries read, as every scope does, and db.read: no secret,
-	// no write. secrets carries db.read too: who reads the database's
-	// password may read the database.
-	if got := ScopeSet([]string{"db.read"}, false); got != viewer|SetOf(LogsRead, DBRead) {
-		t.Errorf("db.read = %v, want read and db.read", got.Names())
+	// db.read carries db.read and app.read, to find the app, and nothing
+	// else: no logs.read, whose output can carry secrets. secrets gives
+	// db.read only beside deploy, as v0.20.5's query needed both: no token
+	// or grant of before reaches more.
+	if got := ScopeSet([]string{"db.read"}, false); got != SetOf(AppRead, DBRead) {
+		t.Errorf("db.read = %v, want app.read and db.read", got.Names())
 	}
-	if got := ScopeSet([]string{"secrets"}, false); !got.Has(DBRead) || !got.Has(SecretsRead) {
-		t.Errorf("secrets = %v, want db.read and secrets.read", got.Names())
+	for _, scopes := range [][]string{{"secrets"}, {"read", "secrets"}, {"write", "secrets"}} {
+		if got := ScopeSet(scopes, false); got.Has(DBRead) || !got.Has(SecretsRead) {
+			t.Errorf("%v = %v, want secrets.read without db.read", scopes, got.Names())
+		}
+	}
+	if got := ScopeSet([]string{"deploy", "secrets"}, false); !got.Has(DBRead) {
+		t.Errorf("deploy and secrets = %v, want db.read", got.Names())
 	}
 	for _, sc := range []string{"read", "deploy", "write", "builds"} {
 		if ScopeSet([]string{sc}, false).Has(DBRead) {
