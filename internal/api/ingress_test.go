@@ -158,19 +158,23 @@ func (f *fakeCloudflare) TunnelRoutes(context.Context, string) ([]string, error)
 	return slices.Clone(f.routes), nil
 }
 
-func (f *fakeCloudflare) EnsureAddresses(_ context.Context, zoneID, host string, addrs []netip.Addr) error {
+func (f *fakeCloudflare) EnsureAddresses(_ context.Context, zoneID, host string, addrs []netip.Addr) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.dns[host]; err != nil {
-		return err
+		return false, err
 	}
 	if f.addrs == nil {
 		f.addrs, f.addrZone = map[string][]netip.Addr{}, map[string]string{}
 	}
+	_, cname := f.cnames[host]
+	if slices.Equal(f.addrs[host], addrs) && f.addrZone[host] == zoneID && !cname {
+		return false, nil
+	}
 	f.addrs[host], f.addrZone[host] = slices.Clone(addrs), zoneID
 	f.addrWrites++
 	delete(f.cnames, host) // a tagged CNAME of the host is replaced
-	return nil
+	return true, nil
 }
 
 func (f *fakeCloudflare) DeleteAddresses(_ context.Context, zoneID, host string) error {

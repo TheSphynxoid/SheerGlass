@@ -511,3 +511,94 @@ func TestMoveRefusesAnUnreadOverrideOutOfTheDefaultOrg(t *testing.T) {
 	_, err := r.svc.MoveApp(ctx, r.op, "office", MoveRequest{To: "acme", Plan: "x"})
 	wantRouteRefused(t, "the move", err, KindConflict, want)
 }
+
+// dnsEntries are the default organisation's dns.change entries of host.
+func dnsEntries(t *testing.T, f *fixture, host string) []audit.Entry {
+	t.Helper()
+	var out []audit.Entry
+	for _, e := range auditEntries(t, f, org, "dns.change") {
+		if e.Target == host {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// A tailnet_dns: public record that could not be written is tried again
+// at each report of the node until it goes through, the address unchanged:
+// what the deploy said holds.
+func TestTailnetDNSRetriedAtEachReport(t *testing.T) {
+	ctx := context.Background()
+	f, _, cf := tailnetBox(t)
+	report := func() {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report()
+	const host = "ops.example.test"
+	setErr := func(err error) {
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		cf.dns[host] = err
+	}
+	written := func() bool {
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		return fmt.Sprint(cf.addrs[host]) == "[100.64.0.7]"
+	}
+	setErr(errors.New("cloudflare: POST /zones/x/dns_records: HTTP 502"))
+	res := deployAs(t, f, org, "ops", tailnetOnly("ops", host, "      tailnet_dns: public\n"), nil)
+	if !saysPart(res.Warnings, "the node's next report tries again") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	report()
+	if written() {
+		t.Fatal("written while Cloudflare fails")
+	}
+	setErr(nil)
+	report()
+	if !written() {
+		t.Error("the next report, with the same address, did not write it")
+	}
+}
+
+// What is audited of the tailnet's records is what changed: a report after
+// a restart that finds them as they are writes no entry, and a record
+// SheerGlass does not manage is one refused entry, not one at each report.
+func TestTailnetDNSAuditsOnlyChanges(t *testing.T) {
+	ctx := context.Background()
+	f, _, cf := tailnetBox(t)
+	svc := f.srv.Service()
+	report := func() {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deployAs(t, f, org, "ops", tailnetOnly("ops", "ops.example.test", "      tailnet_dns: public\n"), nil)
+	report()
+	n := len(dnsEntries(t, f, "ops.example.test"))
+	if n == 0 {
+		t.Fatal("no entry for the record written")
+	}
+	// A restart forgets what was written.
+	svc.tailnet.mu.Lock()
+	svc.tailnet.addrs = nil
+	svc.tailnet.mu.Unlock()
+	report()
+	if m := len(dnsEntries(t, f, "ops.example.test")); m != n {
+		t.Errorf("%d entries after a report that changed nothing, want %d", m, n)
+	}
+	cf.mu.Lock()
+	cf.dns["own.example.test"] = fmt.Errorf("own.example.test (TXT record): %w", ingress.ErrNotOurs)
+	cf.mu.Unlock()
+	deployAs(t, f, org, "own", tailnetOnly("own", "own.example.test", "      tailnet_dns: public\n"), nil)
+	for range 3 {
+		report()
+	}
+	if m := len(dnsEntries(t, f, "own.example.test")); m != 1 {
+		t.Errorf("%d entries of a record that is not ours, want one", m)
+	}
+}

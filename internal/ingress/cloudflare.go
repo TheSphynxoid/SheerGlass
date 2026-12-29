@@ -32,8 +32,9 @@ type Cloudflare interface {
 	// through DNS-only (never proxied) A and AAAA records tagged
 	// ManagedComment, one for each address, removing a tagged record of
 	// host that is no longer one of them. A record for host without that
-	// tag is ErrNotOurs, and nothing is changed.
-	EnsureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) error
+	// tag is ErrNotOurs, and nothing is changed. changed says whether a
+	// record was written or removed.
+	EnsureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) (changed bool, err error)
 	// DeleteAddresses removes host's tagged A and AAAA records; any other
 	// record of host is left alone.
 	DeleteAddresses(ctx context.Context, zoneID, host string) error
@@ -376,18 +377,32 @@ func (c *CloudflareAPI) EnsureCNAME(ctx context.Context, zoneID, host, target st
 // records of addrs: each missing one is created, each tagged record of
 // host that is none of them (a tunnel's CNAME before, an old address) is
 // removed, after. Any untagged record of host refuses it with no write.
-func (c *CloudflareAPI) EnsureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) error {
+func (c *CloudflareAPI) EnsureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) (bool, error) {
 	if len(addrs) == 0 {
-		return fmt.Errorf("cloudflare: %s: no address to point at", host)
+		return false, fmt.Errorf("cloudflare: %s: no address to point at", host)
 	}
+	made, gone, err := c.ensureAddresses(ctx, zoneID, host, addrs)
+	if changed := len(made)+len(gone) > 0; err != nil || !changed {
+		return changed, err
+	}
+	targets := make([]string, len(addrs))
+	for i, a := range addrs {
+		targets[i] = a.Unmap().String()
+	}
+	return true, c.audit(ctx, "dns.change", host, map[string]any{"host": host, "action": "addresses", "target": strings.Join(targets, ","), "proxied": false})
+}
+
+// ensureAddresses is EnsureAddresses' writes: the records made and the ids
+// of those removed.
+func (c *CloudflareAPI) ensureAddresses(ctx context.Context, zoneID, host string, addrs []netip.Addr) (made, gone []string, err error) {
 	path := recordsPath(zoneID)
 	var recs []dnsRecord
 	if err := c.call(ctx, http.MethodGet, path, url.Values{"name": {host}}, nil, &recs); err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, r := range recs {
 		if r.Comment != ManagedComment {
-			return fmt.Errorf("%s (%s record): %w", host, r.Type, ErrNotOurs)
+			return nil, nil, fmt.Errorf("%s (%s record): %w", host, r.Type, ErrNotOurs)
 		}
 	}
 	addrType := func(a netip.Addr) string {
@@ -404,7 +419,6 @@ func (c *CloudflareAPI) EnsureAddresses(ctx context.Context, zoneID, host string
 	same := func(a, b dnsRecord) bool {
 		return a.Type == b.Type && a.Content == b.Content && !a.Proxied && !b.Proxied
 	}
-	var made, gone []string
 	for _, w := range want {
 		if slices.ContainsFunc(recs, func(r dnsRecord) bool { return same(r, w) }) {
 			continue
@@ -414,13 +428,13 @@ func (c *CloudflareAPI) EnsureAddresses(ctx context.Context, zoneID, host string
 		for _, r := range recs {
 			if r.Type == "CNAME" && !slices.Contains(gone, r.ID) {
 				if err := c.call(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil, nil); err != nil {
-					return err
+					return made, gone, err
 				}
 				gone = append(gone, r.ID)
 			}
 		}
 		if err := c.call(ctx, http.MethodPost, path, nil, w, nil); err != nil {
-			return err
+			return made, gone, err
 		}
 		made = append(made, w.Type+" "+w.Content)
 	}
@@ -429,18 +443,11 @@ func (c *CloudflareAPI) EnsureAddresses(ctx context.Context, zoneID, host string
 			continue
 		}
 		if err := c.call(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil, nil); err != nil {
-			return err
+			return made, gone, err
 		}
 		gone = append(gone, r.ID)
 	}
-	if len(made) == 0 && len(gone) == 0 {
-		return nil
-	}
-	targets := make([]string, len(want))
-	for i, w := range want {
-		targets[i] = w.Content
-	}
-	return c.audit(ctx, "dns.change", host, map[string]any{"host": host, "action": "addresses", "target": strings.Join(targets, ","), "proxied": false})
+	return made, gone, nil
 }
 
 // DeleteAddresses deletes host's tagged A and AAAA records. A record of

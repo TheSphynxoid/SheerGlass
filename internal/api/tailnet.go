@@ -533,17 +533,37 @@ func (s *Service) tailnetSaveNote(ctx context.Context, org string, values map[st
 // device between its reports, in memory: the addresses last written to
 // public DNS, and since when it says it needs a login (on the server's
 // clock).
+//
+// A write that failed leaves addrs without the node, so its next report
+// tries again, until one goes through. What is audited of a domain is a
+// change: a write that changed a record, or an outcome other than the
+// domain's last (outcome), so a record that stays refused is one entry.
 type tailnetSeen struct {
 	mu        sync.Mutex
 	addrs     map[string]string    // node id -> the addresses last ensured, as joined
-	retry     map[string]time.Time // node id -> no write tried again before then (a failed one)
+	outcome   map[string]string    // domain -> the outcome last audited
 	needLogin map[string]time.Time // node id -> since when
 }
 
-// tailnetRecordRetry is how long after a failed write of the tailnet's
-// public records the node's reports try again: a record SheerGlass does
-// not manage, or Cloudflare refusing, is not asked of at every report.
-const tailnetRecordRetry = 10 * time.Minute
+// retryRecords makes the next report of nodeID write its records again.
+func (t *tailnetSeen) retryRecords(nodeID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.addrs, nodeID)
+}
+
+// newOutcome records o as d's outcome, and reports whether it is not the
+// one last recorded.
+func (t *tailnetSeen) newOutcome(d, o string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.outcome == nil {
+		t.outcome = map[string]string{}
+	}
+	was := t.outcome[d]
+	t.outcome[d] = o
+	return was != o
+}
 
 // noteTailnetReport takes what node nodeID's report told of the device,
 // after the report's transaction: a login it needs is timed, and an
@@ -564,23 +584,17 @@ func (s *Service) noteTailnetReport(ctx context.Context, nodeID string, facts *T
 	}
 	addrs := tailnetAddrs(facts)
 	key := fmt.Sprint(addrs)
-	moved := len(addrs) > 0 && t.addrs[nodeID] != key && !s.now().Before(t.retry[nodeID])
+	moved := len(addrs) > 0 && t.addrs[nodeID] != key
 	t.mu.Unlock()
-	if !moved {
-		return
+	if !moved || !s.ensureTailnetRecords(ctx, nodeID, facts) {
+		return // a failed write: the next report tries again
 	}
-	ok := s.ensureTailnetRecords(ctx, nodeID, facts)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.addrs == nil {
-		t.addrs, t.retry = map[string]string{}, map[string]time.Time{}
+		t.addrs = map[string]string{}
 	}
-	if ok {
-		t.addrs[nodeID] = key
-		delete(t.retry, nodeID)
-	} else {
-		t.retry[nodeID] = s.now().Add(tailnetRecordRetry)
-	}
+	t.addrs[nodeID] = key
 }
 
 // needsLoginSince is since when the ingress node's device has said it
@@ -645,6 +659,9 @@ func tailnetDNSDomains(routes []hostedRoute) []string {
 func (s *Service) ensureTailnetRecord(ctx context.Context, cf ingress.Cloudflare, snap *settings.Snapshot, d string, addrs []netip.Addr, extra map[string]any) string {
 	def := s.settings.DefaultOrg()
 	audit := func(outcome string, cause error) {
+		if !s.tailnet.newOutcome(d, outcome) && outcome != "done" {
+			return // as it was: audited once
+		}
 		data := map[string]any{"host": d, "action": "tailnet addresses", "outcome": outcome}
 		for k, v := range extra {
 			data[k] = v
@@ -661,10 +678,14 @@ func (s *Service) ensureTailnetRecord(ctx context.Context, cf ingress.Cloudflare
 		audit("refused", errors.New("no managed zone holds this host"))
 		return fmt.Sprintf("dns %s: no managed zone holds this host (cloudflare.zones); its tailnet address was not written", d)
 	}
-	err := cf.EnsureAddresses(ingress.WithoutAudit(ctx), z.ID, d, addrs)
+	changed, err := cf.EnsureAddresses(ingress.WithoutAudit(ctx), z.ID, d, addrs)
 	switch {
 	case err == nil:
-		audit("done", nil)
+		if changed {
+			audit("done", nil)
+		} else {
+			s.tailnet.newOutcome(d, "done")
+		}
 		return ""
 	case errors.Is(err, ingress.ErrNotOurs):
 		audit("refused", err)
@@ -672,7 +693,7 @@ func (s *Service) ensureTailnetRecord(ctx context.Context, cf ingress.Cloudflare
 	default:
 		audit("failed", err)
 		log.Printf("sheerglassd: api: tailnet address records of %s: %v", d, err)
-		return fmt.Sprintf("dns %s: its tailnet address could not be written (see the server log); the node's reports try again within 10 minutes", d)
+		return fmt.Sprintf("dns %s: its tailnet address could not be written (see the server log); the node's next report tries again", d)
 	}
 }
 
@@ -706,6 +727,7 @@ func (s *Service) publishTailnet(ctx context.Context, app, depID, ingID string, 
 		for _, d := range want {
 			if w := s.ensureTailnetRecord(ctx, cf, snap, d, addrs, extra); w != "" {
 				warnings = append(warnings, w)
+				s.tailnet.retryRecords(ingID) // the node's next report writes it
 			}
 		}
 	}

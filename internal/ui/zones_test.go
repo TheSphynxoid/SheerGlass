@@ -96,7 +96,7 @@ func (r *registrarFake) PutTunnelIngress(context.Context, string, []string, stri
 	panic("not used")
 }
 func (r *registrarFake) EnsureCNAME(context.Context, string, string, string) error { panic("not used") }
-func (r *registrarFake) EnsureAddresses(context.Context, string, string, []netip.Addr) error {
+func (r *registrarFake) EnsureAddresses(context.Context, string, string, []netip.Addr) (bool, error) {
 	panic("not used")
 }
 func (r *registrarFake) DeleteAddresses(context.Context, string, string) error { panic("not used") }

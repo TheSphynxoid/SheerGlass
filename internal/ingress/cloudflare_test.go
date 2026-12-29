@@ -614,8 +614,8 @@ func TestEnsureAddressesTaggedDNSOnly(t *testing.T) {
 	ctx := context.Background()
 	v4, v6 := netip.MustParseAddr("100.64.0.7"), netip.MustParseAddr("fd7a:115c:a1e0::7")
 	e.f.records = []fakeRecord{{ID: "c1", Type: "CNAME", Name: "ops.example.test", Content: "tun-1.cfargotunnel.com", Proxied: true, Comment: ManagedComment}}
-	if err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{v4, v6}); err != nil {
-		t.Fatal(err)
+	if changed, err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{v4, v6}); err != nil || !changed {
+		t.Fatal(changed, err)
 	}
 	var got []string
 	for _, r := range e.f.records {
@@ -632,11 +632,14 @@ func TestEnsureAddressesTaggedDNSOnly(t *testing.T) {
 		t.Errorf("want one dns.change entry")
 	}
 	writes := len(e.f.writes)
-	if err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{v4, v6}); err != nil || len(e.f.writes) != writes {
-		t.Errorf("unchanged: %v, %v", err, e.f.writes[writes:])
+	if changed, err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{v4, v6}); err != nil || changed || len(e.f.writes) != writes {
+		t.Errorf("unchanged: %v, %v, %v", changed, err, e.f.writes[writes:])
+	}
+	if len(e.audit(t, "dns.change")) != 1 {
+		t.Errorf("a call that changed nothing is audited")
 	}
 	// A new address replaces the old one.
-	if err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{netip.MustParseAddr("100.64.0.8")}); err != nil {
+	if _, err := e.cf.EnsureAddresses(ctx, zoneID, "ops.example.test", []netip.Addr{netip.MustParseAddr("100.64.0.8")}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.f.records) != 1 || e.f.records[0].Content != "100.64.0.8" {
@@ -645,7 +648,7 @@ func TestEnsureAddressesTaggedDNSOnly(t *testing.T) {
 	// Untagged: refused, nothing written.
 	e.f.records = append(e.f.records, fakeRecord{ID: "u1", Type: "TXT", Name: "own.example.test", Content: "x"})
 	writes = len(e.f.writes)
-	if err := e.cf.EnsureAddresses(ctx, zoneID, "own.example.test", []netip.Addr{v4}); !errors.Is(err, ErrNotOurs) || len(e.f.writes) != writes {
+	if _, err := e.cf.EnsureAddresses(ctx, zoneID, "own.example.test", []netip.Addr{v4}); !errors.Is(err, ErrNotOurs) || len(e.f.writes) != writes {
 		t.Errorf("an untagged record: %v, writes %v", err, e.f.writes[writes:])
 	}
 	// Delete: the tagged address alone.
