@@ -343,11 +343,12 @@ func TestUntagKeepsARepositoryBeingPulled(t *testing.T) {
 // organisation's use of the image is checked in a job of its own.
 func TestOneOrgsGivenUpCheckBacksOffOnlyItsApps(t *testing.T) {
 	const ref = "registry.lan/shop:1"
-	var acmeAsked atomic.Bool
+	var acmeOpen atomic.Int32 // acme's requests not ended yet
 	f := &fakeEngine{images: true}
 	f.distribution = func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(decodeHeaderUser(r), "user-acme") {
-			acmeAsked.Store(true)
+			acmeOpen.Add(1)
+			defer acmeOpen.Add(-1)
 			<-r.Context().Done()
 			return
 		}
@@ -361,20 +362,27 @@ func TestOneOrgsGivenUpCheckBacksOffOnlyItsApps(t *testing.T) {
 		return &model.RegistryAuth{Host: "registry.lan", Username: "user-" + org, Password: "p"}, false, nil
 	}
 	cs := []model.Container{imageOf("a", "acme", ref, "d1"), imageOf("b", "erin", ref, "d1")}
-	// As settle, but the clock moves only once acme is asked, after erin's
-	// check: erin's registry answers at once, so that check ends in real
-	// time, and no time the fake clock skips can end it unanswered.
+	// As settle, but the clock moves only while acme's request is open and
+	// before its check was given up: erin's registry answers at once, so its
+	// check ends in real time, and no time the fake clock skips can end it
+	// unanswered. One job checks an image at a time, its organisations in
+	// turn, so no check of erin's is under way while acme's is; erin's job
+	// of its own comes from the apply after acme's was given up (its
+	// handler may not have seen its request end yet), and the clock no
+	// longer moves then.
 	var images ensuredImages
 	var failed map[string]error
+	acmeGivenUp := false
 	for {
 		var waits map[string]string
 		images, failed, waits = d.imagesFor(context.Background(), cs)
+		acmeGivenUp = acmeGivenUp || errors.Is(failed["a"], errNoAnswer)
 		if len(waits) == 0 {
 			break
 		}
 		for woke := false; !woke; {
 			testwait.For(t, "a job ends or waits", func() bool {
-				return len(d.jobs().wake) > 0 || (acmeAsked.Load() && clk.Waiting() > 0)
+				return len(d.jobs().wake) > 0 || (!acmeGivenUp && acmeOpen.Load() > 0 && clk.Waiting() > 0)
 			})
 			select {
 			case <-d.Wake():
