@@ -460,7 +460,9 @@ func (v *Verifier) tailnetCheck(r *http.Request, st *verifyState, known *peerAdd
 
 // holds reports whether the device is a member of the box's tailnet that
 // an entry with tags lets in: neither shared nor of another tailnet, not
-// the box's own device, and, tagged, with one of tags.
+// the box's own device; with tags, tagged with one of them (a person's
+// device, untagged, is not let in); without, untagged (a server's device
+// needs its tag named).
 func (c *tailnetCheck) holds(tags []string) bool {
 	if c.src == nil {
 		return false
@@ -472,8 +474,8 @@ func (c *tailnetCheck) holds(tags []string) bool {
 	if !c.ok {
 		return false
 	}
-	if len(c.tags) == 0 {
-		return true
+	if len(tags) == 0 {
+		return len(c.tags) == 0
 	}
 	return slices.ContainsFunc(c.tags, func(t string) bool { return slices.Contains(tags, t) })
 }

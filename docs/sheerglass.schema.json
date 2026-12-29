@@ -249,11 +249,11 @@
                 },
                 "tailnet": {
                   "const": true,
-                  "description": "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. The entry's ips are then matched against the device's tailnet address. A device of another tailnet (one the box's node is shared to, or that shared itself in) is always refused, whatever its tags. A tagged device of the box's own tailnet (a server, not a person's) is refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused.",
+                  "description": "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. The entry's ips are then matched against the device's tailnet address. A device of another tailnet (one the box's node is shared to, or that shared itself in) is always refused, whatever its tags. A tagged device of the box's own tailnet (a server, not a person's) is refused unless tailnet_tags names one of its tags, and with tailnet_tags a person's untagged device is refused. Only the default organisation's apps may hold it. Write true or leave it out: false is refused.",
                   "type": "boolean"
                 },
                 "tailnet_tags": {
-                  "description": "Tags of the box's own tailnet, like tag:ci, whose tagged devices the entry lets in too; never a device of another tailnet. Needs tailnet. At most 16.",
+                  "description": "Tags of the box's own tailnet, like tag:ci: the entry lets in only the devices tagged with one of them, not a person's untagged device (give another entry of tailnet alone for those); never a device of another tailnet. Needs tailnet. At most 16.",
                   "items": {
                     "pattern": "^tag:[A-Za-z][A-Za-z0-9-]{0,59}$",
                     "type": "string"
@@ -412,11 +412,11 @@
                     },
                     "tailnet": {
                       "const": true,
-                      "description": "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. The entry's ips are then matched against the device's tailnet address. A device of another tailnet (one the box's node is shared to, or that shared itself in) is always refused, whatever its tags. A tagged device of the box's own tailnet (a server, not a person's) is refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused.",
+                      "description": "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. The entry's ips are then matched against the device's tailnet address. A device of another tailnet (one the box's node is shared to, or that shared itself in) is always refused, whatever its tags. A tagged device of the box's own tailnet (a server, not a person's) is refused unless tailnet_tags names one of its tags, and with tailnet_tags a person's untagged device is refused. Only the default organisation's apps may hold it. Write true or leave it out: false is refused.",
                       "type": "boolean"
                     },
                     "tailnet_tags": {
-                      "description": "Tags of the box's own tailnet, like tag:ci, whose tagged devices the entry lets in too; never a device of another tailnet. Needs tailnet. At most 16.",
+                      "description": "Tags of the box's own tailnet, like tag:ci: the entry lets in only the devices tagged with one of them, not a person's untagged device (give another entry of tailnet alone for those); never a device of another tailnet. Needs tailnet. At most 16.",
                       "items": {
                         "pattern": "^tag:[A-Za-z][A-Za-z0-9-]{0,59}$",
                         "type": "string"

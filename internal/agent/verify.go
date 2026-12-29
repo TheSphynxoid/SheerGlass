@@ -202,7 +202,8 @@ type verifyEntry struct {
 	bearer   bool
 	mac      []byte
 	// tailnet: the check must come from the tailnet edge for a device of
-	// the box's tailnet (tailnetCheck), a tagged one with one of tags.
+	// the box's tailnet (tailnetCheck): with tags, one tagged with one of
+	// them; without, an untagged one.
 	tailnet bool
 	tags    []string
 }

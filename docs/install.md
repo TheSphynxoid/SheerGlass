@@ -1674,7 +1674,7 @@ The conditions an entry can hold:
 | `token` | `token: PARTNER_GATE`, the name of a secret of the app | carries that secret's value as `Authorization: Bearer <value>` |
 | `header` | `header: X-Gate`, beside a `token` | carries the token as the whole value of that header instead |
 | `tailnet` | `tailnet: true` | comes from a device of the box's own tailnet, through the box's tailnet node ("The tailnet" below) |
-| `tailnet_tags` | `tailnet_tags: [tag:ci]`, beside `tailnet` | comes from a tagged device with one of those tags |
+| `tailnet_tags` | `tailnet_tags: [tag:ci]`, beside `tailnet` | comes from a tagged device with one of those tags, never a person's untagged device |
 
 The limits: at most 64 ranges and 8 tokens over the whole list, and 16 tags
 in an entry. A range is written without host bits (`10.0.0.0/8`, not
@@ -1980,7 +1980,8 @@ out of the spec and deploy again).
 
 **The tailnet.** A list entry with `tailnet: true` lets in the devices of the
 box's own tailnet (Tailscale's, or a Headscale server's at
-`tailnet.control_url`), and with `tailnet_tags` only those tagged so. Only the
+`tailnet.control_url`): without `tailnet_tags` the untagged ones (people's),
+and with `tailnet_tags` only those tagged with one of them. Only the
 default organisation's apps may have one. Once one of its routes on the
 ingress node has such an entry, that node runs the tailnet pair: `sg-tailnet`,
 the box's device in the tailnet (named `tailnet.hostname`, by default
@@ -1988,8 +1989,9 @@ the box's device in the tailnet (named `tailnet.hostname`, by default
 which serves those routes to the tailnet alone, on port 443. The verifier asks
 `sg-tailnet`'s tailscaled who each device is, and admits only a member of
 the tailnet: never a device of another tailnet (one the box's device is
-shared to), and a tagged device (a server, not a person's) only when the
-entry names one of its tags. The questions under way at once are bounded:
+shared to), a tagged device (a server, not a person's) only when the
+entry names one of its tags, and an untagged device only by an entry that
+names none. The questions under way at once are bounded:
 the bound is shared by the box (16), and one organisation's routes have at
 most 8 of them; as only the default organisation has tailnet entries, 8 is
 the one that binds. On the tailnet edge a list's `ips` entry alone admits
@@ -2137,7 +2139,7 @@ services:
       allow:
         - tailnet: true
         - tailnet: true
-          tailnet_tags: [tag:ci]          # and the CI servers' tagged devices
+          tailnet_tags: [tag:ci]          # and, in an entry of its own, the CI servers' tagged devices
 ```
 
 ```sh

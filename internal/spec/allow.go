@@ -282,7 +282,7 @@ func checkEntry(place string, e AllowEntry, add func(string, ...any)) {
 	}
 	if len(e.TailnetTags) > 0 {
 		if !e.Tailnet {
-			add("%s needs tailnet: tailnet_tags names the tagged devices of the tailnet that it lets in too", field("tailnet_tags"))
+			add("%s needs tailnet: tailnet_tags names the tagged devices of the tailnet that it lets in alone", field("tailnet_tags"))
 		}
 		if n := len(e.TailnetTags); n > MaxTailnetTags {
 			add("%s holds %d tags; at most %d", field("tailnet_tags"), n, MaxTailnetTags)

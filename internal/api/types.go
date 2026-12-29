@@ -96,7 +96,7 @@ type DomainChangeResponse struct {
 // never its value, sent as a Bearer token or in the header Header names.
 // Tailnet (true, or left out) asks for a device of the box's own tailnet,
 // whose tailnet address IPs then match; TailnetTags are the tags whose
-// tagged devices it lets in too. Only the default organisation's apps may
+// tagged devices it lets in, in place of the untagged ones (people's). Only the default organisation's apps may
 // have a tailnet entry.
 type AccessEntry struct {
 	IPs         []string `json:"ips,omitempty"`

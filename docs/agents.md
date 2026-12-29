@@ -1000,7 +1000,8 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   header `header=` names. `tailnet` (a bare word) admits only devices of
   the box's own tailnet, its `ips=` then matched against the device's
   tailnet address; a tagged device passes only with one of its
-  `tailnet_tags=`. Only the default organisation's apps may have a
+  `tailnet_tags=`, and an entry with `tailnet_tags=` lets in those tagged
+  devices alone (a person's untagged device needs an entry without tags). Only the default organisation's apps may have a
   `tailnet` entry: another organisation's list with one is refused.
   `sheerglass app <app>` lists the same entries,
   one line each, under ACCESS, and `everybody` for a service without a list.

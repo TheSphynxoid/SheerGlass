@@ -118,8 +118,9 @@ const (
 	allowTailnetDoc = "true: the request must come from a device of the box's own tailnet, through the box's tailnet node, never through the internet. " +
 		"The entry's ips are then matched against the device's tailnet address. A device of another tailnet (one the box's node is shared to, " +
 		"or that shared itself in) is always refused, whatever its tags. A tagged device of the box's own tailnet (a server, not a person's) " +
-		"is refused unless tailnet_tags names one of its tags. Only the default organisation's apps may hold it. Write true or leave it out: false is refused."
-	allowTailnetTagsDoc = "Tags of the box's own tailnet, like tag:ci, whose tagged devices the entry lets in too; never a device of another tailnet. Needs tailnet. At most 16."
+		"is refused unless tailnet_tags names one of its tags, and with tailnet_tags a person's untagged device is refused. Only the default organisation's apps may hold it. Write true or leave it out: false is refused."
+	allowTailnetTagsDoc = "Tags of the box's own tailnet, like tag:ci: the entry lets in only the devices tagged with one of them, not a person's untagged device " +
+		"(give another entry of tailnet alone for those); never a device of another tailnet. Needs tailnet. At most 16."
 	allowHeaderDoc      = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 6 hyphens."
 )
 

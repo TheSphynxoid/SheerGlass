@@ -386,7 +386,7 @@ func TestOtherTailnetRefused(t *testing.T) {
 		}
 	}
 	d := alice()
-	d.name = "Alice-Laptop.TN.Example.NET."
+	d.name, d.tags = "Alice-Laptop.TN.Example.NET.", []string{"tag:ci"}
 	f.set(func(f *fakeLocalAPI) { f.whois[aliceV4.String()] = d.json() })
 	wantCode(t, v, "the box's tailnet in capitals", tailReq(aliceV4, nil), 200)
 	// The box's device in another tailnet than it was: nobody of it.
@@ -396,7 +396,9 @@ func TestOtherTailnetRefused(t *testing.T) {
 }
 
 // A tagged device is a server's, not a person's: let in only by an entry
-// that names one of its tags. A person's device needs none.
+// that names one of its tags. A person's device is let in by an entry that
+// names none, and never by one that names tags: tags let in those tagged
+// devices alone.
 func TestTaggedDeviceNeedsAListedTag(t *testing.T) {
 	f := newFakeLocalAPI(t)
 	v, _, _ := newTailnetVerifier(t, tailnetTable(), f)
@@ -414,7 +416,11 @@ func TestTaggedDeviceNeedsAListedTag(t *testing.T) {
 		wantCode(t, v, fmt.Sprintf("tagged, the entry names %v", tc.tags), tailReq(aliceV4, nil), tc.want)
 	}
 	f.set(func(f *fakeLocalAPI) { f.whois[aliceV4.String()] = alice().json() })
-	wantCode(t, v, "a person's device, the entry names tags", tailReq(aliceV4, nil), 200)
+	wantCode(t, v, "a person's device, the entry names tags", tailReq(aliceV4, nil), 403)
+	tab := tailnetTable()
+	tab.Routes[routeT] = []model.VerifyEntry{{Tailnet: true, TailnetTags: []string{"tag:ci"}}, {Tailnet: true}}
+	v.Update(tab, vKey)
+	wantCode(t, v, "a person's device, beside an entry of tags one without", tailReq(aliceV4, nil), 200)
 	// Tags the verifier can't read make the entry admit nobody.
 	for _, bad := range [][]string{{"ci"}, {"tag:"}, {"tag:a b"}, {""}} {
 		tab := tailnetTable()
@@ -422,7 +428,7 @@ func TestTaggedDeviceNeedsAListedTag(t *testing.T) {
 		v.Update(tab, vKey)
 		wantCode(t, v, fmt.Sprintf("tags %q", bad), tailReq(aliceV4, nil), 403)
 	}
-	tab := tailnetTable()
+	tab = tailnetTable()
 	tab.Routes[routeT] = []model.VerifyEntry{{TailnetTags: []string{"tag:ci"}}}
 	v.Update(tab, vKey)
 	wantCode(t, v, "tags without tailnet", tailReq(aliceV4, nil), 403)

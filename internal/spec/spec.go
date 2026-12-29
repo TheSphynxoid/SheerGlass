@@ -120,7 +120,7 @@ type AllowEntry struct {
 	// Tailnet holds for a request from a device of the box's own tailnet
 	// (its ips, then, are matched against the device's tailnet address). A
 	// tagged device (a server, not a person's) passes only with one of
-	// TailnetTags. Only the default organisation names it.
+	// TailnetTags, and with TailnetTags an untagged one does not. Only the default organisation names it.
 	Tailnet     bool     `yaml:"tailnet,omitempty" json:"tailnet,omitempty"`
 	TailnetTags []string `yaml:"tailnet_tags,omitempty" json:"tailnet_tags,omitempty"`
 }

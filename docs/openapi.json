@@ -50,7 +50,7 @@
         "type": "object"
       },
       "AccessEntry": {
-        "description": "AccessEntry is one entry of who may reach a service: a request passes it when every condition it holds holds. IPs are address ranges as SheerGlass writes them (203.0.113.0/24); Token names a secret of the app, never its value, sent as a Bearer token or in the header Header names. Tailnet (true, or left out) asks for a device of the box's own tailnet, whose tailnet address IPs then match; TailnetTags are the tags whose tagged devices it lets in too. Only the default organisation's apps may have a tailnet entry.",
+        "description": "AccessEntry is one entry of who may reach a service: a request passes it when every condition it holds holds. IPs are address ranges as SheerGlass writes them (203.0.113.0/24); Token names a secret of the app, never its value, sent as a Bearer token or in the header Header names. Tailnet (true, or left out) asks for a device of the box's own tailnet, whose tailnet address IPs then match; TailnetTags are the tags whose tagged devices it lets in, in place of the untagged ones (people's). Only the default organisation's apps may have a tailnet entry.",
         "properties": {
           "header": {
             "type": "string"
@@ -5376,11 +5376,11 @@
             "type": "string"
           },
           "tailnet": {
-            "description": "Tailnet holds only for a check from the tailnet edge (the address on sg-edge of sg-tailnet, whose namespace sg-caddytailnet shares) whose device (Sg-Peer), as sg-tailnet's tailscaled tells by WhoIs, is one of the box's own tailnet: a person's, or a tagged one that carries one of TailnetTags. An entry with it is the verifier's to decide with or without a token. It is never Public.",
+            "description": "Tailnet holds only for a check from the tailnet edge (the address on sg-edge of sg-tailnet, whose namespace sg-caddytailnet shares) whose device (Sg-Peer), as sg-tailnet's tailscaled tells by WhoIs, is one of the box's own tailnet: without TailnetTags an untagged one (a person's), with them a tagged one that carries one of them. An entry with it is the verifier's to decide with or without a token. It is never Public.",
             "type": "boolean"
           },
           "tailnet_tags": {
-            "description": "TailnetTags are the tags (tag:<name>) of the tagged devices Tailnet lets in; a device with no tag (a person's) needs none. Only with Tailnet. A device of another tailnet is refused whatever its tags.",
+            "description": "TailnetTags are the tags (tag:<name>) of the tagged devices Tailnet lets in, alone: a device with no tag (a person's) is let in only by an entry without them. Only with Tailnet. A device of another tailnet is refused whatever its tags.",
             "items": {
               "type": "string"
             },

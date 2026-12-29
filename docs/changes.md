@@ -111,7 +111,9 @@ release you know. The whole story of a release is in
   organisation is refused, and an app with one is not moved out of the
   default organisation (clear it first). The public edge leaves a tailnet
   entry out; the tailnet edge (`sg-caddytailnet`) serves it. A tailnet
-  entry's token is checked as any gate token (32 bytes or more).
+  entry's token is checked as any gate token (32 bytes or more). An entry
+  with `tailnet_tags` lets in only devices tagged with one of them, never a
+  person's untagged device: give `tailnet` alone in another entry for those.
 - New settings, an operator's: `tailnet.auth_key`, `tailnet.control_url`,
   `tailnet.image`, `tailnet.hostname`. Changing `tailnet.control_url`
   without a new `tailnet.auth_key` in the same save is refused. The tailnet
