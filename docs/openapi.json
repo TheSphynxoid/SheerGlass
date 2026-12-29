@@ -5382,6 +5382,13 @@
             "description": "KeySealed is always set: an agent refuses a table whose key is not sealed, and never keeps it.",
             "type": "boolean"
           },
+          "orgs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Orgs are, by route id, the organisation whose app the route is (a node's table): the verifier bounds the tailnet checks of each organisation, so that one never uses up the box's bound for another. A route it does not name counts as an organisation of its own.",
+            "type": "object"
+          },
           "peers": {
             "description": "Peers are the containers that may ask (sg-caddy, sg-caddypublic, sg-caddytailnet): their addresses on sg-edge, inspected.",
             "items": {

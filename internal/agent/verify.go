@@ -159,12 +159,14 @@ type Verifier struct {
 	// answers again.
 	tailnet     atomic.Pointer[tailnetSource]
 	tailnetSaid atomic.Bool
-	// asks are the checks asking tailscaled now, of the box and of each
-	// route (tailnetMaxAsks, tailnetMaxAsksPerRoute), under asksMu, and
+	// asks are the checks asking tailscaled now, of the box, of each
+	// route and of each organisation (tailnetMaxAsks,
+	// tailnetMaxAsksPerRoute, tailnetMaxAsksPerOrg), under asksMu, and
 	// busySaid whether the log said a bound was reached since none was.
-	asksMu   sync.Mutex
-	asks     int
-	asksOf   map[string]int
+	asksMu    sync.Mutex
+	asks      int
+	asksOf    map[string]int
+	asksOfOrg map[string]int
 	busySaid bool
 
 	// inCheck, when set, runs while a check holds its slot (tests).
@@ -180,6 +182,8 @@ type verifyState struct {
 	proxies []netip.Addr // never a client's address
 	// refused are the routes refused whole (compileRoute), by id.
 	refused []string
+	// orgs is each route's organisation (VerifyTable.Orgs).
+	orgs map[string]string
 	// before, during an apply, is the table before it, under its own key:
 	// a check of a route it holds is admitted only when both admit it
 	// (verifyDuringApply).
@@ -242,7 +246,7 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 		peers = noPeers{}
 	}
 	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns,
-		asksOf: map[string]int{}}
+		asksOf: map[string]int{}, asksOfOrg: map[string]int{}}
 	v.known.Store(&peerAddrs{})
 	return v
 }
@@ -292,7 +296,7 @@ func compileTable(t *model.VerifyTable, key []byte) *verifyState {
 	if t == nil || !usableKey(key) {
 		return nil
 	}
-	st := &verifyState{key: bytes.Clone(key), routes: map[string]*verifyRoute{}}
+	st := &verifyState{key: bytes.Clone(key), routes: map[string]*verifyRoute{}, orgs: maps.Clone(t.Orgs)}
 	for _, n := range t.Peers {
 		if n != "" && !slices.Contains(st.peers, n) {
 			st.peers = append(st.peers, n)

@@ -71,6 +71,11 @@ type VerifyTable struct {
 	// tailnet entry, and every entry of it is public. A node's table has
 	// neither.
 	PublicMarked bool `json:"public_marked,omitempty"`
+	// Orgs are, by route id, the organisation whose app the route is (a
+	// node's table): the verifier bounds the tailnet checks of each
+	// organisation, so that one never uses up the box's bound for another.
+	// A route it does not name counts as an organisation of its own.
+	Orgs map[string]string `json:"orgs,omitempty"`
 }
 
 // VerifyEntry is one entry of a list as the verifier decides it: each of

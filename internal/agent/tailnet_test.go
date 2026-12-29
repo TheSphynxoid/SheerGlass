@@ -777,3 +777,62 @@ func TestTailnetAsksAreBounded(t *testing.T) {
 		t.Errorf("the bound is said more than once:\n%s", out)
 	}
 }
+
+// One organisation's routes ask tailscaled at most tailnetMaxAsksPerOrg at
+// once, however many routes it has: another organisation's check is still
+// asked while they hang.
+func TestTailnetAsksBoundedPerOrganisation(t *testing.T) {
+	f := newFakeLocalAPI(t)
+	f.set(func(f *fakeLocalAPI) { f.whois[aliceV4.String()] = alice().json() })
+	tab := tailnetTable()
+	tab.Orgs = map[string]string{routeT: "a"}
+	var ours []string
+	for i := 1; len(ours)*tailnetMaxAsksPerRoute < tailnetMaxAsks; i++ {
+		r := fmt.Sprintf("a%d.example.net", i)
+		tab.Routes[r] = []model.VerifyEntry{{Tailnet: true}}
+		tab.Orgs[r] = "a"
+		ours = append(ours, r)
+	}
+	tab.Routes["b.example.net"] = []model.VerifyEntry{{Tailnet: true}}
+	tab.Orgs["b.example.net"] = "b"
+	v, _, clk := newTailnetVerifier(t, tab, f)
+	on := func(route string) *http.Request { return tailReq(aliceV4, map[string]string{"Sg-Route": route}) }
+	wantCode(t, v, "alice", tailReq(aliceV4, nil), 200) // Self is read
+	asked := make(chan string, tailnetMaxAsks+1)
+	f.set(func(f *fakeLocalAPI) { f.hang, f.asked = true, asked })
+	defer f.set(func(f *fakeLocalAPI) { f.hang, f.asked = false, nil })
+	mark := clk.Mark()
+	got := make(chan int, tailnetMaxAsks)
+	held := 0
+	for _, r := range ours {
+		if held == tailnetMaxAsksPerOrg {
+			break
+		}
+		for range min(tailnetMaxAsksPerRoute, tailnetMaxAsksPerOrg-held) {
+			go func() { got <- code(v, on(r)) }()
+			<-asked
+			held++
+		}
+	}
+	// Organisation a holds its bound: one more of it, on a route that asks
+	// nothing yet, is answered at once.
+	res := make(chan int, 1)
+	go func() { res <- code(v, on(ours[len(ours)-1])) }()
+	select {
+	case c := <-res:
+		if c != 429 {
+			t.Errorf("one more of organisation a: %d, want 429", c)
+		}
+	case <-asked:
+		t.Fatal("one more of organisation a asked tailscaled")
+	}
+	// Organisation b's check is asked.
+	go func() { got <- code(v, on("b.example.net")) }()
+	<-asked
+	held++
+	clk.BlockUntilNew(mark, held)
+	clk.Advance(verifyDeadline)
+	for range held {
+		<-got
+	}
+}

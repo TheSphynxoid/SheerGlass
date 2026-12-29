@@ -60,9 +60,12 @@ const (
 	// of the verifier's checks than these, and the public edge's tokens are
 	// answered meanwhile. A check past them is refused without asking.
 	tailnetMaxAsks = 16
-	// tailnetMaxAsksPerRoute bounds those of one route, so that one
-	// organisation's route can't use up the box's for another's.
+	// tailnetMaxAsksPerRoute bounds those of one route, and
+	// tailnetMaxAsksPerOrg those of one organisation's routes (as the
+	// table names it, VerifyTable.Orgs), half the box's: one organisation
+	// can't use up the box's bound for another.
 	tailnetMaxAsksPerRoute = 4
+	tailnetMaxAsksPerOrg   = 8
 )
 
 // tailnetStates are the words of a device's state the report may carry,
@@ -383,10 +386,12 @@ type tailnetCheck struct {
 	cancel context.CancelFunc
 	// failed is set when tailscaled could not be asked, or its answer
 	// read (not for a device it does not know); limited when it was not
-	// asked, as too many checks of the box or the route were asking.
+	// asked, as too many checks of the box, the route or its organisation
+	// (org) were asking.
 	failed  bool
 	limited bool
 	route   string
+	org     string
 }
 
 // tailnetCheck is the tailnet's question of r, a check from peer under st.
@@ -397,7 +402,11 @@ type tailnetCheck struct {
 // tailnet's ranges; otherwise no tailnet entry holds.
 func (v *Verifier) tailnetCheck(r *http.Request, st *verifyState, known *peerAddrs, peer netip.Addr) *tailnetCheck {
 	route, _ := one(r.Header, "Sg-Route")
-	c := &tailnetCheck{v: v, req: r.Context(), route: route}
+	org, named := st.orgs[route]
+	if !named || org == "" {
+		org = "\x00" + route // an organisation of its own
+	}
+	c := &tailnetCheck{v: v, req: r.Context(), route: route, org: org}
 	src := v.tailnet.Load()
 	if src == nil || !slices.Contains(st.peers, ingress.TailnetName) {
 		return c
@@ -442,11 +451,11 @@ func (c *tailnetCheck) holds(tags []string) bool {
 // ask asks Self, then WhoIs, and keeps whether the device is a member,
 // within tailnetMaxAsks.
 func (c *tailnetCheck) ask() {
-	if !c.v.takeAsk(c.route) {
+	if !c.v.takeAsk(c.route, c.org) {
 		c.limited = true
 		return
 	}
-	defer c.v.endAsk(c.route)
+	defer c.v.endAsk(c.route, c.org)
 	var ctx context.Context
 	ctx, c.cancel = c.v.withDeadline(c.req)
 	self, ok := c.src.selfFor(ctx)
@@ -474,27 +483,31 @@ func (c *tailnetCheck) ask() {
 		!slices.ContainsFunc(who.Addrs, func(a netip.Addr) bool { return a == self.IPv4 || a == self.IPv6 })
 }
 
-// takeAsk takes a place among the checks asking tailscaled, of the box
-// and of route; false when either has none left.
-func (v *Verifier) takeAsk(route string) bool {
+// takeAsk takes a place among the checks asking tailscaled, of the box, of
+// route and of org (route's organisation); false when any has none left.
+func (v *Verifier) takeAsk(route, org string) bool {
 	v.asksMu.Lock()
 	defer v.asksMu.Unlock()
-	if v.asks >= tailnetMaxAsks || v.asksOf[route] >= tailnetMaxAsksPerRoute {
+	if v.asks >= tailnetMaxAsks || v.asksOf[route] >= tailnetMaxAsksPerRoute || v.asksOfOrg[org] >= tailnetMaxAsksPerOrg {
 		return false
 	}
 	v.asks++
 	v.asksOf[route]++
+	v.asksOfOrg[org]++
 	return true
 }
 
 // endAsk gives back the place takeAsk took. Once no check asks, the log
 // may say the bound again.
-func (v *Verifier) endAsk(route string) {
+func (v *Verifier) endAsk(route, org string) {
 	v.asksMu.Lock()
 	defer v.asksMu.Unlock()
 	v.asks--
 	if v.asksOf[route]--; v.asksOf[route] <= 0 {
 		delete(v.asksOf, route)
+	}
+	if v.asksOfOrg[org]--; v.asksOfOrg[org] <= 0 {
+		delete(v.asksOfOrg, org)
 	}
 	if v.asks == 0 {
 		v.busySaid = false
@@ -516,7 +529,7 @@ func (c *tailnetCheck) done() {
 		c.v.busySaid = true
 		c.v.asksMu.Unlock()
 		if say && c.v.logf != nil {
-			c.v.logf("sheerglass-agent: the verifier has too many tailnet checks at once; it answers 429 to more of a route or the box until some end")
+			c.v.logf("sheerglass-agent: the verifier has too many tailnet checks at once; it answers 429 to more of a route, an organisation or the box until some end")
 		}
 		return
 	}
