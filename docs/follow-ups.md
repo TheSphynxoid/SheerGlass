@@ -1089,23 +1089,42 @@ listed.
   SYSTEM` (as can a read-only query of postgres 13 and older, which runs as
   the owner); another session's deadlock report and a crashed backend's line
   can still name the statement; and on postgres 13 and older a stopped run's
-  statement runs to its own end (bounded by the statement timeout). The
-  read-only role (v0.20.6) may set only its time back (`SET
-  statement_timeout = 0`), bounded then by the run's own timeout.
-- **The read-only role can still take disk.** With read-only transactions
-  turned off (`SET default_transaction_read_only = off`) it changes none of
-  the app's data, but may make large objects (`lo_create`, which needs no
-  grant) and temporary tables, which take space until removed or the session
-  ends; it may also change its own password, which the next query's setup
-  sets back. Fix, if wanted: a check in the setup that removes large objects
-  the role owns, and `temp_file_limit` on the role.
+  statement runs to its own end (bounded by the statement timeout).
+- **The read-only role's session is bounded by its run, not by its
+  settings.** It may set its own time back (`SET statement_timeout = 0`,
+  `idle_session_timeout`, `client_connection_check_interval`), which no
+  role setting stops; what ends its session is its run (v0.20.6): the run's
+  shell ends the role's sessions from its container when psql ends or the
+  run is stopped (SIGTERM), and a run stopped, timed out or lost gets
+  SheerGlass's short run that ends every session of the role. Gaps: a
+  container killed outright whose end the node reports as failed (the agent
+  restarted between the stop and the report) gets no such run, and its
+  session lasts until the next read-only query of the app that starts when
+  no other is under way; the end run ends every session of the role, so a
+  second read-only query of the app under way then fails. Fix, if wanted:
+  the node ends the sessions itself, from the stopped container's address.
+- **The read-only role can still take disk for the length of its run.**
+  With read-only transactions turned off (`SET default_transaction_read_only
+  = off`) it changes none of the app's data, but may make large objects
+  (`lo_create`, which needs no grant) and temporary tables, which
+  `temp_file_limit` (on the role, which it can't lift) does not cover; they
+  take space until removed or the session ends, with its run. It may also
+  change its own password, which the next query's setup sets back. Fix, if
+  wanted: a check in the setup that removes large objects the role owns.
 - **The read-only role's grants are in the database.** Its `SELECT` on the
   app's tables shows in `\dp` and is carried by a `pg_dump` (SheerGlass's
   restores use `--no-acl`; a restore elsewhere names a role that is not
   there). A read-only query's run still carries the owner's password, for
-  the setup it runs first, in the run container's environment on the node.
-  Fix, if wanted: make and grant the role from the node's agent, outside the
-  query's run.
+  the setup it runs first and the end it runs last, in the run container's
+  environment on the node. Fix, if wanted: make and grant the role from the
+  node's agent, outside the query's run.
+- **A database every role may do more in refuses the read-only role.** The
+  setup refuses, naming what to change but not which object, a database
+  where `PUBLIC` may create, run a `SECURITY DEFINER` function or one in an
+  untrusted language (C is allowed for the extensions postgres ships and a
+  few common ones: PostGIS, pgvector), or write to a table or a sequence.
+  An app that relies on such a grant gets no read-only query until the
+  owner narrows it to the app's own role. Fix, if wanted: name the objects.
 
 - **`runs logs` and `logs` print an app's output as it is,** as `docker logs`
   does: a container can put what a terminal acts on into it. Fix: an option

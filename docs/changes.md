@@ -13,35 +13,54 @@ release you know. The whole story of a release is in
 - A permission, `db.read`, reads an app's database: `sheerglass db query
   <app> -- "SQL"` without `--write` needs it on the app, and no longer
   `secrets.read` and `deploy`. Owners, admins and deployers hold it; viewers
-  do not, so the built-in roles' sets changed (`sheerglass roles`). A query
-  with `--write` needs `secrets.read` and `deploy` as before (and `db.read`,
+  do not, so the built-in roles' sets changed (`sheerglass roles`).
+  Deployers now read every table of their apps' databases. A query with
+  `--write` needs `secrets.read` and `deploy` as before (and `db.read`,
   which every role that has `secrets.read` holds).
-- A read-only query on postgres 14 and newer runs as the database's
-  read-only role, `sg_read_<data>_<hash>`, in place of the owner: its SQL
-  can no longer write, create, alter a role, read the server's files or
-  `pg_authid`, or turn the quiet log settings off, even after `SET
-  default_transaction_read_only = off`. SheerGlass makes the role in the
-  database on the first read-only query, sets it up again before each one,
-  and grants it `SELECT` on the tables, views and sequences of every schema
-  that is not postgres's own (they show in `\dp` and in a dump). Expect a
-  read-only query to be refused, with the reason and the fix, on a database
-  where a role that is not the owner may create objects (postgres 14's
-  default for schema `public`); on postgres 13 and older a read-only query
-  with only `db.read` is refused ("this database runs postgres 13; a query
-  with only db.read needs postgres 14 or newer"), and with `secrets.read`
-  runs as the owner as before.
+- Whoever holds `secrets.read` queries as before: as the database's owner,
+  read-only by default, on every postgres. Nothing changes for owners and
+  admins.
+- A read-only query of whoever holds `db.read` without `secrets.read` runs
+  as the database's read-only role, `sg_read_<data>_<hash>`, on postgres 14
+  and newer: its SQL can no longer write, create, alter a role, read the
+  server's files or `pg_authid`, lift its `temp_file_limit` or turn the
+  quiet log settings off, even after `SET default_transaction_read_only =
+  off`. SheerGlass makes the role in the database on the first such query,
+  sets it up again before each one (taking away any right of its own but
+  `SELECT`), and grants it `SELECT` on the tables, views and sequences of
+  every schema that is not postgres's own. Those `GRANT`s show in `\dp`
+  and are in the app's own dumps: restoring a dump on a server without the
+  role, with `ON_ERROR_STOP` or `--exit-on-error`, fails on them (create
+  the role, or restore with `--no-privileges`).
+- Expect such a query to be refused, with one sentence that says what the
+  owner must change, on a database where every role (`PUBLIC`) may do more
+  than read: create in a schema (postgres 14's default for `public`), run a
+  `SECURITY DEFINER` function or one in an untrusted language (`plpython3u`,
+  `plperlu`, `pltclu`, or C outside the extensions postgres ships), or
+  write to a table or a sequence. On postgres 13 and older it is refused
+  ("this database runs postgres 13; a query with only db.read needs
+  postgres 14 or newer").
+- The read-only role's sessions end with its query's run: when psql ends
+  or the run is stopped, the run ends its own; when a run was stopped,
+  timed out or lost, SheerGlass starts a short run (audited as
+  `db.query.end`) that ends every session of the role, and the next
+  read-only query ends what is left when no other is under way. Two
+  read-only queries of one app at once may still end each other's session
+  when one of them is stopped.
 - A query's run carries nothing of the service it runs beside but its
   networks: none of its env, none of its mounts.
-- A read-only query's run (its command, fingerprint and `runs logs`) is
-  shown to whoever holds `db.read`; a query that may write, and every query
-  from before v0.20.6, to whoever holds `secrets.read`. A run's
-  `query_needs` says which.
-- A scope, `db.read`, carries `read` and `db.read`: ask for it in place of
-  `secrets` to query (`sheerglass login --agent --scope db.read`, `tokens
-  create --scope db.read`). The `secrets` scope carries `db.read` too. An
-  agent's query is held as before; one it could never run (`--write`
-  without `secrets.read`) is refused at once, and approving one that may
-  write needs `secrets.read` and `deploy`.
+- A read-only query's run as the read-only role (its command, fingerprint
+  and `runs logs`) is shown to whoever holds `db.read`, `logs.read` or not;
+  a query run as the owner, and every query from before v0.20.6, to
+  whoever holds `secrets.read`. A run's `query_needs` says which.
+- A scope, `db.read`, carries `db.read` and `app.read` alone (no
+  `logs.read`): ask for it in place of `secrets` to query (`sheerglass
+  login --agent --scope db.read`, `tokens create --scope db.read`), and
+  follow the query with `runs logs`. The `secrets` scope carries `db.read`
+  only beside `deploy`, as a query needed both before: no token or grant
+  of before reaches more. An agent's query is held as before; one it could
+  never run (`--write` without `secrets.read`) is refused at once, and
+  approving one that may write needs `secrets.read` and `deploy`.
 - The web UI offers a database's **Query…** to whoever holds `db.read`, and
   its **Let it write** tick to whoever holds `secrets.read` and `deploy`.
 
