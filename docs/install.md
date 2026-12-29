@@ -3328,9 +3328,13 @@ damaged backup, no room for the copies, an app whose spec can't be read,
 the 5 minutes below run out), it is refused too, saying which and why.
 `--accept-open` (`sheerglass rollback --ssh ... --accept-open`, or `sudo
 sheerglassd rollback --yes --accept-open`) rolls back all the same, after
-naming them. Ctrl-C (or a SIGTERM, a closed SSH session) while the copies
-are compared ends the rollback, whatever `--accept-open` says: nothing was
-changed. Without `--yes`, `sheerglassd rollback` names them and exits
+naming them. Ctrl-C on `sudo sheerglassd rollback`, or a SIGTERM, while
+the copies are compared ends the rollback, whatever `--accept-open` says:
+nothing was changed. A closed SSH session does not: it ignores the hangup
+and goes on. `sheerglass rollback --ssh ... --yes` runs it in the unit
+`sheerglass-upgrade` on the box, which a Ctrl-C on your machine does not
+reach; to call it off while the copies are compared, run `sudo systemctl
+stop sheerglass-upgrade` on the box (a SIGTERM). Without `--yes`, `sheerglassd rollback` names them and exits
 with the refusal, so `sheerglass rollback` asks nothing. Nothing found says
 nothing. The copies are made in root's working folder; SQLite's temporary
 files, for the copies and the rollback after them, go to the state folder,

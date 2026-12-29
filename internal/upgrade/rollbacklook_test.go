@@ -171,6 +171,19 @@ func TestRollbackLookStoppedByHand(t *testing.T) {
 			b.noLeftovers(t)
 		})
 	}
+	// One that comes while the hearing ends (signal.Stop under way) is not
+	// lost: the drain comes after it.
+	t.Run("as the hearing ends", func(t *testing.T) {
+		u := b.upgrader(true, false)
+		u.notifyStop = func(c chan<- os.Signal) func() { return func() { c <- os.Interrupt } }
+		rp, err := u.PlanRollback("", true, false)
+		must(t, err)
+		err = u.RollbackDatabases(context.Background(), rp, func(context.Context, *store.Store, *store.Store) error { return nil })
+		if !errors.Is(err, ErrRollbackStopped) {
+			t.Errorf("a stop as the hearing ends: %v", err)
+		}
+		b.noLeftovers(t)
+	})
 	u := b.upgrader(true, false)
 	u.notifyStop = func(chan<- os.Signal) func() { return func() {} }
 	rp, err := u.PlanRollback("", true, false)

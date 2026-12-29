@@ -93,12 +93,14 @@ func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look
 	defer func() {
 		close(looked)
 		<-heard
+		// No signal is sent on stops once unnotify returns: the drain
+		// after it misses none that came as the look ended.
+		unnotify()
 		select {
 		case <-stops: // one that came as the look ended
 			stopped.Store(true)
 		default:
 		}
-		unnotify()
 		if stopped.Load() {
 			err = fmt.Errorf("the look: %w", ErrRollbackStopped)
 		}
