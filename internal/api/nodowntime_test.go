@@ -300,6 +300,47 @@ func listOnOff(t *testing.T, version string) {
 		_, err := b.svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "boutique"})
 		return err
 	}, func(a *model.Assignment, _, _ string) { tableFor(a, shop) })
+	// The renamed app deployed again under its new name, its list as it
+	// was: no container is made again but the ones whose telemetry env
+	// names the app (ruling T7-2: OTEL_SERVICE_NAME and
+	// OTEL_RESOURCE_ATTRIBUTES), and those change in nothing but their env;
+	// the verifier keeps deciding its domain.
+	beforeDeploy := map[string]model.Container{}
+	var otel []string // the containers whose telemetry env names the app
+	for _, c := range r.box.stored().Containers {
+		beforeDeploy[c.Name] = c
+		if _, ok := c.Env["OTEL_SERVICE_NAME"]; ok && c.Labels["sheerglass.app"] == "boutique" {
+			otel = append(otel, c.Name)
+		}
+	}
+	deployDone(t, b.st, org, "boutique")
+	if err := deploy("boutique", strings.Replace(gatedSpec("shop", shop), "name: shop", "name: boutique", 1))(); err != nil {
+		t.Fatalf("the renamed gated app deployed: %v", err)
+	}
+	b.applyAll(t, "the renamed gated app deployed", otel...)
+	after := r.box.stored()
+	tableFor(after, shop)
+	for name, h := range r.hashes["box"] {
+		now, ok := container(after, name)
+		if !ok {
+			t.Errorf("the renamed gated app deployed: %s is gone", name)
+			continue
+		}
+		if now.ConfigHash == h {
+			continue
+		}
+		was := beforeDeploy[name]
+		if _, otel := was.Env["OTEL_SERVICE_NAME"]; !otel || withoutEnvAndHashes(withoutPriorHash(was)) != withoutEnvAndHashes(withoutPriorHash(now)) {
+			t.Errorf("the renamed gated app deployed: %s is made again beyond its telemetry env (ruling T7-2)", name)
+		}
+	}
+	for node, s := range b.sims {
+		for name, h := range configHashes(s.stored()) {
+			if s != r.box && r.hashes[node][name] != "" && r.hashes[node][name] != h {
+				t.Errorf("the renamed gated app deployed: %s on %s is made again", name, node)
+			}
+		}
+	}
 }
 
 // macsOf is the MACs of route's entries in vt, joined.

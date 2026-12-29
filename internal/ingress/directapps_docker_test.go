@@ -272,11 +272,13 @@ func TestDirectAppRouteReachesTheApp(t *testing.T) {
 
 // A list turned on, changed and turned off on an app domain direct mode
 // serves: both Caddys reload, and neither they nor the app are recreated
-// or restarted.
+// or restarted. Each step is proven by a request the step before answered
+// otherwise: the list on refuses the visitor, which the open route let in.
 func TestDirectListOnChangeOffRecreatesNothing(t *testing.T) {
 	r := newRig(t)
 	const app = "app.example.test"
 	own := netip.PrefixFrom(r.visitorAddr(), 32).String()
+	other := netip.PrefixFrom(r.outAddr(102), 32).String()
 	r.startDirect(r.route(app))
 	r.waitDirect(app)
 	before := r.running(r.publicName(), r.caddy, r.upstream)
@@ -285,7 +287,9 @@ func TestDirectListOnChangeOffRecreatesNothing(t *testing.T) {
 		route         ingress.Route
 		admit, refuse []allowReq
 	}{
-		{"on", r.gated(app, spec.AllowEntry{IPs: []string{own}}),
+		{"on", r.gated(app, spec.AllowEntry{IPs: []string{other}}),
+			nil, []allowReq{r.direct(app)}},
+		{"widened to the visitor", r.gated(app, spec.AllowEntry{IPs: []string{own}}),
 			[]allowReq{r.direct(app)}, nil},
 		{"changed", r.gated(app, spec.AllowEntry{IPs: []string{insideRange}}, spec.AllowEntry{Token: "GATE"}),
 			[]allowReq{r.direct(app, bearer(gate))}, []allowReq{r.direct(app)}},
