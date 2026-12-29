@@ -191,6 +191,9 @@ type runOpts struct {
 	// itself (db.read, and secrets.read and deploy for one that may write)
 	// and carries nothing of its service but its networks (prepareRun).
 	query bool
+	// system is a run of SheerGlass's own (endReaderSessions), for no
+	// caller: it reaches the app through the system's handle.
+	system bool
 }
 
 // runInputs is what resolving a service of an app needs, read from the
@@ -424,7 +427,7 @@ func checkRun(app string, sp *spec.App, req RunRequest) (time.Duration, error) {
 
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
 	ctx = a.with(ctx)
-	if o.trigger != store.TriggerSchedule && !o.query { // the scheduler acts for the spec's author; DBQuery checked its caller
+	if o.trigger != store.TriggerSchedule && !o.query && !o.system { // the scheduler acts for the spec's author; DBQuery checked its caller
 		if err := s.canRun(ctx, a, app); err != nil {
 			return RunInfo{}, err
 		}
@@ -438,8 +441,8 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		return RunInfo{}, err
 	}
 	var sc *store.Scoped
-	if o.trigger == store.TriggerSchedule {
-		sc = s.systemScope(a.Org) // the scheduler, for the spec's author
+	if o.trigger == store.TriggerSchedule || o.system {
+		sc = s.systemScope(a.Org) // the scheduler, for the spec's author; SheerGlass's own run
 	} else {
 		perm := authz.Deploy
 		if o.query {
@@ -706,6 +709,11 @@ func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.
 		}
 		if err == nil && l.trigger == store.TriggerSchedule {
 			s.raiseJobFailed(ctx, nil, s.eventScope(org, nil), l.app, l.job, l.id, l.why)
+		}
+		if err == nil {
+			if r, rerr := sc.Run(ctx, l.id); rerr == nil {
+				s.endReaderSessions(ctx, org, r)
+			}
 		}
 		s.wake.notify(runKey(org, l.id))
 	}
@@ -1347,6 +1355,9 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 		return err
 	}
 	s.wake.notify(runKey(org, id))
+	if f.State == store.RunStopped || f.State == store.RunTimedOut {
+		s.endReaderSessions(ctx, org, r)
+	}
 	return nil
 }
 

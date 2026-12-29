@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"regexp"
@@ -110,8 +111,8 @@ const hashAuditSQL = "audit-sql"
 const querySQLEnv = "SG_QUERY_SQL"
 
 // The variables of a read-only query's run beside the SQL: the read-only
-// role's password, the owner's name, its session's options, and the setup
-// the owner runs first (readerSetup). They wait sealed with the run's env
+// role's password, the owner's name, its session's options, the setup the
+// owner runs first (readerSetup) and what it runs last (readerEnd). They wait sealed with the run's env
 // until the node fetches it, as the SQL does. A query run whose env names
 // queryReaderEnv ran as the read-only role (readerQuery).
 const (
@@ -119,6 +120,7 @@ const (
 	queryOwnerEnv        = "SG_QUERY_OWNER"
 	queryOwnerOptionsEnv = "SG_QUERY_OWNER_OPTIONS"
 	querySetupEnv        = "SG_QUERY_SETUP"
+	queryEndEnv          = "SG_QUERY_END"
 )
 
 // readerQuery reports whether r is a database query that ran as the
@@ -139,33 +141,77 @@ func queryPerm(r store.Run) authz.Permission {
 }
 
 // The markers the setup raises, and what the run says for each in their
-// place: the server's error text is not shown.
+// place: the server's error text is not shown. Each names what the owner
+// changes; none names anything of the database.
 const (
-	setupOldMarker    = "sheerglass-old-postgres"
-	setupCreateMarker = "sheerglass-create-rights"
-	setupOld          = "sheerglass: this database's postgres is older than 14: a query with only db.read needs postgres 14 or newer; nothing of the query ran"
-	setupCreate       = "sheerglass: a role that is not the owner may create objects in this database (postgres 14 lets every role create in schema public), " +
+	setupOldMarker       = "sheerglass-old-postgres"
+	setupCreateMarker    = "sheerglass-create-rights"
+	setupDefinerMarker   = "sheerglass-definer-functions"
+	setupUntrustedMarker = "sheerglass-untrusted-functions"
+	setupWritableMarker  = "sheerglass-public-writes"
+	setupOld             = "sheerglass: this database's postgres is older than 14: a query with only db.read needs postgres 14 or newer; nothing of the query ran"
+	setupCreate          = "sheerglass: a role that is not the owner may create objects in this database (postgres 14 lets every role create in schema public), " +
 		"so the read-only role could write there; nothing of the query ran. Take that right away as the owner first: " +
 		"sheerglass db query <app> --write -- 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'"
+	setupDefiner = "sheerglass: every role may run a function of this database that runs as its owner (SECURITY DEFINER), " +
+		"so the read-only role could act as that owner; nothing of the query ran. Take that right away as the owner first: " +
+		"sheerglass db query <app> --write -- 'REVOKE EXECUTE ON FUNCTION <the function> FROM PUBLIC'"
+	setupUntrusted = "sheerglass: every role may run a function of this database in a language that is not trusted (plpython3u, plperlu, pltclu, " +
+		"or C outside the extensions postgres ships), so the read-only role could run code on the database's server; nothing of the query ran. " +
+		"Take that right away as the owner first: sheerglass db query <app> --write -- 'REVOKE EXECUTE ON FUNCTION <the function> FROM PUBLIC'"
+	setupWritable = "sheerglass: every role may write to a table or a sequence of this database (INSERT, UPDATE, DELETE or TRUNCATE, or a sequence's USAGE or UPDATE, granted to PUBLIC), " +
+		"so the read-only role could write there; nothing of the query ran. Take that right away as the owner first: " +
+		"sheerglass db query <app> --write -- 'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON <the table> FROM PUBLIC'"
 	setupFailed = "sheerglass: the database's read-only role could not be made ready; nothing of the query ran"
+)
+
+// shippedExtensions are the extensions postgres ships (its contrib), and
+// the few beside them that apps commonly use, whose C functions every role
+// may run: their own grants keep what is dangerous to the superuser. Any
+// other C (or internal) function every role may run refuses the setup
+// (setupUntrustedMarker).
+var shippedExtensions = []string{
+	"adminpack", "amcheck", "autoinc", "bloom", "btree_gin", "btree_gist", "citext", "cube", "dblink", "dict_int", "dict_xsyn",
+	"earthdistance", "file_fdw", "fuzzystrmatch", "hstore", "insert_username", "intagg", "intarray", "isn", "lo", "ltree",
+	"moddatetime", "old_snapshot", "pageinspect", "pg_buffercache", "pg_freespacemap", "pg_prewarm", "pg_stat_statements",
+	"pg_surgery", "pg_trgm", "pg_visibility", "pg_walinspect", "pgcrypto", "pgrowlocks", "pgstattuple", "postgres_fdw", "refint",
+	"seg", "sslinfo", "tablefunc", "tcn", "tsm_system_rows", "tsm_system_time", "unaccent", "uuid-ossp", "xml2",
+	"postgis", "postgis_raster", "postgis_topology", "postgis_tiger_geocoder", "address_standardizer", "vector",
+}
+
+// The bounds the setup puts on the read-only role, which a role that is no
+// superuser can't lift (temp_file_limit) or which hold unless the SQL
+// lifts them (idle_session_timeout).
+const (
+	readerTempFileLimit = "1GB"
+	readerIdleTimeout   = "60s"
 )
 
 // plainRole matches the names readerSetup takes (names.DBReader's).
 var plainRole = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 // readerSetup is the SQL the database's owner runs before each read-only
-// query: it makes the read-only role role when it is not there, and sets it
-// back to what it must be whatever was done to it since: a login with
-// verifier as its password, no superuser, no CREATEDB, CREATEROLE,
-// REPLICATION or BYPASSRLS, a small connection limit, a member of no role,
-// read-only transactions and the quiet log settings (quietOptions) as its
-// only settings, and SELECT on every table, view and sequence in every schema
-// that is not postgres's own (its catalogs, pg_authid among them, keep
-// their own grants; a foreign table is not given: its rows are another
-// server's). It refuses (setupCreateMarker) a database where the role could
-// create anything, and postgres older than 14 (setupOldMarker). The
-// password is never in it: postgres keeps the verifier, and so it is set.
-func readerSetup(role, verifier string) (string, error) {
+// query, its own statements resolved in pg_catalog alone: it makes the
+// read-only role role when it is not there, and sets it back to what it
+// must be whatever was done to it since: a login with verifier as its
+// password, no superuser, no CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS,
+// a small connection limit, a member of no role, the owner of nothing, read-
+// only transactions, the quiet log settings (quietOptions), a search path
+// without $user, a temp_file_limit and an idle_session_timeout as its only
+// settings, no right of its own on any table, sequence, function, schema or
+// the database but SELECT on every table, view and sequence in every schema
+// that is not postgres's own (its catalogs, pg_authid among them, keep their
+// own grants; a foreign table is not given: its rows are another server's).
+// With endLeftovers it first ends every session of the role, which no other
+// read-only query of the app is using (DBQuery). It refuses, with a marker
+// the run words, postgres older than 14 (setupOldMarker), and a database
+// where what every role holds would let the role do more than read: create
+// anything (setupCreateMarker), run a SECURITY DEFINER function
+// (setupDefinerMarker) or one in an untrusted language, C outside
+// shippedExtensions included (setupUntrustedMarker), or write to a table or
+// sequence (setupWritableMarker). The password is never in it: postgres keeps
+// the verifier, and so it is set.
+func readerSetup(role, verifier string, endLeftovers bool) (string, error) {
 	if !plainRole.MatchString(role) {
 		return "", fmt.Errorf("db query: role %q is not a plain name", role)
 	}
@@ -174,21 +220,27 @@ func readerSetup(role, verifier string) (string, error) {
 	}
 	r := `"` + role + `"`
 	user := `n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%'`
+	end := ""
+	if endLeftovers {
+		end = "\n  PERFORM pg_terminate_backend(a.pid) FROM pg_stat_activity a WHERE a.usesysid = r AND a.pid <> pg_backend_pid();"
+	}
+	shipped := "'" + strings.Join(shippedExtensions, "', '") + "'"
 	return `DO $sheerglass$
 DECLARE
   r oid;
   x record;
 BEGIN
+  SET LOCAL search_path = pg_catalog, pg_temp;
   IF current_setting('server_version_num')::int < 140000 THEN
     RAISE EXCEPTION '` + setupOldMarker + `';
   END IF;
   BEGIN
     CREATE ROLE ` + r + `;
-  EXCEPTION WHEN duplicate_object THEN NULL;
+  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
   END;
   ALTER ROLE ` + r + ` WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3
     VALID UNTIL 'infinity' PASSWORD '` + verifier + `';
-  SELECT oid INTO r FROM pg_roles WHERE rolname = '` + role + `';
+  SELECT oid INTO r FROM pg_roles WHERE rolname = '` + role + `';` + end + `
   FOR x IN SELECT g.rolname AS granted, w.rolname AS grantor FROM pg_auth_members m
       JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles w ON w.oid = m.grantor WHERE m.member = r LOOP
     EXECUTE format('REVOKE %I FROM ` + r + ` GRANTED BY %I', x.granted, x.grantor);
@@ -202,9 +254,45 @@ BEGIN
   ALTER ROLE ` + r + ` SET log_min_error_statement = 'panic';
   ALTER ROLE ` + r + ` SET log_min_messages = 'panic';
   ALTER ROLE ` + r + ` SET log_min_duration_statement = -1;
+  ALTER ROLE ` + r + ` SET search_path = pg_catalog, public;
+  ALTER ROLE ` + r + ` SET temp_file_limit = '` + readerTempFileLimit + `';
+  ALTER ROLE ` + r + ` SET idle_session_timeout = '` + readerIdleTimeout + `';
+  REASSIGN OWNED BY ` + r + ` TO CURRENT_USER;
+  FOR x IN SELECT DISTINCT c.oid FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee = r AND a.privilege_type <> 'SELECT' LOOP
+    EXECUTE format('REVOKE ALL ON %s FROM ` + r + `', x.oid::regclass);
+  END LOOP;
+  FOR x IN SELECT DISTINCT c.oid, t.attname FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a WHERE a.grantee = r LOOP
+    EXECUTE format('REVOKE ALL (%I) ON %s FROM ` + r + `', x.attname, x.oid::regclass);
+  END LOOP;
+  FOR x IN SELECT DISTINCT p.oid FROM pg_proc p, aclexplode(p.proacl) a WHERE a.grantee = r LOOP
+    EXECUTE format('REVOKE ALL ON ROUTINE %s FROM ` + r + `', x.oid::regprocedure);
+  END LOOP;
+  FOR x IN SELECT DISTINCT n.nspname FROM pg_namespace n, aclexplode(n.nspacl) a WHERE a.grantee = r AND a.privilege_type <> 'USAGE' LOOP
+    EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM ` + r + `', x.nspname);
+  END LOOP;
+  IF EXISTS (SELECT FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = current_database() AND a.grantee = r AND a.privilege_type <> 'CONNECT') THEN
+    EXECUTE format('REVOKE CREATE, TEMPORARY ON DATABASE %I FROM ` + r + `', current_database());
+  END IF;
   IF has_database_privilege(r, current_database(), 'CREATE')
      OR EXISTS (SELECT FROM pg_namespace n WHERE has_schema_privilege(r, n.oid, 'CREATE')) THEN
     RAISE EXCEPTION '` + setupCreateMarker + `';
+  END IF;
+  IF EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND has_function_privilege(r, p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION '` + setupDefinerMarker + `';
+  END IF;
+  IF EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+      WHERE NOT l.lanpltrusted AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND has_function_privilege(r, p.oid, 'EXECUTE')
+        AND NOT (l.lanname IN ('c', 'internal') AND EXISTS (SELECT FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+          WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
+            AND e.extname IN (` + shipped + `)))) THEN
+    RAISE EXCEPTION '` + setupUntrustedMarker + `';
+  END IF;
+  IF EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ` + user + ` AND (
+      (c.relkind IN ('r', 'p', 'v', 'm', 'f') AND (has_table_privilege(r, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+        OR has_any_column_privilege(r, c.oid, 'INSERT, UPDATE')))
+      OR (c.relkind = 'S' AND has_sequence_privilege(r, c.oid, 'USAGE, UPDATE')))) THEN
+    RAISE EXCEPTION '` + setupWritableMarker + `';
   END IF;
   FOR x IN SELECT n.nspname FROM pg_namespace n WHERE ` + user + ` AND NOT has_schema_privilege(r, n.oid, 'USAGE') LOOP
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO ` + r + `', x.nspname);
@@ -217,26 +305,89 @@ END
 $sheerglass$`, nil
 }
 
+// readerEnd is the SQL that ends, as the owner, the sessions of the read-
+// only role role that came from the run's own container (its address, which
+// a session can't change): what the run does when psql ends, however it
+// ends (readerScript). Another query's sessions are left be.
+func readerEnd(role string) string {
+	if !plainRole.MatchString(role) {
+		return ""
+	}
+	return "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '" + role +
+		"' AND pid <> pg_backend_pid() AND client_addr IS NOT DISTINCT FROM inet_client_addr()"
+}
+
+// readerEndAll is the SQL of the run that ends every session of the
+// read-only role role, as the owner, after a read-only query's run was
+// stopped, timed out or lost (endReaderSessions): its container may have
+// been killed before its own end ran.
+func readerEndAll(role string) string {
+	if !plainRole.MatchString(role) {
+		return ""
+	}
+	return "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '" + role + "' AND pid <> pg_backend_pid()"
+}
+
+// setupTries is how often a read-only query's run tries the setup that
+// failed for no reason it words: two queries at once race on the role's
+// catalog rows.
+const setupTries = 3
+
 // readerScript is the command of a read-only query's run: the owner runs
 // the setup (readerSetup) in a quiet session of its own, whose output is
-// never shown (one of SheerGlass's sentences stands for a failure), then psql
-// runs the SQL as the read-only role, with neither the owner's password
-// (ownerSecret, the run's secret) nor the setup in its environment.
+// never shown (one of SheerGlass's sentences stands for a refusal), again
+// up to setupTries times when it failed otherwise; then psql runs the SQL as
+// the read-only role, with neither the owner's password (ownerSecret, the
+// run's secret) nor the setup in its environment. When psql ends, or the run
+// is stopped (SIGTERM, which the shell takes while it waits), the owner ends
+// the role's sessions from this container (readerEnd, queryEndEnv), so none
+// is left holding a lock or a snapshot; a container killed outright is
+// covered by endReaderSessions.
 func readerScript(ownerSecret string) string {
 	return `set -u
-if ! out=$(PGUSER="$` + queryOwnerEnv + `" PGPASSWORD="$` + ownerSecret + `" PGOPTIONS="$` + queryOwnerOptionsEnv + `" psql -X -q -v ON_ERROR_STOP=1 -c "$` + querySetupEnv + `" 2>&1); then
+owner_pw="$` + ownerSecret + `"
+owner="$` + queryOwnerEnv + `"
+owner_opts="$` + queryOwnerOptionsEnv + `"
+end_sql="$` + queryEndEnv + `"
+unset ` + ownerSecret + ` ` + queryOwnerEnv + ` ` + queryOwnerOptionsEnv + ` ` + queryEndEnv + `
+tries=0
+while :; do
+	tries=$((tries + 1))
+	if out=$(PGUSER="$owner" PGPASSWORD="$owner_pw" PGOPTIONS="$owner_opts" psql -X -q -v ON_ERROR_STOP=1 -c "$` + querySetupEnv + `" 2>&1); then
+		break
+	fi
 	case "$out" in
-	*` + setupOldMarker + `*) echo "` + setupOld + `" ;;
-	*` + setupCreateMarker + `*) echo "` + setupCreate + `" ;;
-	*) echo "` + setupFailed + `" ;;
-	esac >&2
-	exit 3
-fi
-unset out ` + ownerSecret + ` ` + querySetupEnv + ` ` + queryOwnerOptionsEnv + ` ` + queryOwnerEnv + `
+	*` + setupOldMarker + `*) echo "` + setupOld + `" >&2; exit 3 ;;
+	*` + setupCreateMarker + `*) echo "` + setupCreate + `" >&2; exit 3 ;;
+	*` + setupDefinerMarker + `*) echo "` + setupDefiner + `" >&2; exit 3 ;;
+	*` + setupUntrustedMarker + `*) echo "` + setupUntrusted + `" >&2; exit 3 ;;
+	*` + setupWritableMarker + `*) echo "` + setupWritable + `" >&2; exit 3 ;;
+	esac
+	if [ "$tries" -ge ` + strconv.Itoa(setupTries) + ` ]; then
+		echo "` + setupFailed + `" >&2
+		exit 3
+	fi
+	sleep 1
+done
+unset out ` + querySetupEnv + `
 PGPASSWORD="$` + queryReaderEnv + `"
 export PGPASSWORD
 unset ` + queryReaderEnv + `
-exec psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `"`
+pid=
+ended=
+end_reader() {
+	[ -n "$ended" ] && return
+	ended=1
+	[ -n "$pid" ] && kill "$pid" 2>/dev/null
+	PGUSER="$owner" PGPASSWORD="$owner_pw" PGOPTIONS="$owner_opts" psql -X -q -At -c "$end_sql" >/dev/null 2>&1
+}
+trap 'end_reader; exit 143' TERM INT HUP
+psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `" &
+pid=$!
+wait "$pid"
+code=$?
+end_reader
+exit "$code"`
 }
 
 // refToResource finds a service's references to resources in its env.
@@ -442,13 +593,17 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 		if err != nil {
 			return RunInfo{}, err
 		}
-		setup, err := readerSetup(role, verifier)
+		live, err := readerQueryUnderWay(ctx, sc, app)
+		if err != nil {
+			return RunInfo{}, err
+		}
+		setup, err := readerSetup(role, verifier, !live)
 		if err != nil {
 			return RunInfo{}, err
 		}
 		env["PGUSER"], env["PGOPTIONS"] = role, readerOptions(timeout, res.Postgres)
 		env[queryOwnerEnv], env[queryOwnerOptionsEnv] = id.Name, quietOptions+" "+timeOptions(timeout, res.Postgres)
-		env[querySetupEnv], env[queryReaderEnv] = setup, rpw
+		env[querySetupEnv], env[queryReaderEnv], env[queryEndEnv] = setup, rpw, readerEnd(role)
 		command = []string{"sh", "-c", readerScript(pw)}
 	}
 	run := RunRequest{Service: service, Image: postgres.Image(res.Postgres), Env: env, Secrets: []string{pw}, Timeout: req.Timeout, Command: command}
@@ -485,6 +640,98 @@ func (s *Service) queryAsReader(ctx context.Context, a Actor, app string, write 
 		return false, serviceErr(KindForbidden, "this database runs postgres %s; a query with only db.read needs postgres %d or newer", version, readerMinPostgres)
 	}
 	return true, nil
+}
+
+// readerRunsLooked is how many of an app's newest runs readerQueryUnderWay
+// looks at: a query under way is among them unless the app started that many
+// runs since, and then its session may be ended by the next setup, which
+// the query then reports as its failure.
+const readerRunsLooked = 200
+
+// readerQueryUnderWay reports whether a read-only query of app runs as the
+// read-only role now, or waits to: the next setup then leaves the role's
+// sessions be, as one of them is that query's.
+func readerQueryUnderWay(ctx context.Context, sc *store.Scoped, app string) (bool, error) {
+	rs, err := sc.Runs(ctx, app, "", readerRunsLooked)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(rs, func(r store.Run) bool { return readerQuery(r) && !runFinished(r.State) }), nil
+}
+
+// The read-only role's sessions after its query's run was stopped, timed
+// out or lost: the run's own end (readerEnd) may not have run, its
+// container killed first. A short run of SheerGlass's then ends every
+// session of the role, as the owner (readerEndAll), and prints nothing. It
+// is audited as queryEndAction, by names alone; its own failure raises
+// nothing and starts no other (it does not run as the role).
+const (
+	queryEndAction  = "db.query.end"
+	queryEndTimeout = "1m"
+)
+
+// endReaderSessions starts the run that ends the sessions of the read-only
+// role query run r of org ran as, when r ran as it (readerQuery). A failure
+// is logged, never returned: the run that ended stays as it ended.
+func (s *Service) endReaderSessions(ctx context.Context, org string, r store.Run) {
+	if !readerQuery(r) {
+		return
+	}
+	if err := s.startReaderEnd(ctx, org, r); err != nil {
+		log.Printf("db query: the read-only role's sessions after run %s were not ended: %v", r.ID, err)
+	}
+}
+
+// startReaderEnd starts endReaderSessions' run: beside the service the
+// query ran beside, of the postgres resource whose password r was given,
+// as the app's spec has it now.
+func (s *Service) startReaderEnd(ctx context.Context, org string, r store.Run) error {
+	sc := s.systemScope(org) // SheerGlass's own run, after a query its caller was checked for
+	sp, err := storedApp(ctx, sc, r.App)
+	if err != nil || sp == nil {
+		return fmt.Errorf("the app's spec: %v", err)
+	}
+	rn := ""
+	for _, k := range slices.Sorted(maps.Keys(sp.Resources)) {
+		if sp.Resources[k].Postgres != "" && slices.Contains(r.SecretNames, postgres.PasswordSecret(k)) {
+			rn = k
+			break
+		}
+	}
+	if rn == "" {
+		return errors.New("the query's resource is no longer in the app's spec")
+	}
+	_, service, res, err := queryResource(r.App, sp, rn)
+	if err != nil {
+		return err
+	}
+	id, err := sc.AppData(ctx, r.App)
+	if err != nil {
+		return err
+	}
+	appID, err := readAppID(ctx, sc, r.App)
+	if err != nil {
+		return err
+	}
+	role := names.DBReader(id.Org, id.Name)
+	sql := readerEndAll(role)
+	timeout, _ := time.ParseDuration(queryEndTimeout)
+	pw := postgres.PasswordSecret(rn)
+	env := map[string]string{"PGHOST": rn, "PGPORT": postgres.Port, "PGUSER": id.Name, "PGDATABASE": id.Name, "PGAPPNAME": "sheerglass db query",
+		querySQLEnv: sql, "PGOPTIONS": quietOptions + " " + timeOptions(timeout, res.Postgres)}
+	command := []string{"sh", "-c", `PGPASSWORD="$` + pw + `" psql -X -q -At -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `" >/dev/null 2>&1`}
+	fp, err := s.sqlFingerprint(ctx, org, appID, sql)
+	if err != nil {
+		return err
+	}
+	a := Actor{Org: org, Name: systemActor}
+	run := RunRequest{Service: service, Image: postgres.Image(res.Postgres), Env: env, Secrets: []string{pw}, Timeout: queryEndTimeout, Command: command}
+	_, err = s.startRun(ctx, a, r.App, run, runOpts{trigger: store.TriggerManual, queryFP: fp, query: true, system: true, inTx: func(tx *store.Store) error {
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: systemActor, Action: queryEndAction, Target: r.App + "/" + rn, App: r.App,
+			Data: map[string]any{"app": r.App, "resource": rn, "run": r.ID, "role": role}})
+		return err
+	}})
+	return err
 }
 
 // readerPassword is the password of the read-only role of resource rn of

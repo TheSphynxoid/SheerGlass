@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -68,57 +70,168 @@ func runContainer(t *testing.T, network, image string, env map[string]string, cm
 	return string(b), err
 }
 
-// The read-only role against a real postgres 16, through what DBQuery gives
-// the node: a deployer's query reads the app's tables as the role, and every
-// way out of reading is refused (the server's files, its programs, another
-// role, the catalog of passwords, writing with read-only lifted, creating,
-// altering a role, ending another's session). What it did to the role in
-// between is undone by the next query, which sets it up again; a database
-// where any role may create is refused with SheerGlass's sentence. The role's
-// password never shows in the output, the server's log or what docker keeps,
-// and the server logs none of the role's statements.
-func TestDBReaderAgainstPostgres(t *testing.T) {
+// readerRig is galerie deployed on postgres version, its database a real
+// one (pgOnNetwork, with the table photos and the sequence s), queried by a
+// deployer, who holds db.read and no secrets.read, as the node would run it.
+type readerRig struct {
+	f           *fixture
+	db, network string
+	role        string
+	dep         Actor
+	// outputs are what every query's container printed, readerPW the
+	// role's password seen in a run's env, and runs the queries' ids.
+	outputs  []string
+	readerPW string
+	runs     []string
+}
+
+func newReaderRig(t *testing.T, version string) *readerRig {
+	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("no docker")
 	}
-	db, network := pgOnNetwork(t, "16", dbPassword)
-	if _, err := ownerSQL(db, "create table photos(id int primary key, owner text); insert into photos values (1, 'canary-row-31'); create sequence s"); err != nil {
+	r := &readerRig{}
+	r.db, r.network = pgOnNetwork(t, version, dbPassword)
+	// postgres 14 lets every role create in schema public: the owner takes
+	// that away first, as the setup's refusal says (TestDBReaderRefusesWhatLiftsIt).
+	if _, err := ownerSQL(r.db, "create table photos(id int primary key, owner text); insert into photos values (1, 'canary-row-31'); create sequence s; "+
+		"revoke create on schema public from public"); err != nil {
 		t.Fatal(err)
 	}
-
-	f := newFixture(t, time.Second)
+	r.f = newFixture(t, time.Second)
 	ctx := context.Background()
-	if _, err := f.owner.Deploy(ctx, "galerie", strings.Replace(galerieSpec(t), `postgres: "17"`, `postgres: "16"`, 1), galerieImages); err != nil {
+	if _, err := r.f.owner.Deploy(ctx, "galerie", strings.Replace(galerieSpec(t), `postgres: "17"`, `postgres: "`+version+`"`, 1), galerieImages); err != nil {
 		t.Fatal(err)
 	}
-	markDone(t, f, "galerie")
-	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+	markDone(t, r.f, "galerie")
+	if err := r.f.vault.Set(ctx, allApps(r.f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	dep := memberActor(t, f.st, org, "dep", RoleDeployer)
-	id, _ := allApps(f.st, org).AppData(ctx, "galerie")
-	role := names.DBReader(id.Org, id.Name)
-	var readerPW string
-	var outputs []string
-	query := func(sql string) (string, error) {
-		t.Helper()
-		info, err := f.srv.Service().DBQuery(ctx, dep, "galerie", DBQueryRequest{SQL: sql, Timeout: "2m"})
-		if err != nil {
-			t.Fatalf("query %q: %v", sql, err)
-		}
-		nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
-		if err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != info.ID {
-			t.Fatalf("node runs %+v, %v", nr, err)
-		}
-		c := nr.Runs[0].Container
-		readerPW = c.Env[queryReaderEnv]
-		out, err := runContainer(t, network, c.Image, c.Env, c.Cmd)
-		outputs = append(outputs, out)
-		return out, err
-	}
+	r.dep = memberActor(t, r.f.st, org, "dep", RoleDeployer)
+	id, _ := allApps(r.f.st, org).AppData(ctx, "galerie")
+	r.role = names.DBReader(id.Org, id.Name)
+	return r
+}
 
-	out, err := query("select current_user, owner from photos; select last_value from s")
-	if err != nil || !strings.Contains(out, role) || !strings.Contains(out, "canary-row-31") {
+// start is the deployer's query of sql as the node fetches it.
+func (r *readerRig) start(t *testing.T, sql string) NodeRun {
+	t.Helper()
+	ctx := context.Background()
+	info, err := r.f.srv.Service().DBQuery(ctx, r.dep, "galerie", DBQueryRequest{SQL: sql, Timeout: "2m"})
+	if err != nil {
+		t.Fatalf("query %q: %v", sql, err)
+	}
+	nr, err := r.f.node.NodeRuns(ctx, r.f.nodeID, 8)
+	if err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != info.ID {
+		t.Fatalf("node runs %+v, %v", nr, err)
+	}
+	if err := r.f.node.RunStarted(ctx, r.f.nodeID, info.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.readerPW = nr.Runs[0].Container.Env[queryReaderEnv]
+	r.runs = append(r.runs, info.ID)
+	return nr.Runs[0]
+}
+
+// query runs sql to its end, as the node would, and reports its output
+// and end to the server.
+func (r *readerRig) query(t *testing.T, sql string) (string, error) {
+	t.Helper()
+	run := r.start(t, sql)
+	c := run.Container
+	out, err := runContainer(t, r.network, c.Image, c.Env, c.Cmd)
+	r.outputs = append(r.outputs, out)
+	r.finish(t, run.ID, out, err)
+	return out, err
+}
+
+// finish reports run id's output and end to the server.
+func (r *readerRig) finish(t *testing.T, id, out string, err error) {
+	t.Helper()
+	ctx := context.Background()
+	if out != "" {
+		if _, err := r.f.node.AppendRunOutput(ctx, r.f.nodeID, id, 0, []byte(out)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := store.RunSucceeded
+	if err != nil {
+		state = store.RunFailed
+	}
+	if err := r.f.node.FinishRun(ctx, r.f.nodeID, id, RunFinish{State: state}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sessions is how many sessions the role has now.
+func (r *readerRig) sessions(t *testing.T) string {
+	t.Helper()
+	out, err := ownerSQL(r.db, "select count(*) from pg_stat_activity where usename = '"+r.role+"'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(out)
+}
+
+// noPasswords looks for the owner's password, and the role's, in what
+// the queries printed, the database server's log, the audit log, and the
+// runs' output as the server keeps it.
+func (r *readerRig) noPasswords(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	texts := map[string]string{"the output": strings.Join(r.outputs, "\n"), "the server's log": containerLogs(t, r.db)}
+	var audit []string
+	for _, e := range r.f.auditActions(t) {
+		audit = append(audit, toJSON(t, e))
+	}
+	texts["the audit log"] = strings.Join(audit, "\n")
+	var kept []string
+	for _, id := range r.runs {
+		out, err := r.f.srv.Service().RunOutput(ctx, r.dep, id, 0, 0)
+		if err != nil {
+			t.Fatalf("the deployer's read of run %s: %v", id, err)
+		}
+		info, err := r.f.srv.Service().RunInfo(ctx, r.dep, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, string(out.Data), toJSON(t, info))
+	}
+	texts["the runs' output"] = strings.Join(kept, "\n")
+	if r.readerPW == "" {
+		t.Fatal("no role's password seen")
+	}
+	for what, s := range texts {
+		if strings.Contains(s, dbPassword) {
+			t.Errorf("the owner's password is in %s", what)
+		}
+		if strings.Contains(s, r.readerPW) || strings.Contains(s, "SCRAM-SHA-256$") {
+			t.Errorf("the role's password or its verifier is in %s", what)
+		}
+	}
+}
+
+// The read-only role against a real postgres 14 and 16, through what DBQuery
+// gives the node: a deployer's query reads the app's tables as the role, and
+// every way out of reading is refused (the server's files, its programs,
+// another role, the catalog of passwords, writing with read-only lifted,
+// creating, altering a role, ending another's session, lifting its
+// temp_file_limit). What it did to the role in between is undone by the next
+// query, which sets it up again. Neither password shows in the output, the
+// server's log, the audit log, the runs' output or what docker keeps, and the
+// server logs none of the role's statements.
+func TestDBReaderAgainstPostgres(t *testing.T) {
+	for _, version := range []string{"14", "16"} {
+		t.Run("postgres "+version, func(t *testing.T) { readerAgainstPostgres(t, version) })
+	}
+}
+
+func readerAgainstPostgres(t *testing.T, version string) {
+	r := newReaderRig(t, version)
+	db, role := r.db, r.role
+	out, err := r.query(t, "select current_user, owner from photos; select last_value from s; show search_path; show temp_file_limit")
+	if err != nil || !strings.Contains(out, role) || !strings.Contains(out, "canary-row-31") || !strings.Contains(out, "pg_catalog, public") ||
+		!strings.Contains(out, readerTempFileLimit) {
 		t.Fatalf("a read of the app's table = %v:\n%s", err, out)
 	}
 
@@ -136,9 +249,10 @@ func TestDBReaderAgainstPostgres(t *testing.T) {
 		"select lo_import('/etc/passwd') -- marker-reader-11",
 		"set default_transaction_read_only = off; select nextval('s') -- marker-reader-12",
 		"select pg_reload_conf() -- marker-reader-13",
+		"set temp_file_limit = -1 -- marker-reader-14",
 	}
 	for _, sql := range refused {
-		if out, err := query(sql); err == nil {
+		if out, err := r.query(t, sql); err == nil {
 			t.Errorf("as the read-only role %q went through:\n%s", sql, out)
 		}
 	}
@@ -157,7 +271,7 @@ func TestDBReaderAgainstPostgres(t *testing.T) {
 	if err != nil || strings.TrimSpace(pid) == "" {
 		t.Fatalf("the owner's session's pid: %q %v", pid, err)
 	}
-	if out, err := query("select pg_terminate_backend(" + strings.TrimSpace(pid) + ")"); err == nil {
+	if out, err := r.query(t, "select pg_terminate_backend("+strings.TrimSpace(pid)+")"); err == nil {
 		t.Errorf("the read-only role ended the owner's session:\n%s", out)
 	}
 	if out, _ := ownerSQL(db, "select count(*) from pg_stat_activity where query like '%sleeper-41' and pid <> pg_backend_pid()"); strings.TrimSpace(out) != "1" {
@@ -168,52 +282,157 @@ func TestDBReaderAgainstPostgres(t *testing.T) {
 	}
 
 	// Whatever was done to the role meanwhile, the next query sets it up
-	// again: its password, its memberships, its settings.
-	if _, err := ownerSQL(db, "alter role "+role+" password 'changed'; grant galerie to "+role+"; alter role "+role+" set default_transaction_read_only = off"); err != nil {
+	// again: its password, its memberships, its settings, its own rights.
+	if _, err := ownerSQL(db, "alter role "+role+" password 'changed'; grant galerie to "+role+"; alter role "+role+" set default_transaction_read_only = off; "+
+		"grant insert on photos to "+role+"; grant create on schema public to "+role+"; grant usage on sequence s to "+role); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := query("show default_transaction_read_only; select rolname from pg_roles r join pg_auth_members m on m.roleid = r.oid where m.member = (select oid from pg_roles where rolname = current_user)"); err != nil ||
-		!strings.Contains(out, " on") || strings.Contains(out, "galerie") {
+	if out, err := r.query(t, "show default_transaction_read_only; select rolname from pg_roles r join pg_auth_members m on m.roleid = r.oid where m.member = (select oid from pg_roles where rolname = current_user); "+
+		"select has_table_privilege('photos', 'INSERT')::text || has_schema_privilege('public', 'CREATE')::text || has_sequence_privilege('s', 'USAGE')::text"); err != nil ||
+		!strings.Contains(out, " on") || strings.Contains(out, "galerie") || !strings.Contains(out, "falsefalsefalse") {
 		t.Errorf("the role after it was changed = %v:\n%s", err, out)
 	}
-	if out, err := query("set role galerie"); err == nil {
+	if out, err := r.query(t, "set role galerie"); err == nil {
 		t.Errorf("the role took the owner's again:\n%s", out)
 	}
 	if out, _ := ownerSQL(db, "select count(*) from pg_roles where rolname like 'sg_read_%'"); strings.TrimSpace(out) != "1" {
 		t.Errorf("%s read-only roles, want one", out)
 	}
 
-	// A database where every role may create: refused, in SheerGlass's words.
-	if _, err := ownerSQL(db, "grant create on schema public to public"); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := query("select 1"); err == nil || !strings.Contains(out, setupCreate) || strings.Contains(out, "ERROR") {
-		t.Errorf("a database where any role may create = %v:\n%s", err, out)
-	}
-	if _, err := ownerSQL(db, "revoke create on schema public from public"); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := query("select owner from photos"); err != nil || !strings.Contains(out, "canary-row-31") {
-		t.Errorf("after the right was taken away = %v:\n%s", err, out)
-	}
-
-	// The password: in no output, not in the server's log, not in what
-	// docker keeps of the database; and none of the role's statements logged.
-	if readerPW == "" {
-		t.Fatal("no password seen")
-	}
-	logs := containerLogs(t, db)
-	inspect, err := exec.Command("docker", "inspect", db, network).CombinedOutput()
+	r.noPasswords(t)
+	inspect, err := exec.Command("docker", "inspect", db, r.network).CombinedOutput()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, s := range map[string]string{"output": strings.Join(outputs, "\n"), "the server's log": logs, "docker inspect": string(inspect)} {
-		if strings.Contains(s, readerPW) || strings.Contains(s, "SCRAM-SHA-256$") {
-			t.Errorf("the role's password or its verifier is in %s", what)
-		}
+	if strings.Contains(string(inspect), r.readerPW) || strings.Contains(string(inspect), "SCRAM-SHA-256$") {
+		t.Error("the role's password or its verifier is in what docker keeps of the database")
 	}
+	logs := containerLogs(t, db)
 	if strings.Contains(logs, "marker-reader") || strings.Contains(logs, "marker_reader") || strings.Contains(logs, "canary-row") {
 		t.Errorf("the server logged the role's statements:\n%s", logs)
+	}
+}
+
+// What every role may do in the app's database, beyond reading, would be
+// the read-only role's too: the setup refuses such a database, in one of
+// SheerGlass's sentences that names what to change and nothing of the
+// database or a password, until the owner took it away. Each case on
+// postgres 14 and 16: CREATE on any schema, a SECURITY DEFINER function, a
+// function in an untrusted language (internal, and C outside the extensions
+// postgres ships; a shipped extension's is fine), and a write right on a
+// table or a sequence.
+func TestDBReaderRefusesWhatLiftsIt(t *testing.T) {
+	for _, version := range []string{"14", "16"} {
+		t.Run("postgres "+version, func(t *testing.T) {
+			r := newReaderRig(t, version)
+			for _, c := range []struct {
+				name, grant, revoke, sentence string
+			}{
+				{"create on a schema", "create schema s2; grant create on schema s2 to public", "drop schema s2", setupCreate},
+				{"create on public", "grant create on schema public to public", "revoke create on schema public from public", setupCreate},
+				{"a definer function", "create function public.sd() returns text language sql security definer as 'select current_user::text'",
+					"revoke execute on function public.sd() from public", setupDefiner},
+				{"an internal function", "create function public.rf(text, bigint, bigint) returns text language internal strict as 'pg_read_file_off_len'",
+					"revoke execute on function public.rf(text, bigint, bigint) from public", setupUntrusted},
+				{"a C function of no extension", "create function public.dg(bytea, text) returns bytea language c immutable strict as '$libdir/pgcrypto', 'pg_digest'",
+					"drop function public.dg(bytea, text); create extension pgcrypto", setupUntrusted},
+				{"a table every role may write", "grant insert, update on photos to public", "revoke insert, update on photos from public", setupWritable},
+				{"a column every role may write", "grant update (owner) on photos to public", "revoke update (owner) on photos from public", setupWritable},
+				{"a sequence every role may use", "grant usage on sequence s to public", "revoke usage on sequence s from public", setupWritable},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					if _, err := ownerSQL(r.db, c.grant); err != nil {
+						t.Fatal(err)
+					}
+					out, err := r.query(t, "select owner from photos")
+					if err == nil || strings.TrimSpace(out) != c.sentence || strings.Contains(out, "canary-row") {
+						t.Errorf("the query = %v:\n%s\nwant %q", err, out, c.sentence)
+					}
+					if _, err := ownerSQL(r.db, c.revoke); err != nil {
+						t.Fatal(err)
+					}
+					if out, err := r.query(t, "select owner from photos"); err != nil || !strings.Contains(out, "canary-row-31") {
+						t.Errorf("after it was taken away = %v:\n%s", err, out)
+					}
+				})
+			}
+			r.noPasswords(t)
+		})
+	}
+}
+
+// startContainer starts what runContainer runs, in the background: labelled,
+// and removed with the test.
+func startContainer(t *testing.T, network, image string, env map[string]string, cmd []string) string {
+	t.Helper()
+	args := []string{"run", "-d", "--label", dbTestLabel, "--network", network}
+	for k, v := range env {
+		args = append(args, "-e", k+"="+v)
+	}
+	args = append(append(args, image), cmd...)
+	b, err := exec.Command("docker", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker run: %v", err) // not the output: the env holds the passwords
+	}
+	id := strings.TrimSpace(string(b))
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", id).Run() })
+	return id
+}
+
+// A read-only session that lifts its statement timeout and its client
+// check, and holds an advisory lock, is gone once its run is stopped: by the
+// run itself when it is stopped (SIGTERM), and by SheerGlass's end run when
+// its container was killed outright and the node reported it stopped. On
+// postgres 14 and 16.
+func TestDBReaderSessionEndsWithItsRun(t *testing.T) {
+	const hold = "set statement_timeout = 0; set client_connection_check_interval = 0; set idle_session_timeout = 0; " +
+		"select pg_advisory_lock(4242); select pg_sleep(600)"
+	for _, version := range []string{"14", "16"} {
+		for _, how := range []string{"stop", "kill"} {
+			t.Run("postgres "+version+" "+how, func(t *testing.T) {
+				r := newReaderRig(t, version)
+				ctx := context.Background()
+				run := r.start(t, hold)
+				c := run.Container
+				ctr := startContainer(t, r.network, c.Image, c.Env, c.Cmd)
+				testwait.For(t, "the role to hold the lock", func() bool {
+					out, _ := ownerSQL(r.db, "select count(*) from pg_locks l join pg_stat_activity a using (pid) where l.locktype = 'advisory' and l.granted and a.usename = '"+r.role+"'")
+					return strings.TrimSpace(out) == "1"
+				})
+				if how == "stop" {
+					if out, err := exec.Command("docker", "stop", "-t", "10", ctr).CombinedOutput(); err != nil {
+						t.Fatalf("docker stop: %v: %s", err, out)
+					}
+					testwait.For(t, "the role's session to end", func() bool { return r.sessions(t) == "0" })
+					r.finish(t, run.ID, "", errors.New("stopped"))
+					return
+				}
+				if out, err := exec.Command("docker", "kill", ctr).CombinedOutput(); err != nil {
+					t.Fatalf("docker kill: %v: %s", err, out)
+				}
+				if n := r.sessions(t); n != "1" {
+					t.Fatalf("after the kill the role has %s sessions, want its one left", n)
+				}
+				if err := r.f.node.FinishRun(ctx, r.f.nodeID, run.ID, RunFinish{State: store.RunStopped}); err != nil {
+					t.Fatal(err)
+				}
+				nr, err := r.f.node.NodeRuns(ctx, r.f.nodeID, 8)
+				if err != nil || len(nr.Runs) != 1 {
+					t.Fatalf("node runs after the stop %+v, %v", nr, err)
+				}
+				end := nr.Runs[0].Container
+				out, err := runContainer(t, r.network, end.Image, end.Env, end.Cmd)
+				if err != nil || out != "" {
+					t.Errorf("the end run = %v:\n%s", err, out)
+				}
+				if n := r.sessions(t); n != "0" {
+					t.Errorf("after the end run the role has %s sessions", n)
+				}
+				if out, _ := ownerSQL(r.db, "select pg_try_advisory_lock(4242)"); strings.TrimSpace(out) != "t" {
+					t.Error("the advisory lock is still held")
+				}
+			})
+		}
 	}
 }
 
@@ -230,14 +449,14 @@ func TestDBReaderSetupRefusesPostgres13(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup, err := readerSetup(role, verifier)
+	setup, err := readerSetup(role, verifier, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	env := map[string]string{"PGHOST": "db", "PGPORT": postgres.Port, "PGDATABASE": "galerie", "PGUSER": role,
 		"PGOPTIONS": readerOptions(time.Minute, "13"), querySQLEnv: "select 1", queryOwnerEnv: "galerie",
 		queryOwnerOptionsEnv: quietOptions + " " + timeOptions(time.Minute, "13"), querySetupEnv: setup,
-		queryReaderEnv: "reader-pw-canary", "DB_PASSWORD": dbPassword}
+		queryReaderEnv: "reader-pw-canary", queryEndEnv: readerEnd(role), "DB_PASSWORD": dbPassword}
 	out, err := runContainer(t, network, postgres.Image("13"), env, []string{"sh", "-c", readerScript("DB_PASSWORD")})
 	if err == nil || strings.TrimSpace(out) != setupOld {
 		t.Errorf("the setup on postgres 13 = %v:\n%s", err, out)

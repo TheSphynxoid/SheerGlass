@@ -546,3 +546,189 @@ func TestAuditedQueryWordsNotFromTheSQL(t *testing.T) {
 		}
 	}
 }
+
+// The setup bounds what a read-only session can hold: a superuser's
+// temp_file_limit on the role (which it may not lift), idle sessions ended,
+// a search path without $user, its own statements resolved in pg_catalog
+// alone; and it ends the role's leftover sessions first, but only when no
+// other read-only query of the app is under way, whose session it would end.
+func TestDBReaderSetupBounds(t *testing.T) {
+	v, err := postgres.SCRAMVerifier("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, end := range []bool{true, false} {
+		setup, err := readerSetup("sg_read_x", v, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []string{"SET LOCAL search_path = pg_catalog, pg_temp", `ALTER ROLE "sg_read_x" SET temp_file_limit = `,
+			`ALTER ROLE "sg_read_x" SET idle_session_timeout = `, `ALTER ROLE "sg_read_x" SET search_path = pg_catalog, public`,
+			"unique_violation", setupDefinerMarker, setupUntrustedMarker, setupWritableMarker, setupCreateMarker} {
+			if !strings.Contains(setup, w) {
+				t.Errorf("the setup lacks %q", w)
+			}
+		}
+		if got := strings.Contains(setup, "pg_terminate_backend"); got != end {
+			t.Errorf("the setup ends the role's sessions = %v, want %v", got, end)
+		}
+	}
+	// The run ends the sessions of its own container when psql ends, for
+	// whatever reason, as the owner; a setup that lost a race is tried again.
+	script := readerScript("DB_PASSWORD")
+	for _, w := range []string{"trap ", `"$` + queryEndEnv + `"`, "wait ", "tries"} {
+		if !strings.Contains(script, w) {
+			t.Errorf("the run's script lacks %q", w)
+		}
+	}
+	if end := readerEnd("sg_read_x"); !strings.Contains(end, "inet_client_addr()") || !strings.Contains(end, "pg_terminate_backend") {
+		t.Errorf("the run's end %q", end)
+	}
+}
+
+// A second read-only query while the first is under way leaves the first's
+// session be: its setup ends no session.
+func TestDBReaderSetupSparesARunningQuery(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	dep := memberActor(t, f.st, org, "dep", RoleDeployer)
+	svc := f.srv.Service()
+	first, err := svc.DBQuery(ctx, dep, "galerie", DBQueryRequest{SQL: "select 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := svc.DBQuery(ctx, dep, "galerie", DBQueryRequest{SQL: "select 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, _ := allApps(f.st, org).Run(ctx, first.ID)
+	r2, _ := allApps(f.st, org).Run(ctx, second.ID)
+	if !strings.Contains(r1.PendingEnv[querySetupEnv], "pg_terminate_backend") || strings.Contains(r2.PendingEnv[querySetupEnv], "pg_terminate_backend") {
+		t.Error("the first setup ends no leftover session, or the second ends the first's")
+	}
+	if r1.PendingEnv[queryEndEnv] != readerEnd(r1.PendingEnv["PGUSER"]) {
+		t.Errorf("the run's end SQL %q", r1.PendingEnv[queryEndEnv])
+	}
+}
+
+// A read-only query's run that the server stops, or that times out or is
+// lost, may leave its session behind (its container killed before its end
+// ran): a short run then ends every session of the role, as the owner. It
+// prints nothing, raises nothing when it fails, starts no other, and is
+// audited by names alone. A query that ended by itself, or one run as the
+// owner, gets none.
+func TestDBReaderSessionsEndedAfterAStop(t *testing.T) {
+	for _, state := range []string{store.RunStopped, store.RunTimedOut, store.RunSucceeded} {
+		t.Run(state, func(t *testing.T) {
+			f := runnableGalerie(t)
+			ctx := context.Background()
+			if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			dep := memberActor(t, f.st, org, "dep", RoleDeployer)
+			info, err := f.srv.Service().DBQuery(ctx, dep, "galerie", DBQueryRequest{SQL: "select pg_sleep(100) -- marker-sql-33"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			role := readerRole(t, f, info.ID)
+			finishJobRun(t, f, info.ID, state, nil)
+			runs, err := allApps(f.st, org).Runs(ctx, "galerie", "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == store.RunSucceeded {
+				if len(runs) != 1 {
+					t.Errorf("a query that ended by itself started %d runs more", len(runs)-1)
+				}
+				return
+			}
+			if len(runs) != 2 {
+				t.Fatalf("runs after the query was %s: %d, want the query and its end", state, len(runs))
+			}
+			end := runs[0]
+			if end.ID == info.ID {
+				end = runs[1]
+			}
+			nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
+			if err != nil || len(nr.Runs) != 1 || nr.Runs[0].ID != end.ID {
+				t.Fatalf("node runs %+v, %v", nr, err)
+			}
+			c := nr.Runs[0].Container
+			if c.Env["PGUSER"] != "galerie" || c.Env["DB_PASSWORD"] != dbPassword || c.Env[querySQLEnv] != readerEndAll(role) ||
+				c.Env[queryReaderEnv] != "" || end.Actor != "sheerglass" || end.QueryFP == "" {
+				t.Errorf("the end run: actor %q, PGUSER %q, SQL %q", end.Actor, c.Env["PGUSER"], c.Env[querySQLEnv])
+			}
+			if cmd := strings.Join(c.Cmd, " "); !strings.Contains(cmd, ">/dev/null 2>&1") {
+				t.Errorf("the end run prints what psql says: %q", cmd)
+			}
+			e, ok := findEntry(f.auditActions(t), queryEndAction)
+			if !ok || e.Target != "galerie/db" || e.Data["run"] != info.ID || e.Data["role"] != role || e.Actor != "sheerglass" {
+				t.Errorf("the end's entry %+v", e)
+			}
+			for _, e := range f.auditActions(t) {
+				if s := toJSON(t, e); strings.Contains(s, dbPassword) || strings.Contains(s, "marker-sql") {
+					t.Errorf("the entry %s carries the password or the SQL", e.Action)
+				}
+			}
+			// Its own failure is quiet: nothing raised, no other end.
+			if err := f.node.RunStarted(ctx, f.nodeID, end.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.node.FinishRun(ctx, f.nodeID, end.ID, RunFinish{State: store.RunTimedOut}); err != nil {
+				t.Fatal(err)
+			}
+			if runs, _ := allApps(f.st, org).Runs(ctx, "galerie", "", 0); len(runs) != 2 {
+				t.Errorf("the end's own time-out started %d runs more", len(runs)-2)
+			}
+			if evs := notifyEventsOf(t, f); len(evs) != 0 {
+				t.Errorf("events raised: %v", evs)
+			}
+		})
+	}
+	// Run as the owner (secrets.read), the session is the owner's: no end.
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.owner.DBQuery(ctx, "galerie", DBQueryRequest{SQL: "select 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishJobRun(t, f, info.ID, store.RunStopped, nil)
+	if runs, _ := allApps(f.st, org).Runs(ctx, "galerie", "", 0); len(runs) != 1 {
+		t.Errorf("an owner's stopped query started %d runs more", len(runs)-1)
+	}
+}
+
+// readerRole is the role read-only query run id runs as.
+func readerRole(t *testing.T, f *fixture, id string) string {
+	t.Helper()
+	r, err := allApps(f.st, org).Run(context.Background(), id)
+	if err != nil || r.PendingEnv["PGUSER"] == "" {
+		t.Fatalf("run %s: %v", id, err)
+	}
+	return r.PendingEnv["PGUSER"]
+}
+
+// notifyEventsOf is what was raised in f's organisation, by kind.
+func notifyEventsOf(t *testing.T, f *fixture) []string {
+	t.Helper()
+	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT kind FROM notify_events WHERE org_id=?`, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, k)
+	}
+	return out
+}
