@@ -1496,6 +1496,14 @@ next join. If the node
 can't run the pair later (its agent rolled back, the key can't be read),
 those routes are served on no edge, never open, and `sheerglass status`
 warns `tailnet-off` with the reason in parentheses; the other routes go on.
+The verifier decides a tailnet entry as it does a token, so a list with a
+tailnet entry and no token needs it too: a deploy is refused while
+`ingress.verify_port` clashes or the verifier key can't be read, and when
+that happens later the routes answer 403 on the tailnet and `tailnet-off`
+(and `gate-closed`) carry the gate's word. An agent older than v0.21.0 is
+never sent the pair: its poll is refused, and it keeps what it runs, until
+its assignment is composed without the pair. When the tailnet's state can't
+be read, `sheerglass status` says `tailnet-unknown` and the rest as ever.
 A device that has needed a login for five minutes (a used or expired key)
 is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or
 approve the device in the admin.

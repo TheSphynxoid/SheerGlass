@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -860,5 +861,30 @@ func TestTailnetStatusSurvivesAnUnreadablePart(t *testing.T) {
 	}
 	if !kinds[WarnTailnetUnknown] || !kinds[WarnTailnetNeedsLogin] {
 		t.Errorf("warnings %+v", st.Warnings)
+	}
+}
+
+// An agent that doesn't say tailnet=1 is never sent the pair, even when the
+// recompose its rollback asks for fails (the flag is put back, and the
+// stored assignment still holds the pair): the poll is refused, the node
+// keeps what it runs, and the next poll tries again.
+func TestOlderAgentNeverGetsThePair(t *testing.T) {
+	f, _, _ := tailnetBox(t)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	path := "/v1/nodes/" + f.nodeID + "/assignment?after=0&" + sealCapability + "=1&" + rollingCapability + "=1&" +
+		renameCapability + "=1&" + verifyCapability + "=1"
+	tailnetRecomposeHook = func() error { return errors.New("the recompose failed") }
+	t.Cleanup(func() { tailnetRecomposeHook = nil })
+	code, body := f.nodeCall(t, http.MethodGet, path, true)
+	if code == http.StatusOK || strings.Contains(body, ingress.TailnetName) {
+		t.Fatalf("an agent without the tailnet capability got %d %s", code, body)
+	}
+	if code != http.StatusConflict || !strings.Contains(body, "v0.21.0") {
+		t.Errorf("the refusal is %d %s, want a 409 that names the agent's version", code, body)
+	}
+	tailnetRecomposeHook = nil
+	code, body = f.nodeCall(t, http.MethodGet, path, true)
+	if code != http.StatusOK || strings.Contains(body, ingress.TailnetName) {
+		t.Errorf("the next poll: %d, holds the pair %v", code, strings.Contains(body, ingress.TailnetName))
 	}
 }

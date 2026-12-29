@@ -591,6 +591,13 @@ func (s *Service) pairHash(ctx context.Context, nodeID string) string {
 }
 
 // assignmentContainer is a's container called name.
+// hasTailnetPair reports whether a holds a container of the tailnet pair.
+func hasTailnetPair(a *model.Assignment) bool {
+	_, t := assignmentContainer(a, ingress.TailnetName)
+	_, c := assignmentContainer(a, ingress.CaddyTailnetName)
+	return t || c
+}
+
 func assignmentContainer(a *model.Assignment, name string) (model.Container, bool) {
 	if i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == name }); i >= 0 {
 		return a.Containers[i], true

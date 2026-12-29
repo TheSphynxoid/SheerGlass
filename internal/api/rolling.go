@@ -519,6 +519,9 @@ func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) e
 	return nil
 }
 
+// tailnetRecomposeHook, when set (tests), is noteTailnet's recompose.
+var tailnetRecomposeHook func() error
+
 // noteTailnet stores whether nodeID's agent said it can run the tailnet
 // pair (on), as noteVerify does the verify flag: a change audits
 // node.tailnet (as actor) and recomposes the node, so an ingress node
@@ -531,7 +534,11 @@ func (s *Server) noteTailnet(ctx context.Context, nodeID, actor string, on bool)
 	if err != nil || !changed {
 		return err
 	}
-	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+	recompose := func() error { _, err := s.recompose(ctx, []string{nodeID}, nil, false); return err }
+	if tailnetRecomposeHook != nil {
+		recompose = tailnetRecomposeHook
+	}
+	if err := recompose(); err != nil {
 		if _, rerr := s.st.SetNodeTailnet(ctx, nodeID, !on); rerr != nil {
 			log.Printf("sheerglassd: api: node %s: restoring its tailnet flag: %v", nodeID, rerr)
 		}

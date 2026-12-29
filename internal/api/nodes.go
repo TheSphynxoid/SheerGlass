@@ -641,7 +641,8 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	}
 	// And of its tailnet capability: only an agent that applies what the
 	// tailnet pair needs is given it (tailnet.go).
-	if err := s.noteTailnet(ctx, p.nodeID, p.actor(), r.URL.Query().Get(tailnetCapability) == "1"); err != nil {
+	tailnetAgent := r.URL.Query().Get(tailnetCapability) == "1"
+	if err := s.noteTailnet(ctx, p.nodeID, p.actor(), tailnetAgent); err != nil {
 		log.Printf("sheerglassd: api: node %s: the change of its tailnet capability is tried again at its next poll: %v", p.nodeID, err)
 	}
 	// And of its stats capability: the telemetry node's sg-otel loses the
@@ -682,6 +683,15 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 			}
 		}
 		if a != nil && a.Generation > after {
+			// An agent that can't run the tailnet pair is never sent it,
+			// whatever is stored (its rollback's recompose may have failed:
+			// noteTailnet tries again at its next poll); it keeps what it runs.
+			if !tailnetAgent && hasTailnetPair(a) {
+				log.Printf("sheerglassd: api: node %s: its assignment holds the tailnet pair and its agent can't run it; it is sent once composed without", p.nodeID)
+				writeError(w, http.StatusConflict, "this node's assignment holds the tailnet pair, which needs an agent of v0.21.0 or later; "+
+					"it is composed without the pair at the node's next poll, or upgrade the agent")
+				return
+			}
 			answered()
 			writeJSON(w, http.StatusOK, a)
 			return
