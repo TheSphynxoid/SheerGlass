@@ -638,3 +638,67 @@ func TestTailnetJoinedHasNoKey(t *testing.T) {
 		t.Error("not joined, and no key is refused nothing")
 	}
 }
+
+// What CaddyTailnetConfig writes comes back from StoredTailnetRoutes with
+// its upstream, its fallback, its logged paths and its list as the config
+// declares it (a tailnet entry without its tags, a token without its name:
+// the server's, which its verifier table holds), and a route changed by
+// hand is refused.
+func TestStoredTailnetRoutesReadsWhatItWrites(t *testing.T) {
+	routes := tailRoutes(t)
+	b := tailConfig(t, append(routes, Route{Domain: "shut.example.net", Closed: true, Allow: tailAllowOf(t, "shut.example.net", spec.AllowEntry{Tailnet: true})}))
+	c := model.Container{Files: []model.File{{Path: CaddyTailnetConfigPath, Content: b}}}
+	got, err := StoredTailnetRoutes(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []Route
+	for _, r := range routes {
+		if r.Allow.HasTailnet() {
+			want = append(want, r)
+		}
+	}
+	if len(got) != len(want)+1 {
+		t.Fatalf("read back %d routes, want %d: %+v", len(got), len(want)+1, got)
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.Domain != w.Domain || g.Upstream != w.Upstream || g.Fallback != w.Fallback || g.LogPaths != w.LogPaths || g.Closed {
+			t.Errorf("route %d: %+v, want %+v", i, g, w)
+		}
+		if !jsonSame(decl(g.Allow), decl(w.Allow)) {
+			t.Errorf("%s: list %+v, want %+v", w.Domain, decl(g.Allow), decl(w.Allow))
+		}
+		for _, e := range g.Allow.Entries {
+			if len(e.Tags) > 0 || e.Token != "" {
+				t.Errorf("%s: an entry read back with what the config never holds: %+v", w.Domain, e)
+			}
+		}
+	}
+	if last := got[len(got)-1]; last.Domain != "shut.example.net" || !last.Closed {
+		t.Errorf("the closed route reads back as %+v", last)
+	}
+	// Written again from what was read, the same config.
+	if again := tailConfig(t, got); !bytes.Equal(again, b) {
+		t.Errorf("written again, the config differs:\n%s\nwant\n%s", again, b)
+	}
+	// A check changed by hand (the device's address no longer sent to the
+	// verifier): refused.
+	changed := bytes.Replace(b, []byte(`"Sg-Peer"`), []byte(`"Sg-Pear"`), 1)
+	if bytes.Equal(changed, b) {
+		t.Fatal("no check to change")
+	}
+	if _, err := StoredTailnetRoutes(model.Container{Files: []model.File{{Path: CaddyTailnetConfigPath, Content: changed}}}); err == nil {
+		t.Error("a changed check was read back")
+	}
+	if _, err := StoredTailnetRoutes(model.Container{}); err == nil {
+		t.Error("a container without the config was read")
+	}
+}
+
+func decl(a *Allow) allowDecl {
+	if a == nil {
+		return allowDecl{}
+	}
+	return a.decl()
+}

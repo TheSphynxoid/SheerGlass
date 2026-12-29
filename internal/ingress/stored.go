@@ -345,3 +345,151 @@ func (r Route) Dials(container string) bool {
 	}
 	return false
 }
+
+// StoredTailnetRoutes reads back the routes that CaddyTailnetConfig wrote
+// in c, a stored sg-caddytailnet, each with its list as the config declares
+// it: a tailnet entry's tags and a token's name are the server's, never in
+// Caddy's config, so they are not read (the verifier's table the server
+// composed holds what decides them). As StoredRoutes, a route is read back
+// whole or not at all: written again from what was read, it must be what c
+// holds.
+func StoredTailnetRoutes(c model.Container) ([]Route, error) {
+	i := slices.IndexFunc(c.Files, func(f model.File) bool { return f.Path == CaddyTailnetConfigPath })
+	if i < 0 {
+		return nil, errors.New("ingress: sg-caddytailnet has no configuration")
+	}
+	var cfg map[string]any
+	if err := decodeNumbers(c.Files[i].Content, &cfg); err != nil {
+		return nil, err
+	}
+	apps, _ := cfg["apps"].(map[string]any)
+	httpApp, _ := apps["http"].(map[string]any)
+	servers, _ := httpApp["servers"].(map[string]any)
+	srv, _ := servers[tailnetServer].(map[string]any)
+	if srv == nil {
+		return nil, errors.New("ingress: sg-caddytailnet's configuration has no server")
+	}
+	rs, _ := srv["routes"].([]any)
+	logs, _ := srv["logs"].(map[string]any)
+	loud, _ := logs["logger_names"].(map[string]any)
+	var out []Route
+	read := map[string]bool{}
+	for i := 0; i < len(rs); {
+		d, ok := routeDomain(rs[i])
+		if !ok {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(rs) {
+			if e, ok := routeDomain(rs[j]); !ok || e != d {
+				break
+			}
+			j++
+		}
+		if read[d] {
+			return nil, fmt.Errorf("ingress: sg-caddytailnet's configuration routes %s in two places", d)
+		}
+		read[d] = true
+		rt, err := readTailnetGroup(d, rs[i:j], loud)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rt)
+		i = j
+	}
+	return out, nil
+}
+
+// readTailnetGroup reads domain d's routes body of sg-caddytailnet's
+// configuration: the fixed 403 alone (a closed route), or the verifier's
+// subroute and the 403 (tailnetListRoutes).
+func readTailnetGroup(d string, body []any, loud map[string]any) (Route, error) {
+	if len(body) == 1 && jsonSame(body[0], closedRoute(d)) {
+		return Route{Domain: d, Closed: true, Allow: &Allow{RouteID: d, Entries: []AllowRule{{Slot: -1, Tailnet: true}}}}, nil
+	}
+	if len(body) != 2 || !jsonSame(body[1], closedRoute(d)) {
+		return Route{}, errNotOurs
+	}
+	m, _ := body[0].(map[string]any)
+	handle, _ := m["handle"].([]any)
+	if len(handle) != 1 {
+		return Route{}, errNotOurs
+	}
+	sub, _ := handle[0].(map[string]any)
+	routes, _ := sub["routes"].([]any)
+	if sub["handler"] != "subroute" || len(routes) < 2 {
+		return Route{}, errNotOurs
+	}
+	first, _ := routes[0].(map[string]any)
+	fh, _ := first["handle"].([]any)
+	if len(fh) != 1 {
+		return Route{}, errNotOurs
+	}
+	vars, _ := fh[0].(map[string]any)
+	raw, err := json.Marshal(vars[allowVar])
+	if err != nil || vars[allowVar] == nil {
+		return Route{}, errNotOurs
+	}
+	var decl allowDecl
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&decl) != nil {
+		return Route{}, errNotOurs
+	}
+	last, _ := routes[len(routes)-1].(map[string]any)
+	lh, _ := last["handle"].([]any)
+	if len(lh) != 1 {
+		return Route{}, errNotOurs
+	}
+	check, _ := lh[0].(map[string]any)
+	ups, _ := check["upstreams"].([]any)
+	if len(ups) != 1 {
+		return Route{}, errNotOurs
+	}
+	up, _ := ups[0].(map[string]any)
+	verifier, _ := up["dial"].(string)
+	hdrs, _ := check["headers"].(map[string]any)
+	req, _ := hdrs["request"].(map[string]any)
+	set, _ := req["set"].(map[string]any)
+	ids, _ := set["Sg-Route"].([]any)
+	if len(ids) != 1 {
+		return Route{}, errNotOurs
+	}
+	routeID, _ := ids[0].(string)
+	hr, _ := check["handle_response"].([]any)
+	if len(hr) == 0 {
+		return Route{}, errNotOurs
+	}
+	ok, _ := hr[0].(map[string]any)
+	okRoutes, _ := ok["routes"].([]any)
+	if len(okRoutes) != 1 {
+		return Route{}, errNotOurs
+	}
+	okRoute, _ := okRoutes[0].(map[string]any)
+	okHandle, _ := okRoute["handle"].([]any)
+	if len(okHandle) != 2 {
+		return Route{}, errNotOurs
+	}
+	proxy, _ := okHandle[1].(map[string]any)
+	if routeID == "" || verifier == "" || proxy == nil {
+		return Route{}, errNotOurs
+	}
+	rt, err := fromProxy(d, proxy)
+	if err != nil {
+		return Route{}, err
+	}
+	_, rt.LogPaths = loud[d]
+	if rt.Allow, err = decl.tailnetAllow(routeID); err != nil {
+		return Route{}, errNotOurs
+	}
+	rt.Allow.StripHeaders = stripHeadersOf(proxy, rt.Allow)
+	if !rt.Allow.HasTailnet() || !rt.Allow.NeedsVerifier() {
+		return Route{}, errNotOurs
+	}
+	// Written again from what was read, it must be what is stored.
+	if !jsonSame(tailnetListRoutes(rt, appProxy(rt), verifier), body) {
+		return Route{}, errNotOurs
+	}
+	return rt, nil
+}

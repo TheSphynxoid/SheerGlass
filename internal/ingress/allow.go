@@ -300,6 +300,28 @@ func (d allowDecl) allow(routeID string) (*Allow, error) {
 	return a, a.check(routeID)
 }
 
+// tailnetAllow is the list d declares for routeID, as sg-caddytailnet's
+// stored config holds it: its tailnet entries marked Tailnet, without their
+// tags (never in the config).
+func (d allowDecl) tailnetAllow(routeID string) (*Allow, error) {
+	a := &Allow{RouteID: routeID}
+	if len(d.Headers) > 0 {
+		a.TokenHeaders = slices.Clone(d.Headers)
+	}
+	for _, e := range d.Entries {
+		r := AllowRule{Slot: e.Slot, Tailnet: e.Tailnet}
+		for _, s := range e.IPs {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, err
+			}
+			r.Prefixes = append(r.Prefixes, p)
+		}
+		a.Entries = append(a.Entries, r)
+	}
+	return a, a.check(routeID)
+}
+
 // forbidden is the fixed refusal.
 func forbidden() map[string]any {
 	return map[string]any{

@@ -298,8 +298,7 @@ func (s *Service) tailnetPartOf(ctx context.Context, q *store.Store, nodeID stri
 		if h.org != def || h.tailnet == nil {
 			continue
 		}
-		r := h.route
-		r.Allow = h.tailnet
+		r := h.onTailnet()
 		t.routes = append(t.routes, r)
 		t.hosted = append(t.hosted, h)
 		if h.network != "" && !r.Closed {

@@ -2495,10 +2495,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   `tailnet-route-unread` (fail closed). Fix: read them through a helper of
   SheerGlass's own in the daemon's pid namespace.
 - **A route on the tailnet whose spec or fragment can't be read leaves the
-  tailnet edge** only where its list can't be told: a damaged fragment keeps
-  the route there (its list is the spec's), a damaged spec or access
-  override keeps it from the stored sg-caddytailnet config when that names
-  it; otherwise it answers nobody there until its next deploy.
+  tailnet edge** only where its list can't be told. A damaged fragment keeps
+  the route there (its list is the spec's), and a damaged spec or access
+  override keeps it as the stored sg-caddytailnet serves it, with the
+  verifier table's entries for it. A route there that was closed, one of an
+  app's `routes:` (to the box's host), or one whose stored config can't be
+  read back answers nobody on the tailnet until its next deploy.
 - **The verifier's key is never rotated.** Each ingress node's key is made
   once, in the default organisation's `_platform` vault, and kept. Fix: an
   operator's rotation that makes a new key and redeploys every gated app,

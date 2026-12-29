@@ -398,8 +398,13 @@ func TestCarriedTailnetEntryNeverPublic(t *testing.T) {
 	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", opsValue) }) {
 		t.Errorf("OPS no longer admits: %+v", es)
 	}
-	if slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == tailMAC || e.Tailnet }) {
-		t.Errorf("the public edge's table has the tailnet entry: %+v", es)
+	// The tailnet edge keeps the route as it served it (carriedTailnet):
+	// its entry holds there alone, never on the public edge.
+	if slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == tailMAC && (!e.Tailnet || e.Public) }) {
+		t.Errorf("the tailnet entry holds on the public edge: %+v", es)
+	}
+	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == tailMAC && e.Tailnet }) {
+		t.Errorf("the tailnet edge lost the carried route's entry: %+v", es)
 	}
 }
 

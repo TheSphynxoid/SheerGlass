@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -887,4 +888,87 @@ func TestOlderAgentNeverGetsThePair(t *testing.T) {
 	if code != http.StatusOK || strings.Contains(body, ingress.TailnetName) {
 		t.Errorf("the next poll: %d, holds the pair %v", code, strings.Contains(body, ingress.TailnetName))
 	}
+}
+
+// A route on the tailnet whose app's spec, or whose service's access
+// override, can't be read is kept on the tailnet edge as the node serves
+// it, as the public edge keeps its own: the route sg-caddytailnet has, and
+// the verifier's entries of the tailnet (tags included) that its table has,
+// through a compose for another app. Never more.
+func TestUnreadableTailnetRouteIsCarried(t *testing.T) {
+	ctx := context.Background()
+	const tagged = "        - tailnet: true\n          tailnet_tags: [tag:ci]\n"
+	for name, damage := range map[string]func(t *testing.T, f *fixture, app string){
+		"spec": func(t *testing.T, f *fixture, app string) { damageSpecOf(t, f, org, app) },
+		"access": func(t *testing.T, f *fixture, app string) {
+			l := []AccessEntry{{Tailnet: true, TailnetTags: []string{"tag:ci"}}}
+			if app == "mixed" {
+				l = append(l, AccessEntry{IPs: []string{"203.0.113.0/24"}})
+			}
+			if _, err := f.srv.Service().SetAccess(ctx, OwnerActor(org, SourceCLI), app, "web", listOf(l...)); err != nil {
+				t.Fatal(err)
+			}
+			damageCell(t, f, "overrides", "value_enc", "org_id=? AND app=? AND path=?", org, app, "web.expose.allow")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, _ := tailnetBox(t)
+			deployAs(t, f, org, "only", tailnetListSpec("only", "only.example.test", tagged), nil)
+			deployAs(t, f, org, "mixed", tailnetListSpec("mixed", "mixed.example.test", tagged+"        - ips: [203.0.113.0/24]\n"), nil)
+			damage(t, f, "only")
+			damage(t, f, "mixed")
+			before, genBefore := nodeAssignment(t, f, f.nodeID)
+			res := deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+			after, genAfter := nodeAssignment(t, f, f.nodeID)
+			if genAfter == genBefore {
+				t.Fatalf("no new composition: %q", res.Warnings)
+			}
+			for _, d := range []string{"only.example.test", "mixed.example.test"} {
+				was, now := tailnetRouteOf(t, before, d), tailnetRouteOf(t, after, d)
+				if now == nil || now.Closed || now.Upstream != was.Upstream || !reflect.DeepEqual(now.Allow, was.Allow) {
+					t.Errorf("%s on the tailnet: %+v, was %+v", d, now, was)
+				}
+				if got, want := tailnetEntriesOf(after, d), tailnetEntriesOf(before, d); len(want) == 0 || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: the verifier's tailnet entries %+v, want %+v", d, got, want)
+				}
+			}
+			if r := ingressRoutes(t, f)["only.example.test"]; r.Upstream != "" && !r.Closed && (r.Allow == nil || len(r.Allow.Entries) > 0) {
+				t.Errorf("the tailnet's route is served on the public edge: %+v", r)
+			}
+		})
+	}
+}
+
+// tailnetRouteOf is domain's route in a's sg-caddytailnet, nil for none.
+func tailnetRouteOf(t *testing.T, a *model.Assignment, domain string) *ingress.Route {
+	t.Helper()
+	c, ok := container(a, ingress.CaddyTailnetName)
+	if !ok {
+		return nil
+	}
+	rs, err := ingress.StoredTailnetRoutes(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.Domain == domain {
+			return &r
+		}
+	}
+	return nil
+}
+
+// tailnetEntriesOf are the entries of a's verifier table for domain that
+// hold on the tailnet edge.
+func tailnetEntriesOf(a *model.Assignment, domain string) []model.VerifyEntry {
+	if a.Verify == nil {
+		return nil
+	}
+	var out []model.VerifyEntry
+	for _, e := range a.Verify.Routes[domain] {
+		if e.Tailnet {
+			out = append(out, e)
+		}
+	}
+	return out
 }

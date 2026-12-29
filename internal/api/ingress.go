@@ -195,10 +195,13 @@ func ingressNodeID(snap *settings.Snapshot, nodes []store.Node) string {
 //
 // tailnet is the route's list as the tailnet edge checks it
 // (ingress.NewTailnetAllow), nil when it is not served on the tailnet (no
-// tailnet entry, or a route carried from the node's assignment, whose
-// tailnet list can't be told: never served there); allTailnet says every
-// entry of its list holds tailnet (no tunnel, CNAME or direct route), and
-// tailnetDNS that its service asks for the tailnet address in public DNS.
+// tailnet entry, or one that can't be told); allTailnet says every entry of
+// its list holds tailnet (no tunnel, CNAME or direct route), and tailnetDNS
+// that its service asks for the tailnet address in public DNS. A route
+// carried from the node's assignment (its spec or access override can't be
+// read) has its tailnet edge as sg-caddytailnet serves it: tailnetRoute,
+// with the verifier table's entries of the tailnet for it (tailnetEntries),
+// which hold what the config does not (a tag, a token's MAC).
 type hostedRoute struct {
 	org        string
 	app        string
@@ -209,6 +212,20 @@ type hostedRoute struct {
 	tailnet    *ingress.Allow
 	allTailnet bool
 	tailnetDNS bool
+
+	tailnetRoute   *ingress.Route
+	tailnetEntries []model.VerifyEntry
+}
+
+// onTailnet is h's route as the tailnet edge serves it, its list the
+// tailnet's (h.tailnet non-nil).
+func (h hostedRoute) onTailnet() ingress.Route {
+	r := h.route
+	if h.tailnetRoute != nil {
+		r = *h.tailnetRoute
+	}
+	r.Allow = h.tailnet
+	return r
 }
 
 // nodeRoutes lists the routes of every app of all's organisation with a

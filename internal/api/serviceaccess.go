@@ -956,9 +956,10 @@ func withoutServices(a *spec.App, names []string) *spec.App {
 // carriedServiceRoute is the route of app's service sn on the ingress node
 // nodeID, whose access override can't be read: as the node's stored sg-caddy
 // serves it, its list kept, dialling the service's container as f, the
-// app's fragment there, has it. Without one (no stored sg-caddy that can be
-// read, or none that dials the service) it is closed, the fixed 403: never
-// served open. None when the service is not routed on the node.
+// app's fragment there, has it, and on the tailnet as the stored
+// sg-caddytailnet serves it (carriedTailnet). Without one (no stored config
+// that can be read, or none that dials the service) it is closed, the fixed
+// 403: never served open. None when the service is not routed on the node.
 func carriedServiceRoute(ctx context.Context, st *store.Store, all *store.Scoped, app, nodeID string, f *model.Assignment, a *spec.App, sn string) ([]hostedRoute, error) {
 	e := a.Services[sn].Expose
 	if e == nil || e.Domain == "" {
@@ -987,10 +988,16 @@ func carriedServiceRoute(ctx context.Context, st *store.Store, all *store.Scoped
 	if err != nil {
 		return closed, nil
 	}
+	ct := storedTailnetOf(stored)
 	for _, r := range routes {
 		if r.Domain == domain && !r.Closed && (r.Dials(c.Name) || (c.PriorName != "" && r.Dials(c.PriorName))) {
-			return []hostedRoute{{org: all.Org(), app: app, route: r, network: c.Networks[0]}}, nil
+			return ct.carry([]hostedRoute{{org: all.Org(), app: app, route: r, network: c.Networks[0]}}, all.Org(), app, []model.Container{c}, domain), nil
 		}
+	}
+	// Served on the tailnet alone (or its public route can't be told): the
+	// public edge has it closed, the tailnet as it was.
+	if hs := ct.carry(nil, all.Org(), app, []model.Container{c}, domain); len(hs) > 0 {
+		return hs, nil
 	}
 	return closed, nil
 }

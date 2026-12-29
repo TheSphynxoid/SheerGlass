@@ -421,5 +421,67 @@ func carriedRoutes(ctx context.Context, st *store.Store, all *store.Scoped, app,
 			}
 		}
 	}
-	return out, nil
+	return storedTailnetOf(a).carry(out, all.Org(), app, f.Containers, ""), nil
+}
+
+// carriedTailnet is the tailnet edge of a node's stored assignment: the
+// routes its sg-caddytailnet serves, and its verifier table. Empty when it
+// has no pair, or its config can't be read back (ingress.StoredTailnetRoutes):
+// the routes it carried are then served on the tailnet no more, never open.
+type carriedTailnet struct {
+	routes []ingress.Route
+	table  *model.VerifyTable
+}
+
+// storedTailnetOf is a's carriedTailnet.
+func storedTailnetOf(a *model.Assignment) carriedTailnet {
+	i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == ingress.CaddyTailnetName })
+	if i < 0 {
+		return carriedTailnet{}
+	}
+	rs, err := ingress.StoredTailnetRoutes(a.Containers[i])
+	if err != nil {
+		log.Printf("sheerglassd: api: node %s: the stored sg-caddytailnet can't be read back, so the routes it served whose spec can't be read are served on the tailnet no more: %v", a.NodeID, err)
+		return carriedTailnet{}
+	}
+	return carriedTailnet{routes: rs, table: a.Verify}
+}
+
+// carry gives hs, the carried routes of org's app, the tailnet edge of
+// each stored route of ct that dials one of cs (the app's containers on the
+// node), only domain's when only is not "": the route as it is served,
+// with the table's entries of the tailnet for it. A route hs lacks (one of
+// the tailnet alone, which the public edge closes) is added, closed there.
+// A closed stored route is not carried: whose it is can't be told.
+func (ct carriedTailnet) carry(hs []hostedRoute, org, app string, cs []model.Container, only string) []hostedRoute {
+	for _, r := range ct.routes {
+		if r.Closed || only != "" && r.Domain != only {
+			continue
+		}
+		ci := slices.IndexFunc(cs, func(c model.Container) bool {
+			return len(c.Networks) > 0 && (r.Dials(c.Name) || c.PriorName != "" && r.Dials(c.PriorName))
+		})
+		if ci < 0 {
+			continue
+		}
+		var es []model.VerifyEntry
+		if ct.table != nil {
+			for _, e := range ct.table.Routes[r.Domain] {
+				if e.Tailnet {
+					es = append(es, e)
+				}
+			}
+		}
+		rt := r
+		i := slices.IndexFunc(hs, func(h hostedRoute) bool { return h.route.Domain == r.Domain })
+		if i < 0 {
+			hs = append(hs, hostedRoute{org: org, app: app, route: ingress.Route{Domain: r.Domain, Closed: true}, allTailnet: true})
+			i = len(hs) - 1
+		}
+		if hs[i].network == "" {
+			hs[i].network = cs[ci].Networks[0]
+		}
+		hs[i].tailnet, hs[i].tailnetRoute, hs[i].tailnetEntries = rt.Allow, &rt, es
+	}
+	return hs
 }

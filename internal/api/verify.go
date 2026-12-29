@@ -557,7 +557,7 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 	}
 	if tail.runs() {
 		for _, h := range tail.hosted {
-			if !h.route.Closed && h.tailnet.NeedsVerifier() {
+			if !h.onTailnet().Closed && h.tailnet.NeedsVerifier() {
 				tailNeed = append(tailNeed, h)
 			}
 		}
@@ -602,6 +602,11 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		add(h, matchEntries(h.route.Allow, f.Verify.Routes[h.route.Domain]))
 	}
 	for _, h := range tailNeed {
+		if h.tailnetRoute != nil {
+			// Carried: the entries the node's table has, as they are.
+			add(h, h.tailnetEntries)
+			continue
+		}
 		var stored []model.VerifyEntry
 		if f := fragOf(h.org, h.app); f != nil && f.Verify != nil {
 			markPublic(f.Verify)
