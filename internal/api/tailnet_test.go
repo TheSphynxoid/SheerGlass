@@ -431,7 +431,11 @@ func TestMixedListWarnsSplitDNS(t *testing.T) {
 	ctx := context.Background()
 	f, _, _ := tailnetBox(t)
 	res := deployAs(t, f, org, "wiki", tailnetMixed("wiki", "wiki.example.test"), nil)
-	if !saysPart(res.Warnings, "devices on the tailnet reach wiki.example.test on the tailnet only with split DNS: add it in your tailnet's DNS settings pointing at the box's tailnet address") {
+	// Before the node has said its address, the warning says where it shows
+	// (the tailnet's admin, by the device's name), never a command that does
+	// not show it.
+	if !saysPart(res.Warnings, "devices on the tailnet reach wiki.example.test on the tailnet only with split DNS: add it in your tailnet's DNS settings pointing at the box's tailnet address") ||
+		!saysPart(res.Warnings, "your tailnet's admin lists the device sheerglass-") || saysPart(res.Warnings, "sheerglass status") {
 		t.Errorf("warnings %q", res.Warnings)
 	}
 	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {

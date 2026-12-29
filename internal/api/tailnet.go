@@ -775,7 +775,7 @@ func tailnetWarnings(a *spec.App, snap *settings.Snapshot, facts *TailnetFacts) 
 		return nil
 	}
 	var out []string
-	at := "the box's tailnet address (once its node reports one: sheerglass status)"
+	at := "the box's tailnet address (your tailnet's admin lists the device " + tailnetHostname(snap) + " with it)"
 	if addrs := tailnetAddrs(facts); len(addrs) > 0 {
 		at = addrs[0].String()
 	}
