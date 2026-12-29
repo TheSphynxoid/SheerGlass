@@ -710,11 +710,6 @@ func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.
 		if err == nil && l.trigger == store.TriggerSchedule {
 			s.raiseJobFailed(ctx, nil, s.eventScope(org, nil), l.app, l.job, l.id, l.why)
 		}
-		if err == nil {
-			if r, rerr := sc.Run(ctx, l.id); rerr == nil {
-				s.endReaderSessions(ctx, org, r)
-			}
-		}
 		s.wake.notify(runKey(org, l.id))
 	}
 	return nil

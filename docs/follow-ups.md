@@ -1095,10 +1095,11 @@ listed.
   `idle_session_timeout`, `client_connection_check_interval`), which no
   role setting stops; what ends its session is its run (v0.20.6): the run's
   shell ends the role's sessions from its container when psql ends or the
-  run is stopped (SIGTERM), and a run stopped, timed out or lost gets
+  run is stopped (SIGTERM), and a run stopped or timed out gets
   SheerGlass's short run that ends every session of the role. Gaps: a
   container killed outright whose end the node reports as failed (the agent
-  restarted between the stop and the report) gets no such run, and its
+  restarted between the stop and the report), and a lost run, get no such
+  run, and its
   session lasts until the next read-only query of the app that starts when
   no other is under way; the end run ends every session of the role, so a
   second read-only query of the app under way then fails. Fix, if wanted:

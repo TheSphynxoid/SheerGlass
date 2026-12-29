@@ -41,8 +41,8 @@ release you know. The whole story of a release is in
   ("this database runs postgres 13; a query with only db.read needs
   postgres 14 or newer").
 - The read-only role's sessions end with its query's run: when psql ends
-  or the run is stopped, the run ends its own; when a run was stopped,
-  timed out or lost, SheerGlass starts a short run (audited as
+  or the run is stopped, the run ends its own; when a run was stopped or
+  timed out, SheerGlass starts a short run (audited as
   `db.query.end`) that ends every session of the role, and the next
   read-only query ends what is left when no other is under way. Two
   read-only queries of one app at once may still end each other's session

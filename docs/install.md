@@ -1093,7 +1093,7 @@ own are, leaves them out.
 
 Its sessions end with its run. When psql ends, or the run is stopped, the
 run ends the role's sessions from its own container, as the owner; when a
-run was stopped, timed out or lost (its container may have been killed
+run was stopped or timed out (its container may have been killed
 before it could), SheerGlass starts a short run of its own, audited as
 `db.query.end`, that ends every session of the role; and a read-only query
 that starts when no other of the app is under way ends what is left. A

@@ -1178,7 +1178,7 @@ is refused.
   default_transaction_read_only = off`. Its password is SheerGlass's, kept
   in the vault apart from the app's secrets (no `secret` command reaches
   it). Its sessions end with its run: when psql ends or the run is stopped,
-  and, after a run stopped, timed out or lost, by a short run of
+  and, after a run stopped or timed out, by a short run of
   SheerGlass's (`db.query.end` in the audit log) that ends every session of
   the role. It holds what every role (`PUBLIC`) holds, so a database where
   `PUBLIC` may create in a schema (postgres 14's `public`), run a `SECURITY

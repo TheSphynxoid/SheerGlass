@@ -614,8 +614,8 @@ func TestDBReaderSetupSparesARunningQuery(t *testing.T) {
 	}
 }
 
-// A read-only query's run that the server stops, or that times out or is
-// lost, may leave its session behind (its container killed before its end
+// A read-only query's run that the server stops, or that times out, may
+// leave its session behind (its container killed before its end
 // ran): a short run then ends every session of the role, as the owner. It
 // prints nothing, raises nothing when it fails, starts no other, and is
 // audited by names alone. A query that ended by itself, or one run as the

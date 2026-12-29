@@ -319,7 +319,7 @@ func readerEnd(role string) string {
 
 // readerEndAll is the SQL of the run that ends every session of the
 // read-only role role, as the owner, after a read-only query's run was
-// stopped, timed out or lost (endReaderSessions): its container may have
+// stopped or timed out (endReaderSessions): its container may have
 // been killed before its own end ran.
 func readerEndAll(role string) string {
 	if !plainRole.MatchString(role) {
@@ -659,8 +659,8 @@ func readerQueryUnderWay(ctx context.Context, sc *store.Scoped, app string) (boo
 	return slices.ContainsFunc(rs, func(r store.Run) bool { return readerQuery(r) && !runFinished(r.State) }), nil
 }
 
-// The read-only role's sessions after its query's run was stopped, timed
-// out or lost: the run's own end (readerEnd) may not have run, its
+// The read-only role's sessions after its query's run was stopped or timed
+// out: the run's own end (readerEnd) may not have run, its
 // container killed first. A short run of SheerGlass's then ends every
 // session of the role, as the owner (readerEndAll), and prints nothing. It
 // is audited as queryEndAction, by names alone; its own failure raises
