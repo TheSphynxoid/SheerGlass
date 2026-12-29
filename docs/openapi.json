@@ -5001,6 +5001,10 @@
           "build_version": {
             "type": "integer"
           },
+          "cap_drop_all": {
+            "description": "CapDropAll drops every Linux capability Docker gives a container by default (cap_drop: ALL), and the runtime adds none back: the tailnet pair, whose userspace tailscaled and Caddy on a high port need none. Part of both config hashes.",
+            "type": "boolean"
+          },
           "cmd": {
             "description": "Cmd replaces the image's command when set. Files are written by the runtime and mounted read-only. IPv4 pins the container's address on a network (network -> address); the network must pin an IPv4 subnet and the address must lie outside its dynamic range. All three are omitted from JSON when empty so containers without them keep their config hash.",
             "items": {
@@ -5436,7 +5440,7 @@
               },
               "type": "array"
             },
-            "description": "Routes are, by route id (Sg-Route, the canonical domain), the entries of its list that need the verifier.",
+            "description": "Routes are, by route id (Sg-Route: the canonical domain with its app's id, ingress.RouteID; an app's fragment keys them by domain), the entries of its list that need the verifier.",
             "type": "object"
           }
         },
