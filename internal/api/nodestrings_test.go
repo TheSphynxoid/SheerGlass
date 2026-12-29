@@ -80,7 +80,7 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 				"edge_gateway":"10.0.0.1","disks":[{"name":"data","used_bytes":1,"total_bytes":2}],
 				"images":[{"container":"sg-x","digest":"sha256:` + strings.Repeat("ab", 32) + `"}],
 				"network_conflicts":[{"network":"sg-x","range":"10.20.0.0/24"}],
-				"tailnet":{"ipv4":"100.64.0.1","ipv6":"fd7a:115c:a1e0::1","state":"running"}}`
+				"tailnet":{"ipv4":"100.64.0.1","ipv6":"fd7a:115c:a1e0::1","state":"running","server":"0123456789abcdef"}}`
 		},
 		"backupResultIn": func(*testing.T) (string, string, string) {
 			return node + "/backups", "", fmt.Sprintf(`{"request_id":"br-0123456789abcdef","org":%q,"app":%q,"resource":"db","target":"local","kind":"backup","ok":true}`, org, dataName)
@@ -196,6 +196,11 @@ func TestTakeTailnet(t *testing.T) {
 		{&TailnetFacts{IPv4: "fd7a:115c:a1e0::1", IPv6: "100.64.0.1", State: "Running"}, &TailnetFacts{State: "unknown"}},
 		{&TailnetFacts{IPv4: "::ffff:100.64.0.1", IPv6: "fd7a:115c:a1e0::1%eth0", State: ""}, &TailnetFacts{State: "unknown"}},
 		{&TailnetFacts{IPv4: "100.064.0.1", IPv6: "FD7A:115C:A1E0::1", State: "needs-machine-auth"}, &TailnetFacts{IPv6: "fd7a:115c:a1e0::1", State: "needs-machine-auth"}},
+		// A control server is its hash alone: 16 lowercase hex.
+		{&TailnetFacts{State: "running", Server: "0123456789abcdef"}, &TailnetFacts{State: "running", Server: "0123456789abcdef"}},
+		{&TailnetFacts{State: "running", Server: "0123456789ABCDEF"}, &TailnetFacts{State: "running"}},
+		{&TailnetFacts{State: "running", Server: "https://hs.example"}, &TailnetFacts{State: "running"}},
+		{&TailnetFacts{State: "running", Server: "0123456789abcdef0"}, &TailnetFacts{State: "running"}},
 	} {
 		got := takeTailnet(tc.in)
 		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {

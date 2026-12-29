@@ -542,6 +542,7 @@ var plainNodeStrings = map[string]string{
 	"reportIn.tailnet.ipv4":                "takeTailnet: an address in 100.64.0.0/10, else none",
 	"reportIn.tailnet.ipv6":                "takeTailnet: an address in fd7a:115c:a1e0::/48, else none",
 	"reportIn.tailnet.state":               "tailnetStates: else unknown",
+	"reportIn.tailnet.server":              "takeTailnet: 16 lowercase hex (a control server's hash), else none",
 	"backupResultIn.request_id":            "requestForm: else none",
 	"backupResultIn.org":                   "resultJob: one of the node's jobs, else refused",
 	"backupResultIn.app":                   "resultJob: one of the node's jobs, else refused",

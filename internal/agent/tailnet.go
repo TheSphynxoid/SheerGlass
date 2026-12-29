@@ -44,6 +44,7 @@ const (
 	tailnetHost       = "local-tailscaled.sock"
 	tailnetWhoIsPath  = "/localapi/v0/whois"
 	tailnetStatusPath = "/localapi/v0/status"
+	tailnetPrefsPath  = "/localapi/v0/prefs"
 	// tailnetMaxBody bounds what is read of an answer.
 	tailnetMaxBody = 256 << 10
 	// tailnetUID is who the agent asks tailscaled as: no root, so the
@@ -128,6 +129,10 @@ type tailnetSelf struct {
 	State string
 	// ID is its stable id.
 	ID string
+	// Server is the hash of the control server it is on
+	// (ingress.TailnetServer of tailscaled's ControlURL), "" when it can't
+	// be read: the server counts a join only on the server it composed.
+	Server string
 }
 
 // tailnetAsker asks a device's tailscaled: tailnetClient, or a test's.
@@ -214,7 +219,31 @@ func (c *tailnetClient) Self(ctx context.Context) (tailnetSelf, error) {
 	if err != nil {
 		return tailnetSelf{}, err
 	}
-	return readStatus(body)
+	s, err := readStatus(body)
+	if err != nil {
+		return s, err
+	}
+	// The control server, from the prefs (read only): what can't be read
+	// names none, and the rest stands.
+	if body, err := c.get(ctx, tailnetPrefsPath, ""); err == nil {
+		s.Server = readPrefsServer(body)
+	}
+	return s, nil
+}
+
+// readPrefsServer is the hash of the control server prefs (ipn.Prefs)
+// name: their ControlURL, tailscaled's default when it is empty; "" when
+// they can't be read. Nothing else of them is kept.
+func readPrefsServer(body []byte) string {
+	var p struct{ ControlURL *string }
+	if err := json.Unmarshal(body, &p); err != nil {
+		return ""
+	}
+	u := ""
+	if p.ControlURL != nil {
+		u = *p.ControlURL
+	}
+	return ingress.TailnetServer(u)
 }
 
 // readWhoIs reads a WhoIs answer (apitype.WhoIsResponse): its node, whose
@@ -623,7 +652,7 @@ func (a *Agent) tailnetFacts(ctx context.Context) *api.TailnetFacts {
 	if !ok {
 		return f
 	}
-	f.State = self.State
+	f.State, f.Server = self.State, self.Server
 	if self.IPv4.IsValid() {
 		f.IPv4 = self.IPv4.String()
 	}

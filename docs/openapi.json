@@ -4166,6 +4166,10 @@
           "ipv6": {
             "type": "string"
           },
+          "server": {
+            "description": "Server is the hash of the control server the device is on (ingress.TailnetServer: 16 lowercase hex), \"\" when unknown.",
+            "type": "string"
+          },
           "state": {
             "type": "string"
           }
@@ -4763,6 +4767,13 @@
             "description": "dependencies before dependents",
             "items": {
               "$ref": "#/components/schemas/model.Container"
+            },
+            "type": "array"
+          },
+          "drop_volumes": {
+            "description": "DropVolumes are volumes the node removes, with all they hold, once no container binds them: only the tailnet pair's state of a control server the box left (names.IsTailnetState), never one of Volumes.",
+            "items": {
+              "$ref": "#/components/schemas/model.VolumeSpec"
             },
             "type": "array"
           },

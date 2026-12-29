@@ -848,6 +848,9 @@ type TailnetFacts struct {
 	IPv4  string `json:"ipv4,omitempty"`
 	IPv6  string `json:"ipv6,omitempty"`
 	State string `json:"state,omitempty"`
+	// Server is the hash of the control server the device is on
+	// (ingress.TailnetServer: 16 lowercase hex), "" when unknown.
+	Server string `json:"server,omitempty"`
 }
 
 // NetworkConflict is a network of a node's assignment, by its name on the

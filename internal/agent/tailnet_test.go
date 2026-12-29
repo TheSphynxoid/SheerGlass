@@ -54,6 +54,7 @@ type fakeLocalAPI struct {
 	calls  []recordedCall
 	whois  map[string]string // by addr, the body of a 200
 	status string            // the body of status's 200
+	prefs  string            // the body of prefs's 200
 	code   int               // when set, every answer's status, with the body
 	hang   bool              // every request waits for its client to go
 	asked  chan string       // the path of each request, when someone listens
@@ -79,7 +80,8 @@ func newFakeLocalAPI(t *testing.T) *fakeLocalAPI {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeLocalAPI{dataRoot: root, dir: dir, whois: map[string]string{}, status: selfStatus("Running", tailSuffix)}
+	f := &fakeLocalAPI{dataRoot: root, dir: dir, whois: map[string]string{}, status: selfStatus("Running", tailSuffix),
+		prefs: `{"ControlURL":"https://hs.example.net","WantRunning":true,"Hostname":"sheerglass-box"}`}
 	sock := filepath.Join(dir, ingress.TailnetSocket)
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -109,6 +111,9 @@ func (f *fakeLocalAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body: n, chunked: slices.Contains(r.TransferEncoding, "chunked"), uid: f.uidOf(r)})
 	code, hang, asked := f.code, f.hang, f.asked
 	body := f.status
+	if r.URL.Path == "/localapi/v0/prefs" {
+		body = f.prefs
+	}
 	if r.URL.Path == "/localapi/v0/whois" {
 		b, ok := f.whois[r.URL.Query().Get("addr")]
 		body = b
@@ -284,6 +289,10 @@ func TestWhoIsOnlyGets(t *testing.T) {
 		case "/localapi/v0/status":
 			if c.query != "peers=false" {
 				t.Errorf("%s: status asks for more than the device itself", what)
+			}
+		case "/localapi/v0/prefs":
+			if c.query != "" {
+				t.Errorf("%s: prefs asks with a query", what)
 			}
 		default:
 			t.Errorf("%s: a request of neither path", what)
@@ -834,5 +843,32 @@ func TestTailnetAsksBoundedPerOrganisation(t *testing.T) {
 	clk.Advance(verifyDeadline)
 	for range held {
 		<-got
+	}
+}
+
+// Self names the control server the device is on, by its hash
+// (ingress.TailnetServer of tailscaled's ControlURL), and none when the
+// prefs can't be read or name none; the rest is read all the same.
+func TestSelfNamesTheControlServer(t *testing.T) {
+	f := newFakeLocalAPI(t)
+	ctx := context.Background()
+	self, err := f.client().Self(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self.Server != ingress.TailnetServer("https://hs.example.net") || self.State != "running" {
+		t.Errorf("self %+v, want the server %s", self, ingress.TailnetServer("https://hs.example.net"))
+	}
+	// An empty ControlURL is tailscaled's default server.
+	f.set(func(f *fakeLocalAPI) { f.prefs = `{"ControlURL":""}` })
+	if self, err := f.client().Self(ctx); err != nil || self.Server != ingress.TailnetServer("") {
+		t.Errorf("no ControlURL: self %+v, %v", self, err)
+	}
+	for _, prefs := range []string{"", "not json", `{"ControlURL":5}`, `[]`} {
+		f.set(func(f *fakeLocalAPI) { f.prefs = prefs })
+		self, err := f.client().Self(ctx)
+		if err != nil || self.Server != "" || self.State != "running" {
+			t.Errorf("prefs %q: self %+v, %v", prefs, self, err)
+		}
 	}
 }

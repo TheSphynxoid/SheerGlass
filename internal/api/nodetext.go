@@ -552,8 +552,14 @@ func takeTailnet(in *TailnetFacts) *TailnetFacts {
 	if slices.Contains(tailnetStates, in.State) {
 		out.State = in.State
 	}
+	if serverHash.MatchString(in.Server) {
+		out.Server = in.Server
+	}
 	return out
 }
+
+// serverHash is a control server's hash as ingress.TailnetServer makes it.
+var serverHash = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // The kinds of an agent's events: an assignment it refused, one it could not
 // apply, and the driver's account of an apply.
