@@ -692,7 +692,7 @@ func RunDialog(p AppProps) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			if len(p.Secrets) > 0 {
+			if len(p.Secrets) > 0 && p.Actions.CanReveal {
 				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 59, "<fieldset class=\"field\"><legend class=\"label\">Secrets it gets</legend> ")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err

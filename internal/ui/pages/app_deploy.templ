@@ -212,7 +212,7 @@ templ RunDialog(p AppProps) {
 				<span class="label">Extra environment, one NAME=value per line (not for secrets)</span>
 				<textarea class="input" name="env" rows="2" spellcheck="false" autocomplete="off"></textarea>
 			</label>
-			if len(p.Secrets) > 0 {
+			if len(p.Secrets) > 0 && p.Actions.CanReveal {
 				<fieldset class="field">
 					<legend class="label">Secrets it gets</legend>
 					for _, s := range p.Secrets {
