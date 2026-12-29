@@ -145,6 +145,8 @@ type fakeEngine struct {
 	// for) waiting until its channel is closed.
 	pid         int
 	inspectHold map[string]chan struct{}
+	// sandboxKey is the SandboxKey inspect gives every container.
+	sandboxKey string
 }
 
 type execRun struct {
@@ -250,7 +252,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{Mounts: f.mounts[c.ID],
 					NetworkMode: container.NetworkMode(c.HostConfig.NetworkMode)}}
 			if c.NetworkSettings != nil {
-				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks}
+				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks, SandboxKey: f.sandboxKey}
 			}
 			write(ir)
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec") && f.execOut != nil:

@@ -183,7 +183,14 @@ const (
 	reasonEngineTooOld = "tailnet-engine-too-old: not started: Docker keeps the default route of its network namespace on its gateway network only from Docker 28 (API 1.48) on"
 	reasonRouteUnsafe  = "tailnet-route-unsafe: stopped: a default route of its network namespace went through another network than its gateway network; tried again once its config or networks change"
 	reasonRouteUnread  = "tailnet-route-unread: stopped: the routes of its network namespace could not be read; tried again within a minute"
+	reasonRouteForeign = "tailnet-route-foreign: stopped: the process Docker names for its network namespace is in another namespace on the host (Docker runs in a pid namespace of its own), so its routes could not be read; tried again within a minute"
 )
+
+// whyForeign is leavesItsGateway's why when the pid Docker gives is not in
+// the container's network namespace on the host: Docker in a pid namespace
+// of its own (nested, rootless, sysbox), whose pid is another process's
+// here. Its table would be that process's, the host's mostly.
+const whyForeign = "the process Docker names is not in its network namespace on the host"
 
 // minGatewayAPI is the first API version whose engine honours gw-priority.
 const minGatewayAPI = "1.48"
@@ -299,6 +306,11 @@ func (d *Driver) pairOff(cs []model.Container) ([]model.Container, map[string]st
 			off[c.Name] = reasonRouteUnsafe
 		case !unread[c.Name].IsZero() && now.Before(unread[c.Name]):
 			off[c.Name] = reasonRouteUnread
+			d.mu.Lock()
+			if d.routeForeign[c.Name] {
+				off[c.Name] = reasonRouteForeign
+			}
+			d.mu.Unlock()
 		}
 	}
 	for _, c := range cs {
@@ -330,6 +342,16 @@ func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, only f
 		}
 		why, unread := d.leavesItsGateway(ctx, c)
 		d.noteRoutes(c, why != "" && !unread, unread)
+		d.mu.Lock()
+		if why == whyForeign {
+			if d.routeForeign == nil {
+				d.routeForeign = map[string]bool{}
+			}
+			d.routeForeign[c.Name] = true
+		} else {
+			delete(d.routeForeign, c.Name)
+		}
+		d.mu.Unlock()
 		if why == "" {
 			continue
 		}
@@ -346,7 +368,10 @@ func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, only f
 			}
 		}
 		reason := reasonRouteUnsafe
-		if unread {
+		switch {
+		case why == whyForeign:
+			reason = reasonRouteForeign
+		case unread:
 			reason = reasonRouteUnread
 		}
 		if off == nil {
@@ -365,7 +390,9 @@ func (d *Driver) checkGateways(ctx context.Context, cs []model.Container, only f
 // told (unread), "" when every one goes there, or it does not run. The
 // routes are read from the host's proc filesystem (ProcRoot/<pid>/net),
 // never through the container, whose programs could print another table,
-// and bounded (maxRouteFile). The container is inspected again after the
+// and bounded (maxRouteFile). The pid's network namespace on the host must
+// be the one Docker's SandboxKey names (whyForeign when not: Docker in a
+// pid namespace of its own). The container is inspected again after the
 // read: one that stopped or was replaced meanwhile (its pid perhaps
 // another process's) is a table that can't be read.
 func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) (why string, unread bool) {
@@ -392,7 +419,24 @@ func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) (why s
 			}
 		}
 	}
-	dir := filepath.Join(cmp.Or(d.RouteRoot, d.ProcRoot, "/proc"), strconv.Itoa(pid), "net")
+	proc := filepath.Join(cmp.Or(d.RouteRoot, d.ProcRoot, "/proc"), strconv.Itoa(pid))
+	if d.RouteRead == nil {
+		var key string
+		if ns := r.Container.NetworkSettings; ns != nil {
+			key = ns.SandboxKey
+		}
+		if key == "" {
+			return "its network namespace could not be told", true
+		}
+		mine, err := os.Stat(filepath.Join(proc, "ns", "net"))
+		if err != nil {
+			return "its process could not be told", true
+		}
+		if docker, err := os.Stat(key); err != nil || !os.SameFile(mine, docker) {
+			return whyForeign, true
+		}
+	}
+	dir := filepath.Join(proc, "net")
 	read := func(file string) (string, error) {
 		if d.RouteRead == nil {
 			return readBounded(filepath.Join(dir, file))

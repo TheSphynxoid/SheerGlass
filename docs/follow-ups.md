@@ -2533,8 +2533,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **On a Docker in a pid namespace of its own, the tailnet pair stays off.**
   Its namespace's routes are read from the host's proc filesystem, which a
   daemon such as Docker Desktop's has no process of: the pair is stopped as
-  `tailnet-route-unread` (fail closed). Fix: read them through a helper of
-  SheerGlass's own in the daemon's pid namespace.
+  `tailnet-route-unread` (fail closed). A nested, rootless or sysbox dockerd
+  names pids of its own namespace, which the host may have as other
+  processes: the agent compares the pid's network namespace with Docker's
+  `SandboxKey` and stops the pair as `tailnet-route-foreign`. Fix: read them
+  through a helper of SheerGlass's own in the daemon's pid namespace, or the
+  routes of the `SandboxKey` namespace itself (`setns`), for nested dockerd.
 - **A route on the tailnet whose spec or fragment can't be read leaves the
   tailnet edge** only where its list can't be told. A damaged fragment keeps
   the route there (its list is the spec's), and a damaged spec or access

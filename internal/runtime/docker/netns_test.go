@@ -107,6 +107,15 @@ func nsDriver(t *testing.T, f *fakeEngine) *Driver {
 	// The holder's routes as they should be: through sg-egress, none for
 	// IPv6.
 	nsRoutes(t, d, procRoute(nsGateways["sg-egress"]), procRoute6NoDefault)
+	// Its namespace as the host has it, which Docker's SandboxKey names.
+	ns := filepath.Join(d.ProcRoot, strconv.Itoa(nsPID), "ns")
+	if err := os.MkdirAll(ns, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ns, "net"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.sandboxKey = filepath.Join(ns, "net")
 	return d
 }
 
@@ -482,6 +491,9 @@ func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
 			"00000000000000000000000000000000 00 00000000000000000000000000000000 00 fd000249000200000000000000000001 00000400 00000001 00000000 00000003     eth1\n" + procRoute6NoDefault,
 			"tailnet-route-unsafe"},
 		"routes that can't be read": {"", "", "tailnet-route-unread"},
+		// Docker in a pid namespace of its own: the pid it names is another
+		// process on the host, whose table this is (fail closed, said so).
+		"another process's namespace": {procRoute(appGW), procRoute6NoDefault, "tailnet-route-foreign"},
 		"a table too large to read": {procRoute(nsGateways["sg-egress"]) + strings.Repeat("\n", maxRouteFile), procRoute6NoDefault, "tailnet-route-unread"},
 	}
 	for name, tc := range cases {
@@ -490,6 +502,13 @@ func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
 			d := nsDriver(t, f)
 			d.RecordFile = filepath.Join(t.TempDir(), "record.json")
 			nsRoutes(t, d, tc.v4, tc.v6)
+			if tc.word == "tailnet-route-foreign" {
+				other := filepath.Join(t.TempDir(), "sandbox")
+				if err := os.WriteFile(other, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				f.sandboxKey = other
+			}
 			rep, err := d.Apply(ctx, nsPair())
 			if err != nil {
 				t.Fatal(err)
@@ -532,6 +551,9 @@ func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
 				}
 			}
 			nsRoutes(t, d, procRoute(nsGateways["sg-egress"]), procRoute6NoDefault)
+			f.mu.Lock()
+			f.sandboxKey = filepath.Join(d.ProcRoot, strconv.Itoa(nsPID), "ns", "net")
+			f.mu.Unlock()
 			a := nsPair()
 			if tc.word == "tailnet-route-unsafe" {
 				// Its networks change: it is tried again.

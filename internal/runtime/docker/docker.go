@@ -70,6 +70,9 @@ type Driver struct {
 	// and until when it is kept off (netns.go); a route that left the
 	// gateway network is kept in the record (ownRecord.RouteBlocked).
 	routeUnread map[string]time.Time
+	// routeForeign is, by name, each of routeUnread whose process, as
+	// Docker names it, is not in its network namespace on the host.
+	routeForeign map[string]bool
 	// DataRoot holds volume directories under <DataRoot>/volumes and
 	// container files under <DataRoot>/platform.
 	DataRoot string

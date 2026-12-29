@@ -2009,9 +2009,11 @@ What it needs, once:
 - outbound IPv4 from the ingress node to the control server and the DERP
   relays (HTTPS on 443, and UDP 3478 for STUN). `sg-tailnet` has IPv6 off:
   an IPv6-only control server, DERP region or host can't be used;
-- a native Docker engine: on Docker Desktop, whose containers run in a pid
-  namespace of its own, the pair stays stopped ("the node could not read the
-  routes of the tailnet's network");
+- a native Docker engine on the host: on Docker Desktop, whose containers
+  run in a pid namespace of its own, the pair stays stopped ("the node could
+  not read the routes of the tailnet's network"), and on a Docker that runs
+  in a container of its own (nested, rootless, sysbox) too, said as "Docker
+  on this node runs in a process namespace of its own";
 - a tag for the box's device, a grant that lets your people reach that tag on
   port 443 alone, and a single-use auth key for the tag, from your tailnet;
 - the operator's settings: `tailnet.auth_key`, and `tailnet.control_url` for

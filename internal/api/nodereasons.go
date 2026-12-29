@@ -194,6 +194,8 @@ var dockerReasons = []dockerReason{
 		say: said("Stopped: the tailnet's network had a way out through an app's network, so its routes are off. They are tried again when the tailnet's settings or the routes' apps change.")},
 	{name: "tailnet route unread", strength: isExact, match: re(`^tailnet-route-unread: `),
 		say: said("Stopped: the node could not read the routes of the tailnet's network, so its routes are off. The node tries again within a minute.")},
+	{name: "tailnet route foreign", strength: isExact, match: re(`^tailnet-route-foreign: `),
+		say: said("Stopped: Docker on this node runs in a process namespace of its own (nested, rootless or sysbox), so the node can't read the routes of the tailnet's network, and its routes are off. The node tries again within a minute; the tailnet routes need Docker that runs on the host itself.")},
 	{name: "update undone", strength: isExact, match: re(`the new container did not get ready after its update; the old container was started again`),
 		say: said("The new container did not get ready after its update, so the node started the old one again.")},
 	{name: "image not open to the organisation", strength: isExact, match: re(`registry login gives no access to it`),
