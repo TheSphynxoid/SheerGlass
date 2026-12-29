@@ -298,6 +298,9 @@ func (c *CLI) switchOrg(ctx context.Context, f *flags, slug string) (bool, error
 		if err := writeToken(cfg.TokenFile, res.Token); err != nil {
 			return true, err
 		}
+		// As a sign-in does: else the memory of audit logs keeps the token
+		// file on the old organisation, and the next look raises an alarm.
+		c.rememberSignIn(ctx, cfg, res.Org.ID, res.Org.Slug)
 		fmt.Fprintf(c.Stdout, "switched to %s (%s), signed in as %s until %s; token written to %s\n",
 			res.Org.Slug, res.Org.Name, res.Account, when(res.ExpiresAt), cfg.TokenFile)
 		c.otherOrgs(res)

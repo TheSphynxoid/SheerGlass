@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -1060,4 +1061,61 @@ func TestNotSignedYetIsSaidAsThat(t *testing.T) {
 			t.Errorf("status: exit %d: %s", code, h.stderr)
 		}
 	})
+}
+
+// org use that switches the sign-in on the server (POST /v1/account/org, no
+// sign-in asked) moves this computer's memory of the sign-in's organisation
+// with it: the next status is quiet, and audit verify agrees with itself; a
+// cut log is still caught after switching back.
+func TestOrgUseSwitchIsQuiet(t *testing.T) {
+	acme := newProofLog(t)
+	acme.add(t, "owner", 4)
+	early := acme.copied(t)
+	acme.add(t, "owner", 2)
+	def := newProofLog(t)
+	def.org = "o2"
+	def.add(t, "owner", 3)
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	s := serveProof(t, h, def)
+	var on string
+	h.mux.HandleFunc("POST /v1/account/org", func(w http.ResponseWriter, r *http.Request) {
+		var b api.SwitchOrgBody
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if b.Org == on {
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, api.ErrorBody{Error: "already"})
+			return
+		}
+		on = b.Org
+		id, log := "o2", def
+		if b.Org == "acme" {
+			id, log = proofOrg, acme
+		}
+		s.set(func(s *proofServer) { s.log = log })
+		writeJSON(w, api.SignInResponse{Token: ownerToken, Account: "ada", Org: api.OrgView{ID: id, Slug: b.Org}, ExpiresAt: time.Now().Add(time.Hour)})
+	})
+	quiet := func(args ...string) {
+		t.Helper()
+		h.reset()
+		if code := h.run(args...); code != 0 || strings.Contains(h.stderr.String(), "!") {
+			t.Errorf("%v: exit %d: %s", args, code, h.stderr)
+		}
+	}
+	signIn(t, h.cli, "o2", "default")
+	on = "default"
+	quiet("status")
+	for range 2 {
+		quiet("org", "use", "acme")
+		quiet("status")
+		quiet("audit", "verify")
+		quiet("org", "use", "default")
+		quiet("status")
+	}
+	quiet("org", "use", "acme")
+	s.set(func(s *proofServer) { s.log = early })
+	h.reset()
+	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "! audit log") {
+		t.Errorf("a cut log after switching back: exit %d: %s", code, h.stderr)
+	}
 }
