@@ -583,3 +583,28 @@ func TestTailnetPlatformDeterministic(t *testing.T) {
 		t.Error("a route change changes no config")
 	}
 }
+
+// On the tailnet edge a public address range never admits: a tailnet
+// address is not what a public range means (100.64.0.0/10 written for "my
+// tailnet" would let in a shared device without WhoIs). Only the tailnet
+// entries, and the route's public token entries, hold there.
+func TestTailnetEdgeTakesNoPublicRange(t *testing.T) {
+	const domain = "ops.example.net"
+	a := tailAllowOf(t, domain, spec.AllowEntry{Tailnet: true}, spec.AllowEntry{IPs: []string{"100.64.0.0/10"}},
+		spec.AllowEntry{Token: "OPS_GATE"}, spec.AllowEntry{IPs: []string{"203.0.113.0/24"}, Token: "OPS_GATE"})
+	for _, e := range a.Entries {
+		if !e.Tailnet && e.Slot < 0 {
+			t.Errorf("the tailnet edge keeps a public range: %+v", e)
+		}
+	}
+	if n := len(a.Entries); n != 3 {
+		t.Errorf("%d entries, want the tailnet entry and both token entries: %+v", n, a.Entries)
+	}
+	b, err := json.Marshal(tailnetListRoutes(Route{Domain: domain, Upstream: "sg-ops-web:80", Allow: a}, map[string]any{}, testVerifier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "remote_ip") || strings.Contains(string(b), "100.64.0.0/10") {
+		t.Errorf("sg-caddytailnet admits by a public range: %s", b)
+	}
+}

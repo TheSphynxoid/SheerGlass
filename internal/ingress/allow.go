@@ -93,8 +93,9 @@ func NewAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 }
 
 // NewTailnetAllow is the list l of the route routeID as the tailnet edge
-// (sg-caddytailnet) checks it: every entry, a tailnet entry marked Tailnet
-// (with its ranges and its token: the verifier decides it whole). nil when
+// (sg-caddytailnet) checks it: a tailnet entry marked Tailnet (with its
+// ranges and its token: the verifier decides it whole), and the public
+// token entries, never an entry of public ranges alone. nil when
 // l holds no tailnet entry: the route is not served on the tailnet.
 func NewTailnetAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 	if !slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return e.Tailnet }) {
@@ -104,7 +105,9 @@ func NewTailnetAllow(routeID string, l []spec.AllowEntry) (*Allow, error) {
 }
 
 // newAllow is l as the public edge (tailnet false: its tailnet entries
-// left out) or the tailnet edge (tailnet true: every entry) checks it.
+// left out) or the tailnet edge (tailnet true: its tailnet entries and its
+// token entries; an entry of public ranges alone is left out, as a tailnet
+// address is not what a public range means) checks it.
 func newAllow(routeID string, l []spec.AllowEntry, tailnet bool) (*Allow, error) {
 	if l == nil {
 		return nil, nil
@@ -132,7 +135,7 @@ func newAllow(routeID string, l []spec.AllowEntry, tailnet bool) (*Allow, error)
 		// The spec's own rules for each entry were checked above, on what it
 		// would print. A part is named by its place, never its value (a
 		// token's value written as its name is not repeated).
-		if e.Tailnet && !tailnet {
+		if e.Tailnet && !tailnet || tailnet && !e.Tailnet && e.Token == "" {
 			continue
 		}
 		rule := AllowRule{Slot: -1, Tailnet: e.Tailnet, Tags: slices.Clone(e.TailnetTags)}

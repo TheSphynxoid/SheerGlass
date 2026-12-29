@@ -287,7 +287,8 @@ func (r *rig) platformLabels(svc string) map[string]string {
 }
 
 // tailnetRoutes are the rig's tailnet routes: tail.example.test for the
-// tailnet alone, ips.example.test for the tailnet or a range of it.
+// tailnet alone, ips.example.test for the tailnet's devices in a range of
+// it (a public range beside it would admit nobody on the tailnet edge).
 func (r *rig) tailnetRoutes() []ingress.Route {
 	r.t.Helper()
 	route := func(domain string, l ...spec.AllowEntry) ingress.Route {
@@ -301,15 +302,15 @@ func (r *rig) tailnetRoutes() []ingress.Route {
 	}
 	return []ingress.Route{
 		route("tail.example.test", spec.AllowEntry{Tailnet: true}),
-		route("ips.example.test", spec.AllowEntry{Tailnet: true}, spec.AllowEntry{IPs: []string{tailRange}}),
+		route("ips.example.test", spec.AllowEntry{Tailnet: true, IPs: []string{tailRange}}, spec.AllowEntry{IPs: []string{tailRange}}),
 	}
 }
 
 // tailnetTable is the fake verifier's: it knows tailPeer as a device of
-// the tailnet for tail.example.test, and none for ips.example.test.
+// the tailnet for both routes, in tailRange for ips.example.test.
 var tailnetTable = fakeVerifierConf{Routes: map[string][]fakeEntry{
 	"tail.example.test": {{Tailnet: true, Peers: []string{tailPeer}}},
-	"ips.example.test":  {{Tailnet: true, Peers: []string{"100.64.200.200"}}},
+	"ips.example.test":  {{Tailnet: true, Prefixes: []string{tailRange}, Peers: []string{tailPeer}}},
 }}
 
 // tailnetAssignment is allowAssignment's (open.example.test on sg-caddy)
