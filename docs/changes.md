@@ -65,6 +65,27 @@ release you know. The whole story of a release is in
   approving one that may write needs `secrets.read` and `deploy`.
 - The web UI offers a database's **Query…** to whoever holds `db.read`, and
   its **Let it write** tick to whoever holds `secrets.read` and `deploy`.
+- An agent's held `run` or `db query` waits for the person as long as the
+  hold lasts (15 minutes), not 40 seconds: approved later than that, it
+  failed with `context deadline exceeded`, said the run "may have been
+  queued" and sent nothing. A wait that ends (refused, run out, Ctrl-C)
+  says `nothing ran`. Expect the command to wait for the person.
+- `sheerglass org use <slug>`, switching the sign-in without asking again
+  (since v0.19.0), no longer makes every later command warn that "the
+  server answers for another organisation" and `audit verify` fail (a false
+  alarm since v0.20.0): it now remembers the new organisation, as `login`
+  does. A token file that already gives the warning loses it after
+  `sheerglass login --org <slug>`.
+- The web UI offers Rotate, Delete and Set secret only to whoever holds
+  `secrets.write` on the app, and the secrets to tick in Run a command
+  only to whoever holds `secrets.read`.
+- `grants` and the Tokens page show when an agent's access was last used.
+- Messages: a command before any sign-in says to sign in (`sheerglass
+  login`, or `accept-invite`); a flag before the command (`sheerglass
+  --server URL status`) is said to go after it (exit 2), not an unknown
+  command; an agent refused the logs hears that its scopes lack
+  `logs.read`; the approval of a query names its database
+  (`` `shop/db` ``) even when the query names none.
 
 ## v0.20.5
 

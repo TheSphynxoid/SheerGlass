@@ -628,17 +628,24 @@ Create `sheerglass/cli.yaml` in your user config directory (`~/.config` on
 Linux, `%AppData%` on Windows):
 
 ```yaml
-server: http://<tailscale-ip>:7700
+server: https://<tailscale-ip>:7700
 token_file: <path-only-you-can-read>
 ```
 
-Then accept the invite from `/etc/sheerglass/invite`:
+The address is `https://`: since v0.20.0 the CLI speaks plain `http://` only
+to this machine (`localhost`, `127.0.0.1`, `[::1]`), so the box's own
+address is refused over `http://` even on the box. The private listener's
+certificate is pinned, not checked against a certificate authority: read its
+pin on the box with `sudo -u sheerglass sheerglassd tls fingerprint` (see
+"TLS on the private listener"). Then accept the invite from
+`/etc/sheerglass/invite` with that pin, which is saved in `cli.yaml`:
 
 ```sh
-sheerglass accept-invite <code>
+sheerglass accept-invite <code> --pin sha256:<64 hex>
 ```
 
-It asks for an account name and a password (twice), prints the
+It asks for an account name (`owner`, `sheerglass`, `system`, `box`,
+`anonymous`, `operator` and `root` are reserved) and a password (twice), prints the
 authenticator URI once and asks for a code from it, then signs in and
 writes a 12-hour token to `token_file`. Later, `sheerglass login` signs in
 again, and `sheerglass org use <slug>` moves that sign-in to another of your
@@ -1140,8 +1147,20 @@ fingerprint and output, is shown to whoever holds `db.read` on the app
 (`logs.read` or not); a query run as the owner, to whoever holds
 `secrets.read`; anyone else sees that it ran.
 
+`db.read` limits what a query shows, not what a deployer can do. A deployer
+can deploy code, and code the app runs reads the app's secrets (they are in
+its environment) and can print them to the logs a deployer reads: so
+"queries the database, never sees the passwords" holds against the
+`secret` commands and the Env page, not against a deployer who sets out to
+get them. Give the deployer role only to whoever may have the secrets. No
+built-in role queries without deploying (a viewer holds no `db.read`); a
+token or an agent's grant with the `db.read` scope alone does, for whoever
+holds the role.
+
 An **agent's** query is held for your approval whatever it asks, read-only or
-not. Give an agent that only reads data the `db.read` scope (`sheerglass
+not. An agent signs in (`sheerglass login --agent`) and its approvals are
+shown only through the public entry ("Agent access" below): on a box with
+the private listener alone, no agent gets this access. Give an agent that only reads data the `db.read` scope (`sheerglass
 login --agent --scope db.read`) in place of `secrets`, which would let it
 reveal every password and token of the app: the scope carries `db.read` and
 `app.read` alone, so the agent follows its own queries (`runs logs`) and
@@ -1155,8 +1174,8 @@ reveal or export of a secret is held (and needs `secrets.read`) as before.
 ## 11. Settings
 
 Platform settings are stored in the database, not in `sheerglassd.yaml`. Set
-them from the laptop with `sheerglass settings` (the UI arrives in a later
-release). A fresh install starts with every setting unset, and deploys refuse
+them from the laptop with `sheerglass settings`, or in the web UI's
+**Settings** page (`/settings`). A fresh install starts with every setting unset, and deploys refuse
 until `domain` and `registry` are set. One `set` saves one group;
 `--dry-run` shows what would change without saving it.
 

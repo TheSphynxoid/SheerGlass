@@ -217,7 +217,8 @@ These come before everything else in this guide.
   - scheduled commands, under `jobs:` (below).
 
   `sheerglass app <app>` explains every field of a deployed app's spec. An
-  example is [`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml).
+  example is `sheerglass docs example-spec`
+  ([`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml)).
   [`docs/sheerglass.schema.json`](sheerglass.schema.json) (`sheerglass docs
   spec-schema`) is a JSON Schema of the file, with each key's explanation:
   point an editor at it to check a spec before deploying. It checks the
@@ -1209,7 +1210,14 @@ at once with the reason, never held; approving one that may write needs
 ask for the `db.read` scope (`sheerglass login --agent --scope db.read`), in
 place of `secrets`, which would let it reveal every secret of the app; it
 follows its own queries with `runs show` and `runs logs`, and reads none of
-the app's logs. The SQL
+the app's logs. Agent sign-in needs the public entry (see "Agent access"):
+on a box with the private listener alone, `login --agent` is refused and
+no agent gets this access. A held query waits, and approved within the
+hold's 15 minutes it runs; a wait that ends (refused, run out, Ctrl-C)
+sent nothing and says so. `db.read` limits what a query shows, not what the
+person can do: a deployer can deploy code that reads the app's secrets
+from its environment, so the deployer role goes only to whoever may have
+them. The SQL
 waits sealed with the run's env until the node fetches it, and is then dropped:
 the run's record and the audit entry `db.query` keep only its keyed fingerprint
 (`sql_fp`; `runs show` prints `query: SQL fingerprint …`). The output is the

@@ -2484,3 +2484,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     across breaks of less than 15 minutes; a node kept busy for 90 minutes by many short applies
     raises it too. Fix: count the time a pending deployment waited, per
     deployment, once every deploy reports its own progress.
+
+## First install by an outsider (v0.20.6)
+
+- **install.md assumes LVM:** step 1's `host-setup-plan.sh` refuses a box without a volume group, and nothing says what to do there (a plain folder at `/srv/sheerglass` worked). Fix: a path for a box without LVM.
+- **No private or local quick path:** `domain` and `registry` are required before any deploy, and nothing says what to set for prebuilt public images on a box with no domain. Fix: say it in step 11, or let a deploy of images that need neither go without them.
+- **No checklist for a new organisation:** agents.md's "Organisations, members and tokens" does not say that a new organisation needs a node grant (`platform nodes grant`), the node key's approval and its own `domain` and `registry`, and before the grant `status` shows no node and no hint. Fix: the list in the docs, and a hint in `status`.
+- **The invite's hand-over is silent:** `invite` prints only the code; the invited person also needs the server's address and the certificate pin. Fix: print them beside the code (or a line saying to send them).
+- **A failed platform container is named by no command:** `platform nodes show` counts `3 failed` but no command names the container (`sg-caddy` here); the reason was in the agent's journal only. Fix: name the failed platform containers in `platform nodes show`.
