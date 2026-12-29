@@ -957,7 +957,7 @@ func queryDialog(p AppProps, i int, res ResourceRow) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			if p.Actions.CanReveal {
+			if p.Actions.CanQueryWrite {
 				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 75, "It runs as the database's owner, read-only by default, which the SQL itself can turn off. ")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err

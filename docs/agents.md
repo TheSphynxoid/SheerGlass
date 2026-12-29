@@ -1165,7 +1165,8 @@ is refused.
   deployers; since v0.20.6). Whoever also holds `secrets.read` and `deploy` runs it as the
   owner, read-only by default (`PGOPTIONS=-c default_transaction_read_only=on`),
   which its SQL can turn off, as before v0.20.6. Whoever holds `db.read`
-  without `secrets.read` (a deployer, a `db.read` token or agent) runs it,
+  without both (a deployer, a `db.read` token or agent, a `secrets` token
+  without `deploy`) runs it,
   on postgres 14 and newer, as the database's read-only role,
   `sg_read_<data>_<hash>`, which the database's owner sets up again in the
   same run before each query: no superuser or other power, a member of no

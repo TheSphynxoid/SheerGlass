@@ -285,7 +285,7 @@ templ queryDialog(p AppProps, i int, res ResourceRow) {
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<p class="modal-note">
 				psql runs the SQL in a throwaway container beside { res.Name }, and the run shows its output.
-				if p.Actions.CanReveal {
+				if p.Actions.CanQueryWrite {
 					It runs as the database's owner, read-only by default, which the SQL itself can turn off.
 				} else {
 					It runs as the database's read-only role, which reads the app's tables and changes nothing (postgres 14 and newer).
