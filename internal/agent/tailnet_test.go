@@ -454,6 +454,12 @@ func TestWhoIsFailureRefuses(t *testing.T) {
 		"not running":           func(f *fakeLocalAPI) { f.status = selfStatus("NeedsLogin", tailSuffix) },
 		"status not JSON":       func(f *fakeLocalAPI) { f.status = "Running" },
 		"status with no suffix": func(f *fakeLocalAPI) { f.status = selfStatus("Running", "") },
+		"status with no id of its own": func(f *fakeLocalAPI) {
+			f.status = strings.Replace(selfStatus("Running", tailSuffix), `"ID":"nSELF"`, `"ID":""`, 1)
+		},
+		"status with no device of its own": func(f *fakeLocalAPI) {
+			f.status = `{"BackendState":"Running","CurrentTailnet":{"MagicDNSSuffix":"` + tailSuffix + `"}}`
+		},
 	} {
 		t.Run(what, func(t *testing.T) {
 			f.set(func(f *fakeLocalAPI) {
@@ -689,38 +695,85 @@ func TestReportTellsTheTailnet(t *testing.T) {
 	}
 }
 
-// A tailscaled that doesn't answer holds at most tailnetMaxAsks of the
-// checks in flight: the next tailnet check is refused at once without
-// asking, and a token check of the public edge is answered meanwhile.
+// A tailscaled that doesn't answer holds at most tailnetMaxAsksPerRoute
+// of a route's checks, and tailnetMaxAsks of the box's, in flight: one
+// route (an organisation's) can't use up the other routes' share, and the
+// next check past either bound is answered 429 at once, without asking,
+// with a sentence of its own in the log, while a token check of the public
+// edge is answered meanwhile.
 func TestTailnetAsksAreBounded(t *testing.T) {
 	f := newFakeLocalAPI(t)
 	f.set(func(f *fakeLocalAPI) { f.whois[aliceV4.String()] = alice().json() })
-	v, _, clk := newTailnetVerifier(t, tailnetTable(), f)
+	tab := tailnetTable()
+	routes := []string{routeT}
+	for i := 1; len(routes)*tailnetMaxAsksPerRoute <= tailnetMaxAsks; i++ {
+		r := fmt.Sprintf("t%d.example.net", i)
+		tab.Routes[r] = []model.VerifyEntry{{Tailnet: true}}
+		routes = append(routes, r)
+	}
+	v, _, clk := newTailnetVerifier(t, tab, f)
+	var mu sync.Mutex
+	var logs strings.Builder
+	v.logf = func(f string, args ...any) { mu.Lock(); fmt.Fprintf(&logs, f+"\n", args...); mu.Unlock() }
+	on := func(route string) *http.Request { return tailReq(aliceV4, map[string]string{"Sg-Route": route}) }
 	wantCode(t, v, "alice", tailReq(aliceV4, nil), 200)
 	asked := make(chan string, tailnetMaxAsks+1)
 	f.set(func(f *fakeLocalAPI) { f.hang, f.asked = true, asked })
 	defer f.set(func(f *fakeLocalAPI) { f.hang, f.asked = false, nil })
 	mark := clk.Mark()
 	got := make(chan int, tailnetMaxAsks)
-	for range tailnetMaxAsks {
-		go func() { got <- code(v, tailReq(aliceV4, nil)) }()
+	held := 0
+	hold := func(route string, n int) {
+		for range n {
+			go func() { got <- code(v, on(route)) }()
+		}
+		for range n {
+			<-asked
+		}
+		held += n
 	}
-	for range tailnetMaxAsks {
-		<-asked
+	// past checks one more check past a bound: answered at once, and never
+	// asked of tailscaled.
+	past := func(what, route string) {
+		t.Helper()
+		res := make(chan int, 1)
+		go func() { res <- code(v, on(route)) }()
+		select {
+		case c := <-res:
+			if c != 429 {
+				t.Errorf("%s: %d, want 429", what, c)
+			}
+		case <-asked:
+			t.Fatalf("%s: asked tailscaled", what)
+		}
 	}
-	n := f.whoisCalls()
-	wantCode(t, v, "one more", tailReq(aliceV4, nil), 403)
-	if f.whoisCalls() != n {
-		t.Error("a check past the bound asked tailscaled")
+	hold(routeT, tailnetMaxAsksPerRoute)
+	past("one more of the route", routeT)
+	for _, r := range routes[1:] {
+		if held+tailnetMaxAsksPerRoute > tailnetMaxAsks {
+			hold(r, tailnetMaxAsks-held)
+			break
+		}
+		hold(r, tailnetMaxAsksPerRoute) // another route still asks
 	}
+	past("one more of the box", routes[len(routes)-1])
 	wantCode(t, v, "a token of the public edge", req(caddyIP, map[string]string{"Sg-Token-Authorization": "Bearer " + tokA}), 200)
 	clk.BlockUntilNew(mark, tailnetMaxAsks)
 	clk.Advance(verifyDeadline)
-	for range tailnetMaxAsks {
+	for range held {
 		if c := <-got; c != 403 {
 			t.Errorf("a check that waited for tailscaled: %d", c)
 		}
 	}
 	f.set(func(f *fakeLocalAPI) { f.hang = false })
 	wantCode(t, v, "alice, once it answers", tailReq(aliceV4, nil), 200)
+	mu.Lock()
+	out := logs.String()
+	mu.Unlock()
+	if !strings.Contains(out, "too many tailnet checks at once") {
+		t.Errorf("the log does not say the bound was reached:\n%s", out)
+	}
+	if strings.Count(out, "too many tailnet checks") != 1 {
+		t.Errorf("the bound is said more than once:\n%s", out)
+	}
 }

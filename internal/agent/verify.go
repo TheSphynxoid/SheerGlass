@@ -159,7 +159,13 @@ type Verifier struct {
 	// answers again.
 	tailnet     atomic.Pointer[tailnetSource]
 	tailnetSaid atomic.Bool
-	tailnetAsks chan struct{} // the checks asking tailscaled (tailnetMaxAsks)
+	// asks are the checks asking tailscaled now, of the box and of each
+	// route (tailnetMaxAsks, tailnetMaxAsksPerRoute), under asksMu, and
+	// busySaid whether the log said a bound was reached since none was.
+	asksMu   sync.Mutex
+	asks     int
+	asksOf   map[string]int
+	busySaid bool
 
 	// inCheck, when set, runs while a check holds its slot (tests).
 	inCheck func()
@@ -236,7 +242,7 @@ func NewVerifier(clk clock.Clock, peers PeerAddrs) *Verifier {
 		peers = noPeers{}
 	}
 	v := &Verifier{clk: clk, peers: peers, buckets: map[bucketKey]*bucket{}, slots: make(chan struct{}, verifyMaxInFlight), maxConns: verifyMaxConns,
-		tailnetAsks: make(chan struct{}, tailnetMaxAsks)}
+		asksOf: map[string]int{}}
 	v.known.Store(&peerAddrs{})
 	return v
 }
@@ -574,6 +580,9 @@ func (v *Verifier) decide(r *http.Request) int {
 	defer tc.done()
 	if st.decides(r, known, v.edge.Load(), tc) {
 		return http.StatusOK
+	}
+	if tc.limited {
+		return http.StatusTooManyRequests // too many tailnet checks at once
 	}
 	return http.StatusForbidden
 }
