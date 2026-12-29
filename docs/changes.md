@@ -86,7 +86,16 @@ release you know. The whole story of a release is in
   `tailnet.image`, `tailnet.hostname`. Changing `tailnet.control_url`
   without a new `tailnet.auth_key` in the same save is refused. The tailnet
   pair has no network of its own: it is on sg-edge and the routes' app
-  networks, so no app's pin is refused for it.
+  networks, so no app's pin is refused for it. The key is in sg-tailnet's
+  config until the device first joins; then sg-tailnet is made again
+  without it (the tailnet's routes stop for a few seconds, once, as the
+  deploy that brings the pair says). A key saved while the device is joined
+  is not sent: save one after `tailnet-needs-login`.
+- A list with a tailnet entry and no token needs the verifier as a token
+  does: its deploy is refused while `ingress.verify_port` clashes or the
+  verifier key can't be read. An agent older than v0.21.0 is never sent the
+  tailnet pair: its poll is refused (409) until its assignment is composed
+  without it.
 - A save of an operator's value (`tailnet.control_url`, `tailnet.hostname`,
   `notify.allowed_private_hosts`) names the key in the organisation's audit
   log without its value; the value is in the platform log
