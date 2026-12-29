@@ -118,8 +118,9 @@ func columnCases() map[string]columnCase {
 				"CLOUDFLARE_API_TOKEN":     // the calls to Cloudflare alone
 				return stopsNothing, ""
 			case settings.TailnetAuthKeyVault:
-				// Nothing reads it yet: the tailnet pair (Task 15) is composed
-				// with it, and its case says then what a damaged key stops.
+				// The tailnet pair alone: its routes are served on no edge,
+				// the node says tailnet-auth-key-unreadable, and every other
+				// route is composed as it was (TestTailnetNeedsAKey).
 				return stopsNothing, ""
 			}
 			return notListed, ""

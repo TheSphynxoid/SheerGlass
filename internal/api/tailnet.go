@@ -1,0 +1,815 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The tailnet pair on the ingress node (Task 15). Once some route of the
+// default organisation's apps there has a tailnet entry, the node's
+// assignment carries sg-tailnet and sg-caddytailnet (ingress.TailnetPlatform),
+// serving those routes to the box's tailnet, and the verifier's table the
+// tailnet edge's entries. When no route needs it, the pair goes and its
+// state volume stays on the node (sg-tailnetstate: the device comes back
+// without a new key). sg-caddy and sg-caddypublic are never recreated for
+// it: the one stop the pair causes is its own, for the tailnet routes
+// alone (a new image, key, control server, host name or public.dns01).
+//
+// The pair is composed only on a node that can run it: its agent says
+// tailnet=1, it has a node key (the auth key is sealed to it) and the key
+// can be read. Otherwise its routes are served on no edge and the node's
+// status says why (NodeStatus.Tailnet, WarnTailnetOff).
+
+// The words of why the ingress node runs no tailnet pair though a route
+// needs one (NodeStatus.Tailnet), and of a device that is not logged in.
+const (
+	TailnetAgentTooOld       = "tailnet-agent-too-old"
+	TailnetNoNodeKey         = "tailnet-no-node-key"
+	TailnetNoAuthKey         = "tailnet-no-auth-key"
+	TailnetAuthKeyUnreadable = "tailnet-auth-key-unreadable"
+)
+
+// tailnetLoginGrace is how long the box's device may say it needs a login
+// (needs-login, needs-machine-auth), on the server's clock, before status
+// warns of it (WarnTailnetNeedsLogin).
+const tailnetLoginGrace = 5 * time.Minute
+
+// tailnetStopNote is what a save or a deploy that makes the pair anew says:
+// its one announced stop, of the tailnet routes alone.
+const tailnetStopNote = "the box's tailnet pair (sg-tailnet and sg-caddytailnet) is made anew: the routes served on the tailnet stop for a few seconds; nothing else stops"
+
+// tailnetGoneNote is what a deploy that takes the pair away says.
+func tailnetGoneNote(host string) string {
+	return fmt.Sprintf("no route needs the tailnet now, so the box's tailnet pair was removed; the tailnet device %s stays in your tailnet; delete it there if you won't use it again", host)
+}
+
+// tailnetHostname is the device name snap gives the box's tailnet node:
+// tailnet.hostname, or sheerglass-<ingress node> as a DNS label.
+func tailnetHostname(snap *settings.Snapshot) string {
+	if snap.Tailnet.Hostname != "" {
+		return snap.Tailnet.Hostname
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower("sheerglass-" + snap.Ingress.Node) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	h := strings.Trim(b.String(), "-")
+	if len(h) > 63 {
+		h = strings.TrimRight(h[:63], "-")
+	}
+	return h
+}
+
+// tailnetEntry is the box's tailnet pair as snap, the default
+// organisation's settings, makes it for the ingress node ingID: the auth
+// key from the vault (it reaches only sg-tailnet's env, sealed to the
+// node), the control server, the device's name, the image and, when
+// public.dns01 is on with its token, DNS-01 in the managed zone that holds
+// public.hostname. word says why there is none (TailnetNoAuthKey,
+// TailnetAuthKeyUnreadable); an error is any other failure to read the
+// vault. The verifier's address is the caller's.
+func (s *Service) tailnetEntry(ctx context.Context, snap *settings.Snapshot, ingID string) (*ingress.TailnetEntry, string, error) {
+	if snap == nil || ingID == "" {
+		return nil, "", nil
+	}
+	if !snap.Tailnet.AuthKeySet {
+		return nil, TailnetNoAuthKey, nil
+	}
+	def := s.settings.DefaultOrg()
+	sys := s.systemScope(def)
+	key, err := s.vault.Resolve(ctx, sys, settings.PlatformApp, settings.TailnetAuthKeyVault)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, TailnetNoAuthKey, nil
+	case unreadable(err):
+		// A damaged key stops the pair alone: never the other routes.
+		return nil, TailnetAuthKeyUnreadable, nil
+	case err != nil:
+		return nil, "", err
+	}
+	t := &ingress.TailnetEntry{AuthKey: key, ControlURL: snap.Tailnet.ControlURL, Hostname: tailnetHostname(snap), Image: snap.Tailnet.Image}
+	if z, ok := tailnetDNS01Zone(snap); ok && snap.Public.DNS01TokenSet {
+		e, _ := settings.Lookup("public.dns01_token")
+		tok, err := s.vault.Resolve(ctx, sys, settings.PlatformApp, e.VaultName)
+		switch {
+		case err == nil:
+			t.DNS01, t.CFToken, t.DNS01Zone = true, tok, z
+		case errors.Is(err, store.ErrNotFound), unreadable(err):
+			// Caddy's internal CA instead (tailnetCAWarning says so).
+		default:
+			return nil, "", err
+		}
+	}
+	return t, "", nil
+}
+
+// tailnetDNS01Zone is the zone whose names the tailnet edge proves by
+// DNS-01 under snap (public.dns01_token's zone: the managed zone that holds
+// public.hostname), false when DNS-01 is off.
+func tailnetDNS01Zone(snap *settings.Snapshot) (string, bool) {
+	if !snap.Public.DNS01 || snap.Public.Hostname == "" {
+		return "", false
+	}
+	z, ok := zoneFor(snap.Cloudflare.Zones, snap.Public.Hostname)
+	return z.Name, ok
+}
+
+// tailnetProblem is the word of why the ingress node nodeID can't run the
+// tailnet pair, read through q, with t the pair's entry (tailnetEntry) and
+// word why there is none; "" when it can.
+func (s *Service) tailnetProblem(ctx context.Context, q *store.Store, nodeID string, t *ingress.TailnetEntry, word string) (string, error) {
+	on, err := q.NodeTailnet(ctx, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if !on {
+		return TailnetAgentTooOld, nil
+	}
+	enc, _, err := q.NodeKey(ctx, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if enc == "" {
+		return TailnetNoNodeKey, nil
+	}
+	if t == nil {
+		if word != "" {
+			return word, nil
+		}
+		return TailnetNoAuthKey, nil
+	}
+	return "", nil
+}
+
+// tailnetPart is what the tailnet edge serves on the ingress node: its
+// routes (each with its list as the tailnet edge checks it), the app
+// networks they dial, and word, why the pair can't run ("" when it can).
+type tailnetPart struct {
+	routes []ingress.Route
+	hosted []hostedRoute
+	nets   []string
+	word   string
+}
+
+// runs reports whether the pair is composed.
+func (t *tailnetPart) runs() bool { return t != nil && t.word == "" }
+
+// tailnetPartOf is the tailnet edge of hosted, the ingress node's routes:
+// those of the default organisation's apps with a tailnet list (nil when
+// there is none: no pair).
+func (s *Service) tailnetPartOf(ctx context.Context, q *store.Store, nodeID string, plat *platform, hosted []hostedRoute) (*tailnetPart, error) {
+	def := s.settings.DefaultOrg()
+	var t tailnetPart
+	for _, h := range hosted {
+		if h.org != def || h.tailnet == nil {
+			continue
+		}
+		r := h.route
+		r.Allow = h.tailnet
+		t.routes = append(t.routes, r)
+		t.hosted = append(t.hosted, h)
+		if h.network != "" && !r.Closed {
+			t.nets = append(t.nets, h.network)
+		}
+	}
+	if len(t.routes) == 0 {
+		return nil, nil
+	}
+	var entry *ingress.TailnetEntry
+	var why string
+	if plat != nil {
+		entry, why = plat.tailnet, plat.tailnetWord
+	}
+	word, err := s.tailnetProblem(ctx, q, nodeID, entry, why)
+	if err != nil {
+		return nil, err
+	}
+	t.word = word
+	return &t, nil
+}
+
+// tailnetVerifyEntries are the verifier's entries of the tailnet edge for
+// the route h, whose stored entries (its app's fragment) are es: the token
+// entries marked Tailnet that the tailnet list has (matchTailnetEntries),
+// and each tailnet entry without a token, made from the list itself. The
+// public entries the list also has come from matchEntries.
+func tailnetVerifyEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry {
+	out := matchTailnetEntries(l, es)
+	for _, r := range l.Entries {
+		if !r.Tailnet || r.Slot >= 0 {
+			continue
+		}
+		e := model.VerifyEntry{Tailnet: true, TailnetTags: slices.Clone(r.Tags)}
+		for _, p := range r.Prefixes {
+			e.Prefixes = append(e.Prefixes, p.String())
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// matchTailnetEntries are those of es marked Tailnet (never Public) that a
+// tailnet entry with a token of l, the route's list as the tailnet edge
+// checks it, has: the same token, header, ranges and tags. As matchEntries
+// for the public edge, an entry the list no longer has is left out.
+func matchTailnetEntries(l *ingress.Allow, es []model.VerifyEntry) []model.VerifyEntry {
+	var out []model.VerifyEntry
+	for _, e := range es {
+		if e.Public || !e.Tailnet || e.Bearer != (e.Header == "Authorization") {
+			continue
+		}
+		if slices.ContainsFunc(l.Entries, func(r ingress.AllowRule) bool {
+			if !r.Tailnet || r.Slot < 0 || r.Slot >= len(l.TokenHeaders) || l.TokenHeaders[r.Slot] != e.Header ||
+				r.Token != e.Secret || len(r.Prefixes) != len(e.Prefixes) || !slices.Equal(r.Tags, e.TailnetTags) {
+				return false
+			}
+			for i, p := range r.Prefixes {
+				if p.String() != e.Prefixes[i] {
+					return false
+				}
+			}
+			return true
+		}) {
+			out = append(out, model.VerifyEntry{Prefixes: slices.Clone(e.Prefixes), Header: e.Header, Bearer: e.Bearer, MAC: e.MAC,
+				Tailnet: true, TailnetTags: slices.Clone(e.TailnetTags)})
+		}
+	}
+	return out
+}
+
+// allTailnet reports whether every entry of l holds tailnet: a service
+// served on the tailnet alone, which gets no tunnel route, no CNAME and no
+// direct route (Decision 9).
+func allTailnet(l []spec.AllowEntry) bool {
+	return len(l) > 0 && !slices.ContainsFunc(l, func(e spec.AllowEntry) bool { return !e.Tailnet })
+}
+
+// publicDomains is domains(a) without the services and routes served on
+// the tailnet alone: what the tunnel and the public DNS carry.
+func publicDomains(a *spec.App) []string {
+	var out []string
+	for _, e := range ingress.ExposedDomains(a) {
+		if !allTailnet(e.List(a)) {
+			out = append(out, e.Route.Domain)
+		}
+	}
+	return out
+}
+
+// tailnetRefusal is why app a of org can't have its tailnet lists on the
+// ingress node ingID, "" when it can (or it has none): another
+// organisation's tailnet; an agent there that can't run the pair or the
+// verifier; a node without a key, to seal the auth key to; no
+// tailnet.auth_key; a tailnet_dns: public domain in no managed zone.
+func (s *Service) tailnetRefusal(ctx context.Context, q *store.Store, org string, a *spec.App, ingID string) (string, error) {
+	if a == nil || !a.UsesTailnet() {
+		return "", nil
+	}
+	if org != s.settings.DefaultOrg() {
+		return tailnetRefusedOutsideBoxOrg, nil
+	}
+	if ingID == "" {
+		return "", nil // checkExposed says there is no ingress node
+	}
+	node, err := q.NodeName(ctx, ingID)
+	if err != nil {
+		return "", err
+	}
+	v, err := q.NodeVerify(ctx, ingID)
+	if err != nil {
+		return "", err
+	}
+	tn, err := q.NodeTailnet(ctx, ingID)
+	if err != nil {
+		return "", err
+	}
+	if !v || !tn {
+		return fmt.Sprintf("app %s has a tailnet entry, and the ingress node %s runs an agent older than v0.21.0, which can't serve the tailnet; "+
+			"upgrade it (see \"Upgrading\" in docs/install.md)", a.Name, node), nil
+	}
+	if enc, _, err := q.NodeKey(ctx, ingID); err != nil {
+		return "", err
+	} else if enc == "" {
+		return fmt.Sprintf("app %s has a tailnet entry, and the ingress node %s has no node key, so the tailnet's auth key can't be sealed to it; "+
+			"its agent makes one when it starts (see \"Upgrading\" in docs/install.md)", a.Name, node), nil
+	}
+	snap, err := s.snapshot(ctx, org)
+	if err != nil {
+		return "", err
+	}
+	if !snap.Tailnet.AuthKeySet {
+		return fmt.Sprintf("app %s has a tailnet entry, and the box has no tailnet key: an operator sets tailnet.auth_key "+
+			"(a single-use, tagged key of your tailnet; see \"The tailnet\" in docs/install.md)", a.Name), nil
+	}
+	if ds := tailnetPublicDomains(a); len(ds) > 0 {
+		_, cf, err := s.boxCloudflare(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, d := range ds {
+			if _, ok := zoneFor(snap.Cloudflare.Zones, d); !ok || cf == nil {
+				return fmt.Sprintf("%s has tailnet_dns: public, and is in no managed Cloudflare zone, so its record can't be written; "+
+					"use a host in cloudflare.zones, or leave tailnet_dns out for split DNS", d), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// tailnetPublicDomains are a's domains whose service asks for its tailnet
+// address in public DNS (tailnet_dns: public), sorted.
+func tailnetPublicDomains(a *spec.App) []string {
+	var out []string
+	if a == nil {
+		return nil
+	}
+	for _, e := range ingress.ExposedDomains(a) {
+		if e.HostRoute != "" {
+			continue
+		}
+		if x := a.Services[e.Service].Expose; x != nil && x.TailnetDNS == spec.TailnetDNSPublic && allTailnet(x.Allow) {
+			out = append(out, e.Route.Domain)
+		}
+	}
+	return out
+}
+
+// tailnetMixedDomains are a's domains whose list mixes tailnet entries with
+// others and asks for no public record: devices on the tailnet reach them
+// there only with split DNS.
+func tailnetMixedDomains(a *spec.App) []string {
+	var out []string
+	for _, e := range ingress.ExposedDomains(a) {
+		l := e.List(a)
+		if slices.ContainsFunc(l, func(x spec.AllowEntry) bool { return x.Tailnet }) && !allTailnet(l) {
+			out = append(out, e.Route.Domain)
+		}
+	}
+	return out
+}
+
+// tailnetFacts is what the ingress node nodeID last told of the box's
+// tailnet device, from its stored report; nil when it told nothing.
+func (s *Service) tailnetFacts(ctx context.Context, nodeID string) *TailnetFacts {
+	body, _, err := s.st.NodeReportOf(ctx, nodeID)
+	if err != nil {
+		return nil
+	}
+	var r Report
+	if json.Unmarshal([]byte(body), &r) != nil {
+		return nil
+	}
+	return r.Tailnet
+}
+
+// tailnetAddrs are the addresses of facts, IPv4 first.
+func tailnetAddrs(facts *TailnetFacts) []netip.Addr {
+	var out []netip.Addr
+	if facts == nil {
+		return nil
+	}
+	for _, s := range []string{facts.IPv4, facts.IPv6} {
+		if a, err := netip.ParseAddr(s); err == nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// tailnetWarnings are what a deploy of a says of its tailnet lists, under
+// facts (the ingress node's last word of the device): the mixed lists that
+// need split DNS, and the domains served on the tailnet with Caddy's
+// internal CA (DNS-01 does not cover them).
+func tailnetWarnings(a *spec.App, snap *settings.Snapshot, facts *TailnetFacts) []string {
+	if a == nil || !a.UsesTailnet() {
+		return nil
+	}
+	var out []string
+	at := "the box's tailnet address (once its node reports one: sheerglass status)"
+	if addrs := tailnetAddrs(facts); len(addrs) > 0 {
+		at = addrs[0].String()
+	}
+	for _, d := range tailnetMixedDomains(a) {
+		out = append(out, fmt.Sprintf("devices on the tailnet reach %s on the tailnet only with split DNS: add it in your tailnet's DNS settings pointing at %s", d, at))
+	}
+	zone, dns01 := tailnetDNS01Zone(snap)
+	var internal []string
+	for _, e := range ingress.ExposedDomains(a) {
+		if !slices.ContainsFunc(e.List(a), func(x spec.AllowEntry) bool { return x.Tailnet }) {
+			continue
+		}
+		d := e.Route.Domain
+		if !dns01 || !snap.Public.DNS01TokenSet || d != zone && !strings.HasSuffix(d, "."+zone) {
+			internal = append(internal, d)
+		}
+	}
+	if len(internal) > 0 {
+		out = append(out, fmt.Sprintf("%s is served on the tailnet with a certificate of the box's own CA (public.dns01_token covers no zone of it): "+
+			"give the tailnet's devices that CA's root to trust (see \"The tailnet\" in docs/install.md)", strings.Join(internal, ", ")))
+	}
+	return out
+}
+
+// tailnetDNSLines are what a deploy of a, replacing prev, says of the
+// domains it gives tailnet_dns: public (an agent's hold says it too,
+// tailnetDNSRisk): each name and the tailnet address become visible in
+// public DNS.
+func tailnetDNSLines(a, prev *spec.App, facts *TailnetFacts) []string {
+	at := "the box's tailnet address"
+	if addrs := tailnetAddrs(facts); len(addrs) > 0 {
+		var ss []string
+		for _, x := range addrs {
+			ss = append(ss, x.String())
+		}
+		at = strings.Join(ss, " and ")
+	}
+	var out []string
+	was := tailnetPublicDomains(prev)
+	for _, d := range tailnetPublicDomains(a) {
+		if !slices.Contains(was, d) {
+			out = append(out, fmt.Sprintf("the name %s and the tailnet address %s become visible in public DNS", d, at))
+		}
+	}
+	return out
+}
+
+// pairHash is the config hash of sg-tailnet in the ingress node's stored
+// assignment, "" when it has none (or it can't be read).
+func (s *Service) pairHash(ctx context.Context, nodeID string) string {
+	if nodeID == "" {
+		return ""
+	}
+	b, _, err := s.st.Assignment(ctx, nodeID)
+	if err != nil {
+		return ""
+	}
+	var a model.Assignment
+	if json.Unmarshal(b, &a) != nil {
+		return ""
+	}
+	if c, ok := assignmentContainer(&a, ingress.TailnetName); ok {
+		return c.ConfigHash
+	}
+	return ""
+}
+
+// assignmentContainer is a's container called name.
+func assignmentContainer(a *model.Assignment, name string) (model.Container, bool) {
+	if i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == name }); i >= 0 {
+		return a.Containers[i], true
+	}
+	return model.Container{}, false
+}
+
+// pairChangeNotes is what a change that moved the pair's hash from before
+// to after says: its stop when it was made anew, its device when it went.
+func pairChangeNotes(before, after string, snap *settings.Snapshot) []string {
+	switch {
+	case before != "" && after == "":
+		return []string{tailnetGoneNote(tailnetHostname(snap))}
+	case before != "" && after != before:
+		return []string{tailnetStopNote}
+	}
+	return nil
+}
+
+// tailnetStopKeys are the settings whose change makes the pair anew.
+var tailnetStopKeys = []string{"tailnet.image", "tailnet.auth_key", "tailnet.control_url", "tailnet.hostname", "public.dns01", "public.dns01_token"}
+
+// tailnetSaveNote is what a save of values (cur to proposed, of org) says
+// of the pair: its stop, when the pair runs and the save changes what it is
+// made from; "" otherwise.
+func (s *Service) tailnetSaveNote(ctx context.Context, org string, values map[string]json.RawMessage, cur, proposed *settings.Snapshot) string {
+	if org != s.settings.DefaultOrg() || cur == nil || proposed == nil {
+		return ""
+	}
+	changed := false
+	for _, k := range tailnetStopKeys {
+		if _, ok := values[k]; !ok {
+			continue
+		}
+		switch k {
+		case "tailnet.auth_key", "public.dns01_token":
+			changed = true // a new secret's value changes the hash
+		case "tailnet.image":
+			changed = changed || cur.Tailnet.Image != proposed.Tailnet.Image
+		case "tailnet.control_url":
+			changed = changed || cur.Tailnet.ControlURL != proposed.Tailnet.ControlURL
+		case "tailnet.hostname":
+			changed = changed || tailnetHostname(cur) != tailnetHostname(proposed)
+		case "public.dns01":
+			changed = changed || cur.Public.DNS01 != proposed.Public.DNS01
+		}
+	}
+	if !changed {
+		return ""
+	}
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || s.pairHash(ctx, ingID) == "" {
+		return ""
+	}
+	return tailnetStopNote
+}
+
+// tailnetSeen is what the server keeps of each ingress node's tailnet
+// device between its reports, in memory: the addresses last written to
+// public DNS, and since when it says it needs a login (on the server's
+// clock).
+type tailnetSeen struct {
+	mu        sync.Mutex
+	addrs     map[string]string    // node id -> the addresses last ensured, as joined
+	retry     map[string]time.Time // node id -> no write tried again before then (a failed one)
+	needLogin map[string]time.Time // node id -> since when
+}
+
+// tailnetRecordRetry is how long after a failed write of the tailnet's
+// public records the node's reports try again: a record SheerGlass does
+// not manage, or Cloudflare refusing, is not asked of at every report.
+const tailnetRecordRetry = 10 * time.Minute
+
+// noteTailnetReport takes what node nodeID's report told of the device,
+// after the report's transaction: a login it needs is timed, and an
+// address that changed has the tailnet_dns: public records written again
+// (ensureTailnetRecords).
+func (s *Service) noteTailnetReport(ctx context.Context, nodeID string, facts *TailnetFacts) {
+	t := &s.tailnet
+	t.mu.Lock()
+	if facts != nil && (facts.State == "needs-login" || facts.State == "needs-machine-auth") {
+		if t.needLogin == nil {
+			t.needLogin = map[string]time.Time{}
+		}
+		if _, ok := t.needLogin[nodeID]; !ok {
+			t.needLogin[nodeID] = s.now()
+		}
+	} else {
+		delete(t.needLogin, nodeID)
+	}
+	addrs := tailnetAddrs(facts)
+	key := fmt.Sprint(addrs)
+	moved := len(addrs) > 0 && t.addrs[nodeID] != key && !s.now().Before(t.retry[nodeID])
+	t.mu.Unlock()
+	if !moved {
+		return
+	}
+	ok := s.ensureTailnetRecords(ctx, nodeID, facts)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.addrs == nil {
+		t.addrs, t.retry = map[string]string{}, map[string]time.Time{}
+	}
+	if ok {
+		t.addrs[nodeID] = key
+		delete(t.retry, nodeID)
+	} else {
+		t.retry[nodeID] = s.now().Add(tailnetRecordRetry)
+	}
+}
+
+// needsLoginSince is since when the ingress node's device has said it
+// needs a login; false when it does not.
+func (s *Service) needsLoginSince(nodeID string) (time.Time, bool) {
+	s.tailnet.mu.Lock()
+	defer s.tailnet.mu.Unlock()
+	t, ok := s.tailnet.needLogin[nodeID]
+	return t, ok
+}
+
+// ensureTailnetRecords writes, for every service of the default
+// organisation's apps on the ingress node nodeID whose tailnet_dns is
+// public, its DNS-only address records of facts in the managed zone
+// (EnsureAddresses), each audited dns.change in the default organisation's
+// log. It runs outside any transaction (after a report's, or a deploy's
+// commit) and never fails: what goes wrong is audited and logged. It
+// reports whether every record was written.
+func (s *Service) ensureTailnetRecords(ctx context.Context, nodeID string, facts *TailnetFacts) bool {
+	addrs := tailnetAddrs(facts)
+	if len(addrs) == 0 {
+		return false
+	}
+	snap, cf, err := s.boxCloudflare(ctx)
+	if err != nil || cf == nil {
+		return err == nil
+	}
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID != nodeID {
+		return err == nil
+	}
+	def := s.settings.DefaultOrg()
+	routes, err := nodeRoutes(ctx, s.st, s.systemScope(def), nodeID, "")
+	if err != nil {
+		log.Printf("sheerglassd: api: the tailnet's public records on %s: %v", nodeID, err)
+		return false
+	}
+	ok := true
+	for _, d := range tailnetDNSDomains(routes) {
+		ok = s.ensureTailnetRecord(ctx, cf, snap, d, addrs, nil) == "" && ok
+	}
+	return ok
+}
+
+// tailnetDNSDomains are the domains of routes whose service asks for a
+// public record of the tailnet address.
+func tailnetDNSDomains(routes []hostedRoute) []string {
+	var out []string
+	for _, r := range routes {
+		if r.tailnetDNS && !slices.Contains(out, r.route.Domain) {
+			out = append(out, r.route.Domain)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ensureTailnetRecord writes d's tailnet address records through cf, in
+// the managed zone that holds it, audited dns.change (with extra, a
+// deploy's app and deployment, besides) in the default organisation's
+// log; it returns the warning of what went wrong, "" when they are there.
+func (s *Service) ensureTailnetRecord(ctx context.Context, cf ingress.Cloudflare, snap *settings.Snapshot, d string, addrs []netip.Addr, extra map[string]any) string {
+	def := s.settings.DefaultOrg()
+	audit := func(outcome string, cause error) {
+		data := map[string]any{"host": d, "action": "tailnet addresses", "outcome": outcome}
+		for k, v := range extra {
+			data[k] = v
+		}
+		if cause != nil {
+			data["error"] = cause.Error()
+		}
+		if err := s.auditSystem(ctx, def, "dns.change", d, data); err != nil {
+			log.Printf("sheerglassd: api: audit dns.change %s: %v", d, err)
+		}
+	}
+	z, ok := zoneFor(snap.Cloudflare.Zones, d)
+	if !ok {
+		audit("refused", errors.New("no managed zone holds this host"))
+		return fmt.Sprintf("dns %s: no managed zone holds this host (cloudflare.zones); its tailnet address was not written", d)
+	}
+	err := cf.EnsureAddresses(ingress.WithoutAudit(ctx), z.ID, d, addrs)
+	switch {
+	case err == nil:
+		audit("done", nil)
+		return ""
+	case errors.Is(err, ingress.ErrNotOurs):
+		audit("refused", err)
+		return fmt.Sprintf("dns %s: a record exists that is not managed by SheerGlass; it was left unchanged, and the tailnet address was not written", d)
+	default:
+		audit("failed", err)
+		log.Printf("sheerglassd: api: tailnet address records of %s: %v", d, err)
+		return fmt.Sprintf("dns %s: its tailnet address could not be written (see the server log); the node's reports try again within 10 minutes", d)
+	}
+}
+
+// publishTailnet is what a deploy of app (its spec a, replacing prev) does
+// with the tailnet's public records once committed: each tailnet_dns:
+// public domain gets the address the ingress node reported (none yet: its
+// report writes it), and each such domain prev had that a no longer has
+// loses its records (DeleteAddresses). It returns the warnings.
+func (s *Service) publishTailnet(ctx context.Context, app, depID, ingID string, a, prev *spec.App) []string {
+	want := tailnetPublicDomains(a)
+	var drop []string
+	for _, d := range tailnetPublicDomains(prev) {
+		if !slices.Contains(want, d) {
+			drop = append(drop, d)
+		}
+	}
+	if len(want)+len(drop) == 0 {
+		return nil
+	}
+	snap, cf, err := s.boxCloudflare(ctx)
+	if err != nil {
+		log.Printf("sheerglassd: api: the tailnet's public records of %s: %v", app, err)
+		return []string{"tailnet DNS: internal error (see the server log)"}
+	}
+	if cf == nil {
+		return nil // refused at deploy (tailnetRefusal)
+	}
+	extra := map[string]any{"app": app, "deployment": depID}
+	var warnings []string
+	if addrs := tailnetAddrs(s.tailnetFacts(ctx, ingID)); len(addrs) > 0 {
+		for _, d := range want {
+			if w := s.ensureTailnetRecord(ctx, cf, snap, d, addrs, extra); w != "" {
+				warnings = append(warnings, w)
+			}
+		}
+	}
+	def := s.settings.DefaultOrg()
+	for _, d := range drop {
+		z, ok := zoneFor(snap.Cloudflare.Zones, d)
+		if !ok {
+			continue
+		}
+		data := map[string]any{"host": d, "action": "tailnet addresses removed", "outcome": "done", "app": app, "deployment": depID}
+		if err := cf.DeleteAddresses(ingress.WithoutAudit(ctx), z.ID, d); err != nil {
+			data["outcome"], data["error"] = "failed", err.Error()
+			log.Printf("sheerglassd: api: delete the tailnet address records of %s: %v", d, err)
+			warnings = append(warnings, fmt.Sprintf("dns %s: its tailnet address records could not be removed (see the server log)", d))
+		}
+		if err := s.auditSystem(ctx, def, "dns.change", d, data); err != nil {
+			log.Printf("sheerglassd: api: audit dns.change %s: %v", d, err)
+		}
+	}
+	return warnings
+}
+
+// tailnetNodeWarnings are status's tailnet warnings for the default
+// organisation's readers whose apps use the tailnet on the ingress node
+// ingID (named node): why the pair does not run (WarnTailnetOff), and a
+// device that has needed a login for tailnetLoginGrace (WarnTailnetNeedsLogin).
+// word is the first's (NodeStatus.Tailnet).
+func (s *Service) tailnetNodeWarnings(ctx context.Context, ingID, node string) (word string, out []Warning, err error) {
+	entry, why, err := s.tailnetEntry(ctx, s.boxSnapshotOrNil(ctx), ingID)
+	if err != nil {
+		return "", nil, err
+	}
+	if word, err = s.tailnetProblem(ctx, s.st, ingID, entry, why); err != nil {
+		return "", nil, err
+	}
+	if word != "" {
+		out = append(out, Warning{Kind: WarnTailnetOff, Key: node, Message: tailnetOffMessage(word, node)})
+	}
+	if since, ok := s.needsLoginSince(ingID); ok && s.now().Sub(since) >= tailnetLoginGrace {
+		out = append(out, Warning{Kind: WarnTailnetNeedsLogin, Key: node, Message: fmt.Sprintf(
+			"the box's tailnet device on %s has needed a login since %s (%s): its routes on the tailnet answer nobody; "+
+				"give it a new single-use key in tailnet.auth_key, or approve it in your tailnet's admin", node, since.UTC().Format(time.RFC3339), WarnTailnetNeedsLogin)})
+	}
+	return word, out, nil
+}
+
+// boxSnapshotOrNil is the default organisation's settings, nil when they
+// can't be read.
+func (s *Service) boxSnapshotOrNil(ctx context.Context) *settings.Snapshot {
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		return nil
+	}
+	return snap
+}
+
+// tailnetOffMessage is WarnTailnetOff's message for word on node.
+func tailnetOffMessage(word, node string) string {
+	what := map[string]string{
+		TailnetAgentTooOld:       "its agent is older than v0.21.0; upgrade it (see \"Upgrading\" in docs/install.md)",
+		TailnetNoNodeKey:         "it has no node key to seal the tailnet's key to; its agent makes one when it starts",
+		TailnetNoAuthKey:         "the box has no tailnet key; an operator sets tailnet.auth_key",
+		TailnetAuthKeyUnreadable: "the tailnet's key (tailnet.auth_key) can't be read; an operator saves a new one",
+	}[word]
+	return fmt.Sprintf("the routes with a tailnet entry are served on no edge, as the ingress node %s can't run the tailnet pair (%s): %s", node, word, what)
+}
+
+// appsUseTailnet reports whether some app of sc on the ingress node has a
+// tailnet list (its latest spec, with its overrides).
+func appsUseTailnet(ctx context.Context, sc *store.Scoped) (bool, error) {
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, app := range apps {
+		raw, _, err := sc.LatestSpec(ctx, app.Name)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			continue // its own warnings say so
+		}
+		a, err := listsAside(effectiveSpec(ctx, sc, app.Name, raw))
+		if err == nil && a.UsesTailnet() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hostedTailnet is the tailnet edge's list of an exposure e of a, nil when
+// it holds no tailnet entry (or can't be built: the public edge closes the
+// route then too), and whether its service asks for a public record of
+// the tailnet address.
+func hostedTailnet(a *spec.App, e ingress.Exposed) (*ingress.Allow, bool) {
+	l, err := ingress.NewTailnetAllow(e.Route.Domain, e.List(a))
+	if err != nil {
+		return nil, false
+	}
+	dns := false
+	if e.HostRoute == "" {
+		if x := a.Services[e.Service].Expose; x != nil && x.TailnetDNS == spec.TailnetDNSPublic && allTailnet(x.Allow) {
+			dns = true
+		}
+	}
+	return l, dns
+}

@@ -2335,6 +2335,10 @@
           "sealing": {
             "description": "Sealing says the node has a public key, so secrets bound for it are sealed to it; false means they would travel in plaintext.",
             "type": "boolean"
+          },
+          "tailnet": {
+            "description": "Tailnet is, on the box's ingress node when the reader's apps have a list with a tailnet entry there, why those routes are served on no edge: tailnet-agent-too-old, tailnet-no-node-key, tailnet-no-auth-key or tailnet-auth-key-unreadable. Empty otherwise (WarnTailnetOff says what to do).",
+            "type": "string"
           }
         },
         "type": "object"
@@ -8969,6 +8973,14 @@
             "description": "1: the agent runs the verifier, which checks the tokens of an expose.allow list.",
             "in": "query",
             "name": "verify",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1: the agent decides a tailnet entry by WhoIs on sg-tailnet and applies what the tailnet pair needs.",
+            "in": "query",
+            "name": "tailnet",
             "schema": {
               "type": "string"
             }

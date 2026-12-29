@@ -627,7 +627,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	// with an operator's approval.
 	access, routes := deployAccess(pl.prev, next, pl.served)
 	closed, addedRoutes, opened := accessLines(access, routes)
-	opened = slices.Concat(addedRoutes, fewLines(opened, "opening"), keptRoutes(next, routes))
+	opened = slices.Concat(addedRoutes, fewLines(opened, "opening"), s.tailnetDNSRisk(ctx, pl.prev, next), keptRoutes(next, routes))
 
 	// What is new or changes. Code that runs and data it reaches: a job
 	// added or changed (it runs with its secrets, free of approval once
@@ -2030,4 +2030,29 @@ func saveSettingsRule(ctx context.Context, s *Service, a Actor, req HeldRequest)
 		r.Summary = "change the settings " + fewNames(all)
 	}
 	return r, nil
+}
+
+// tailnetDNSRisk are the lines of a deploy that gives a service
+// tailnet_dns: public it did not have (prev to next): its name and the box's
+// tailnet address become visible in public DNS, which a person approves.
+func (s *Service) tailnetDNSRisk(ctx context.Context, prev, next *spec.App) []string {
+	was := tailnetPublicDomains(prev)
+	var out []string
+	for _, d := range tailnetPublicDomains(next) {
+		if slices.Contains(was, d) {
+			continue
+		}
+		at := "the box's tailnet address"
+		if _, ing, err := s.boxIngress(ctx, s.st); err == nil {
+			if addrs := tailnetAddrs(s.tailnetFacts(ctx, ing)); len(addrs) > 0 {
+				var ss []string
+				for _, x := range addrs {
+					ss = append(ss, code(x.String()))
+				}
+				at = "the tailnet address " + strings.Join(ss, " and ")
+			}
+		}
+		out = append(out, fmt.Sprintf("the name %s and %s become visible in public DNS", codeHost(d), at))
+	}
+	return out
 }

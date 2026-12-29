@@ -1461,6 +1461,49 @@ Without it every request to a gated service is refused with 403, never let
 through. The verifier answers only the ingress proxies' addresses, and holds
 keyed hashes of the tokens, never a token.
 
+**The tailnet.** A list entry with `tailnet: true` lets in the devices of the
+box's own tailnet (Tailscale's, or a Headscale server's at
+`tailnet.control_url`), and with `tailnet_tags` only those tagged so. Only the
+default organisation's apps may have one. Once one of its routes on the
+ingress node has such an entry, that node runs the tailnet pair: `sg-tailnet`,
+the box's device in the tailnet (named `tailnet.hostname`, by default
+`sheerglass-<node name>`), and `sg-caddytailnet` in its network namespace,
+which serves those routes to the tailnet alone. The verifier asks
+`sg-tailnet`'s tailscaled who each device is, and admits only a member of
+the tailnet (never a shared device or one of another tailnet). One
+organisation's routes have at most 8 such questions under way at once, of 16
+for the box: the bound is shared by the box.
+
+It needs an ingress node whose agent is v0.21.0 or later, with its node key,
+and an operator's `tailnet.auth_key`: a tagged, pre-approved, single-use key
+made in your tailnet's admin (or `headscale preauthkeys create --tags
+tag:<name>`), whose tag your tailnet's policy lets your people reach on port
+443 alone. A deploy is refused without them, with the reason. If the node
+can't run the pair later (its agent rolled back, the key can't be read),
+those routes are served on no edge, never open, and `sheerglass status`
+warns `tailnet-off` with the reason in parentheses; the other routes go on.
+A device that has needed a login for five minutes (a used or expired key)
+is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or
+approve the device in the admin.
+
+A service whose every entry holds `tailnet` gets no tunnel route and no
+public DNS record. Devices on the tailnet find its name with split DNS:
+in your tailnet's DNS settings, point the domain at the box's tailnet
+address (the deploy names it once the node has reported it). Or give the
+service `tailnet_dns: public`: SheerGlass then writes DNS-only A and AAAA
+records of that address in the domain's managed Cloudflare zone, tagged as
+its own, and removes them when the service no longer asks; the name and the
+tailnet address are then visible to anybody. With `public.dns01` on and its
+token, the tailnet's names in `public.hostname`'s zone get certificates by
+DNS-01; any other is served with a certificate of Caddy's own CA, whose root
+the tailnet's devices must trust.
+
+Changing `tailnet.image`, `tailnet.auth_key`, `tailnet.control_url`,
+`tailnet.hostname` or `public.dns01` while the pair runs makes the pair
+anew: the tailnet's routes stop for a few seconds, and nothing else does.
+When no route needs the tailnet any more, the pair is removed and its
+volumes stay; its device stays in your tailnet until you delete it there.
+
 **A route to the host.** An app's `routes` entry sends a domain to a port of
 the ingress node's host, for something SheerGlass doesn't run, such as a
 backoffice:
@@ -4920,6 +4963,13 @@ With Cloudflare on, remove in its dashboard, by hand: the DNS records with the
 comment `managed-by: sheerglass`, the tunnel `sheerglass-<node name>`, and the
 API tokens you made for SheerGlass.
 
+With a route on the tailnet, the ingress node ran the tailnet pair,
+`sg-tailnet` and `sg-caddytailnet`: the commands above stopped and removed them
+with the others. Its device (`tailnet.hostname`, by default
+`sheerglass-<node name>`) stays in your tailnet: delete it in your tailnet's
+admin (Tailscale's or Headscale's), and the auth key you made for it if it can
+still be used.
+
 **4. Remove the programs.** The data, the configuration and the keys stay.
 
 ```sh
@@ -4969,6 +5019,12 @@ userdel sheerglass
 ls /srv/sheerglass/volumes/*/                                     # what goes
 rm -rf /srv/sheerglass/volumes
 ```
+
+This also deletes the tailnet pair's volumes, under
+`/srv/sheerglass/volumes/<organisation id>/_platform/`: `sg-tailnetstate`
+(`tailnetstate`, the device's identity in the tailnet), `sg-tailnetrun`
+(`tailnetrun`) and `sg-tailnetcerts` (`tailnetcerts`, the tailnet edge's
+certificates).
 
 *The backups on the box:*
 

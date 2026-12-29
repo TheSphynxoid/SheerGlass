@@ -358,9 +358,14 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 			return nil, err
 		}
 	}
+	tail, tailWord, err := s.tailnetEntry(ctx, snap, ingNode)
+	if err != nil {
+		return nil, err
+	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
 		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct, snap: snap,
-		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey, verifyKeyState: keyState}, nil
+		box: box, reaches: s.selfReaches(ctx, snap), verifyKey: verifyKey, verifyKeyState: keyState,
+		tailnet: tail, tailnetWord: tailWord}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones
@@ -688,11 +693,17 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			}
 			return nil
 		}
-		vt, verifier, err := s.nodeVerifier(ctx, tx, node, plat, hosted, fragOf)
+		// The tailnet edge serves the default organisation's routes with a
+		// tailnet entry, through the tailnet pair (tailnet.go).
+		tail, err := s.tailnetPartOf(ctx, tx, nodeID, plat, hosted)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := plat.add(hosted, rolling, verifier, out); err != nil {
+		vt, verifier, err := s.nodeVerifier(ctx, tx, node, plat, hosted, tail, fragOf)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := plat.add(hosted, rolling, verifier, tail, out); err != nil {
 			return nil, nil, err
 		}
 		if vt != nil {

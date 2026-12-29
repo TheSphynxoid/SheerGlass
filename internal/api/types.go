@@ -444,6 +444,12 @@ type NodeStatus struct {
 	// change to what its verifier admits committed and is not composed into
 	// its assignment yet. Its next poll tries again (WarnGatePending).
 	GatePending bool `json:"gate_pending,omitempty"`
+	// Tailnet is, on the box's ingress node when the reader's apps have a
+	// list with a tailnet entry there, why those routes are served on no
+	// edge: tailnet-agent-too-old, tailnet-no-node-key,
+	// tailnet-no-auth-key or tailnet-auth-key-unreadable. Empty otherwise
+	// (WarnTailnetOff says what to do).
+	Tailnet string `json:"tailnet,omitempty"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -664,6 +670,16 @@ const (
 	// until a person sets the list again or clears it. Message names the
 	// service, the word (access-unreadable) in parentheses and what to do.
 	WarnAccessUnreadable = "access-unreadable"
+	// WarnTailnetOff: the routes of the reader's apps with a tailnet entry
+	// are served on no edge, as the ingress node (Key) can't run the
+	// tailnet pair. Message names the word (NodeStatus.Tailnet) in
+	// parentheses and what to do.
+	WarnTailnetOff = "tailnet-off"
+	// WarnTailnetNeedsLogin: the box's tailnet device on the ingress node
+	// (Key) has said it needs a login (needs-login, needs-machine-auth) for
+	// five minutes or more: its routes on the tailnet answer nobody.
+	// Message names tailnet.auth_key.
+	WarnTailnetNeedsLogin = "tailnet-needs-login"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

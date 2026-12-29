@@ -366,7 +366,21 @@ func markPublic(t *model.VerifyTable) {
 // has.
 func (s *Service) putGateEntries(ctx context.Context, sc *store.Scoped, app string, a *spec.App, ingID string, frags map[string]*model.Assignment) ([]byte, error) {
 	if len(gateTokens(a)) == 0 {
-		return nil, nil // a tailnet entry without a token has no secret to keep
+		// A tailnet entry without a token has no secret to keep, but the
+		// verifier decides it, and its table goes with a key: made here when
+		// there is none yet (one that can't be read is never made again).
+		if a.UsesTailnet() && ingID != "" {
+			if _, state, err := s.verifierKeyState(ctx, ingID); err != nil {
+				return nil, err
+			} else if state == GateKeyMissing {
+				key, err := s.verifierKey(ctx, ingID)
+				if err != nil {
+					return nil, err
+				}
+				clear(key)
+			}
+		}
+		return nil, nil
 	}
 	f := frags[ingID]
 	if f == nil {
@@ -415,6 +429,11 @@ func (s *Service) gateKeyChanged(ctx context.Context, tx *store.Store, nodeID st
 func (s *Service) allowRefusal(ctx context.Context, tx *store.Store, sc *store.Scoped, a *spec.App, ingID string) (string, error) {
 	if msg := tailnetDNSRefusal(a); msg != "" {
 		return msg, nil
+	}
+	// A tailnet list needs the pair: an agent that runs it, a node key and
+	// the box's tailnet key (tailnet.go).
+	if msg, err := s.tailnetRefusal(ctx, tx, sc.Org(), a, ingID); err != nil || msg != "" {
+		return msg, err
 	}
 	toks := gateTokens(a)
 	if len(toks) == 0 || ingID == "" {
@@ -507,14 +526,26 @@ func (s *Service) checkVerifyPortSave(values map[string]json.RawMessage, conf co
 // routes it serves, and only those its route's list has (matchEntries).
 // Peers are filled in by the caller, once the platform's containers are
 // there.
-func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store.NodeScoped, plat *platform, hosted []hostedRoute, fragOf func(org, app string) *model.Assignment) (*model.VerifyTable, string, error) {
-	var need []hostedRoute
+//
+// When the tailnet pair runs (tail), the routes it serves have the tailnet
+// edge's entries too (tailnetVerifyEntries), and the table names each
+// route's organisation (VerifyTable.Orgs), which the verifier bounds the
+// tailnet checks of.
+func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store.NodeScoped, plat *platform, hosted []hostedRoute, tail *tailnetPart, fragOf func(org, app string) *model.Assignment) (*model.VerifyTable, string, error) {
+	var need, tailNeed []hostedRoute
 	for _, h := range hosted {
 		if !h.route.Closed && h.route.Allow.NeedsVerifier() {
 			need = append(need, h)
 		}
 	}
-	if len(need) == 0 {
+	if tail.runs() {
+		for _, h := range tail.hosted {
+			if !h.route.Closed && h.tailnet.NeedsVerifier() {
+				tailNeed = append(tailNeed, h)
+			}
+		}
+	}
+	if len(need)+len(tailNeed) == 0 {
 		return nil, "", nil
 	}
 	nodeID := node.Node()
@@ -535,15 +566,33 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		return nil, "", nil
 	}
 	t := &model.VerifyTable{Port: plat.conf.VerifyPort, Key: hex.EncodeToString(plat.verifyKey), Routes: map[string][]model.VerifyEntry{}}
+	add := func(h hostedRoute, es []model.VerifyEntry) {
+		if len(es) == 0 {
+			return
+		}
+		t.Routes[h.route.Domain] = append(t.Routes[h.route.Domain], es...)
+		if t.Orgs == nil {
+			t.Orgs = map[string]string{}
+		}
+		t.Orgs[h.route.Domain] = h.org
+	}
 	for _, h := range need {
 		f := fragOf(h.org, h.app)
 		if f == nil || f.Verify == nil {
 			continue
 		}
 		markPublic(f.Verify)
-		if es := matchEntries(h.route.Allow, f.Verify.Routes[h.route.Domain]); len(es) > 0 {
-			t.Routes[h.route.Domain] = es
+		add(h, matchEntries(h.route.Allow, f.Verify.Routes[h.route.Domain]))
+	}
+	for _, h := range tailNeed {
+		var stored []model.VerifyEntry
+		if f := fragOf(h.org, h.app); f != nil && f.Verify != nil {
+			markPublic(f.Verify)
+			stored = f.Verify.Routes[h.route.Domain]
 		}
+		// The list's public token entries (in the public edge's, above)
+		// hold on the tailnet edge too: they are the same route's.
+		add(h, tailnetVerifyEntries(h.tailnet, stored))
 	}
 	a, b, two, err := ingress.ConnectorAddresses(plat.conf.EdgeSubnet)
 	if err != nil {

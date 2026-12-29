@@ -68,6 +68,10 @@ type platform struct {
 	// then the fixed 403. verifyKeyState says which (verifierKeyState).
 	verifyKey      []byte
 	verifyKeyState string
+	// tailnet is the box's tailnet pair as the settings make it
+	// (tailnetEntry), nil when it can't be: tailnetWord says why.
+	tailnet     *ingress.TailnetEntry
+	tailnetWord string
 }
 
 // selfReaches is what the control plane reaches beyond the box under
@@ -188,13 +192,23 @@ func ingressNodeID(snap *settings.Snapshot, nodes []store.Node) string {
 // host, which joins none). host is the name of a route to the ingress host
 // (spec.App.Routes), "" for a service's; closed is the word of why such a
 // route is closed (hostroutes.go), "" when it is served.
+//
+// tailnet is the route's list as the tailnet edge checks it
+// (ingress.NewTailnetAllow), nil when it is not served on the tailnet (no
+// tailnet entry, or a route carried from the node's assignment, whose
+// tailnet list can't be told: never served there); allTailnet says every
+// entry of its list holds tailnet (no tunnel, CNAME or direct route), and
+// tailnetDNS that its service asks for the tailnet address in public DNS.
 type hostedRoute struct {
-	org     string
-	app     string
-	route   ingress.Route
-	network string
-	host    string
-	closed  string
+	org        string
+	app        string
+	route      ingress.Route
+	network    string
+	host       string
+	closed     string
+	tailnet    *ingress.Allow
+	allTailnet bool
+	tailnetDNS bool
 }
 
 // nodeRoutes lists the routes of every app of all's organisation with a
@@ -352,7 +366,9 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			if fb := fallback[e.Service]; fb != "" {
 				e.Route.Fallback = fb + e.Route.Upstream[strings.LastIndex(e.Route.Upstream, ":"):]
 			}
-			out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0]})
+			h := hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0], allTailnet: allTailnet(e.List(a))}
+			h.tailnet, h.tailnetDNS = hostedTailnet(a, e)
+			out = append(out, h)
 		}
 		for _, sn := range unreadAcc {
 			hs, err := carriedServiceRoute(ctx, st, all, app, nodeID, &f, a, sn)
@@ -377,7 +393,10 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 // sg-caddy trusts sg-caddypublic, whatever names it serves, and marks a
 // client on the box (the app networks' ranges in a, sg-edge's and
 // Docker's pools).
-func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *model.Assignment) error {
+//
+// tail is the tailnet edge's routes (tailnetPartOf): when it runs, the
+// tailnet pair joins the assignment, asking the verifier at verifier too.
+func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, tail *tailnetPart, a *model.Assignment) error {
 	org := p.org
 	var routes []ingress.Route
 	var nets []string
@@ -401,6 +420,16 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, verifier string, a *m
 		}
 		a.Containers = append(a.Containers, c)
 		a.Volumes = append(a.Volumes, v)
+	}
+	if tail.runs() && p.tailnet != nil {
+		t := *p.tailnet
+		t.Verifier = verifier
+		cs, vs, err := ingress.TailnetPlatform(org, p.deployment, t, tail.routes, tail.nets, p.conf.CaddyImage)
+		if err != nil {
+			return err
+		}
+		a.Containers = append(a.Containers, cs...)
+		a.Volumes = append(a.Volumes, vs...)
 	}
 	return nil
 }
@@ -574,6 +603,9 @@ func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]
 			}
 		}
 		for _, r := range routes {
+			if r.allTailnet {
+				continue // served on the tailnet alone: no tunnel route
+			}
 			h := hostname.Canonical(r.route.Domain)
 			if r.org == def || slices.ContainsFunc(assigned, func(a store.HostAssignment) bool { return store.HostCovers(a, h) }) {
 				hosts = append(hosts, h)

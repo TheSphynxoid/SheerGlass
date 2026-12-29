@@ -519,6 +519,31 @@ func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) e
 	return nil
 }
 
+// noteTailnet stores whether nodeID's agent said it can run the tailnet
+// pair (on), as noteVerify does the verify flag: a change audits
+// node.tailnet (as actor) and recomposes the node, so an ingress node
+// whose routes need the pair gains it (or, for an agent rolled back, loses
+// it, and those routes are served on no edge), under a raised generation;
+// the flag is put back when that recompose fails. A poll that changes
+// nothing only reads.
+func (s *Server) noteTailnet(ctx context.Context, nodeID, actor string, on bool) error {
+	changed, err := s.st.SetNodeTailnet(ctx, nodeID, on)
+	if err != nil || !changed {
+		return err
+	}
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+		if _, rerr := s.st.SetNodeTailnet(ctx, nodeID, !on); rerr != nil {
+			log.Printf("sheerglassd: api: node %s: restoring its tailnet flag: %v", nodeID, rerr)
+		}
+		return err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.tailnet",
+		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
+		log.Printf("sheerglassd: api: node %s: audit node.tailnet (on=%v): %v", nodeID, on, err)
+	}
+	return nil
+}
+
 // noteVerify stores whether nodeID's agent said it runs the verifier (on),
 // as noteRolling does the rolling flag: a change audits node.verify (as
 // actor) and recomposes the node, so an ingress node gains the verifier's

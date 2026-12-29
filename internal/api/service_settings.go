@@ -220,6 +220,12 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		return SettingsResult{}, err
 	}
 	res.Effects, res.Warnings = out.effects, out.warnings
+	// The tailnet pair made anew is its one stop, of the tailnet routes
+	// alone (tailnet.go).
+	pairNote := s.tailnetSaveNote(ctx, a.Org, req.Values, cur, proposed)
+	if pairNote != "" {
+		res.Warnings = append(res.Warnings, pairNote)
+	}
 	if len(res.Stops) > 0 && dryRun {
 		res.Warnings = append(res.Warnings, stopsText(res.Stops))
 	}
@@ -298,6 +304,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	})
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
+	}
+	if ran && pairNote != "" && !slices.Contains(res.Warnings, pairNote) {
+		res.Warnings = append(res.Warnings, pairNote)
 	}
 	if err := s.auditOperatorValues(ctx, a, g, changes); err != nil {
 		// The save is committed; its own entry names the keys.

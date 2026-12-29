@@ -1,0 +1,512 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// testTailnetKey is the box's tailnet auth key in these tests.
+const testTailnetKey = "tskey-auth-k3yForTheTailnetPair0123456789"
+
+// tailnetReady makes f's ingress node one that can run the tailnet pair:
+// keyed (unless it is), announcing the verifier (with sg-edge's gateway)
+// and the tailnet, with the box's tailnet.auth_key saved by an operator.
+func tailnetReady(t *testing.T, f *fixture) {
+	t.Helper()
+	ctx := context.Background()
+	if enc, _, err := f.st.NodeKey(ctx, f.nodeID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	} else if enc == "" {
+		f.keyNode(t)
+	}
+	announceVerifier(t, f)
+	if err := f.srv.noteTailnet(ctx, f.nodeID, "node", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.auth_key": testTailnetKey}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tailnetBox is gateBox with its node able to run the tailnet pair and the
+// box's tailnet key saved, and its Cloudflare fake.
+func tailnetBox(t *testing.T) (*fixture, *seal.KeyPair, *fakeCloudflare) {
+	t.Helper()
+	cf := newFakeCloudflare()
+	f, k := gateBox(t, func(o *fixtureConf) { o.Cloudflare = cf })
+	tailnetReady(t, f)
+	return f, k, cf
+}
+
+// tailnetOnly is app name at domain behind a list of the tailnet alone,
+// with extra under expose (tailnet_dns, say).
+func tailnetOnly(name, domain, extra string) string {
+	return tailnetListSpec(name, domain, "        - tailnet: true\n") + extra
+}
+
+// tailnetMixed is app name at domain behind the tailnet and a range.
+func tailnetMixed(name, domain string) string {
+	return tailnetListSpec(name, domain, "        - tailnet: true\n        - ips: [203.0.113.0/24]\n")
+}
+
+// hashOf is the config hash of a's container name, "" when it has none.
+func hashOf(a *model.Assignment, name string) string {
+	c, _ := container(a, name)
+	return c.ConfigHash
+}
+
+// appHashes is the config hash of every container of a that is no
+// platform container of the tailnet pair.
+func otherHashes(a *model.Assignment) map[string]string {
+	out := map[string]string{}
+	for _, c := range a.Containers {
+		if c.Name != ingress.TailnetName && c.Name != ingress.CaddyTailnetName {
+			out[c.Name] = c.ConfigHash
+		}
+	}
+	return out
+}
+
+func saysPart(ws []string, part string) bool {
+	return slices.ContainsFunc(ws, func(w string) bool { return strings.Contains(w, part) })
+}
+
+// The pair is composed on the ingress node once some route of the default
+// organisation's apps has a tailnet entry, and only then: adding it
+// recreates no other container (sg-caddy, the apps), its sg-tailnet's key
+// reaches the node sealed, sg-caddytailnet serves the route, and the
+// verifier's table names the route's organisation.
+func TestTailnetPairComposedOnlyWhenNeeded(t *testing.T) {
+	f, _, _ := tailnetBox(t)
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	deployAs(t, f, org, "office", ipsSpec("office", "office.example.test"), nil)
+	before, _ := nodeAssignment(t, f, f.nodeID)
+	if _, ok := container(before, ingress.TailnetName); ok {
+		t.Fatalf("no tailnet route, and the node has sg-tailnet: %v", containerNames(before))
+	}
+	// The public edge serves the list as it did: the tailnet entry is the
+	// tailnet edge's alone.
+	res := deployAs(t, f, org, "office", tailnetListSpec("office", "office.example.test", "        - tailnet: true\n        - ips: [203.0.113.0/24]\n"), nil)
+	after, _ := nodeAssignment(t, f, f.nodeID)
+	tn, ok := container(after, ingress.TailnetName)
+	ct, ok2 := container(after, ingress.CaddyTailnetName)
+	if !ok || !ok2 {
+		t.Fatalf("a tailnet route, and the node has %v", containerNames(after))
+	}
+	if ct.NetworkOf != ingress.TailnetName || tn.GatewayNetwork == "" {
+		t.Errorf("the pair: sg-caddytailnet in %q, sg-tailnet's gateway network %q", ct.NetworkOf, tn.GatewayNetwork)
+	}
+	for name, h := range otherHashes(before) {
+		if hashOf(after, name) != h {
+			t.Errorf("the pair's arrival changed %s", name)
+		}
+	}
+	raw, _, err := f.st.Assignment(context.Background(), f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), testTailnetKey) {
+		t.Error("the tailnet's key is in the node's assignment in the clear")
+	}
+	if !slices.ContainsFunc(ct.Files, func(fl model.File) bool { return strings.Contains(string(fl.Content), "office.example.test") }) {
+		t.Error("sg-caddytailnet does not serve office.example.test")
+	}
+	if after.Verify == nil || after.Verify.Orgs["office.example.test"] != org {
+		t.Errorf("the verifier's table does not name the route's organisation: %+v", after.Verify)
+	}
+	if saysPart(res.Warnings, "a few seconds") {
+		t.Errorf("the pair's arrival says it stops: %q", res.Warnings)
+	}
+}
+
+// Only the default organisation's routes are served on the tailnet: the
+// pair of a node shared with another organisation carries none of its
+// routes, and its deploy of a tailnet list is refused.
+func TestTailnetOnlyDefaultOrg(t *testing.T) {
+	f, acme := twoOrgs(t, true)
+	tailnetReady(t, f)
+	ctx := context.Background()
+	if _, err := f.srv.Service().Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "shop", DeployRequest{Spec: tailnetOnly("shop", "shop.acme.test", "")}); err == nil {
+		t.Fatal("another organisation deployed a tailnet list")
+	}
+	deployAs(t, f, acme.ID, "shop", exposedSpec("shop", "shop.acme.test"), nil)
+	deployAs(t, f, org, "office", tailnetMixed("office", "office.example.test"), nil)
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	ct, ok := container(a, ingress.CaddyTailnetName)
+	if !ok {
+		t.Fatalf("no pair: %v", containerNames(a))
+	}
+	for _, fl := range ct.Files {
+		if strings.Contains(string(fl.Content), "acme.test") {
+			t.Errorf("the tailnet edge serves acme's route: %s", fl.Path)
+		}
+	}
+}
+
+// A tailnet list needs an ingress node that can run the pair: an agent
+// that announced neither the verifier nor the tailnet, or only the
+// verifier, is refused with its reason; an agent rolled back afterwards
+// loses the pair, and status says why.
+func TestTailnetNeedsCapabilities(t *testing.T) {
+	ctx := context.Background()
+	for _, verify := range []bool{false, true} {
+		f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
+		f.keyNode(t)
+		if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.auth_key": testTailnetKey}, false); err != nil {
+			t.Fatal(err)
+		}
+		if verify {
+			announceVerifier(t, f)
+		}
+		_, err := f.srv.Service().Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: tailnetOnly("office", "office.example.test", "")})
+		wantRouteRefused(t, fmt.Sprintf("verify %v", verify), err, KindInvalid, "runs an agent older than v0.21.0, which can't serve the tailnet")
+	}
+	f, _, _ := tailnetBox(t)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	if err := f.srv.noteTailnet(ctx, f.nodeID, "node", false); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	if _, ok := container(a, ingress.TailnetName); ok {
+		t.Error("an agent without the capability keeps the pair")
+	}
+	st, err := f.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.Tailnet == TailnetAgentTooOld }) ||
+		!slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == WarnTailnetOff }) {
+		t.Errorf("status: nodes %+v, warnings %+v", st.Nodes, st.Warnings)
+	}
+}
+
+// A tailnet list needs the box's tailnet key and a node key to seal it to.
+// A key that can't be read stops the pair alone: its routes are served on
+// no edge (never open), the node says why, and every other route is served
+// as it was.
+func TestTailnetNeedsAKey(t *testing.T) {
+	ctx := context.Background()
+	f, _ := gateBox(t, nil)
+	if err := f.srv.noteTailnet(ctx, f.nodeID, "node", true); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.srv.Service().Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: tailnetOnly("office", "office.example.test", "")})
+	wantRouteRefused(t, "no tailnet key", err, KindInvalid, "the box has no tailnet key: an operator sets tailnet.auth_key")
+
+	g := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
+	announceVerifier(t, g)
+	if err := g.srv.noteTailnet(ctx, g.nodeID, "node", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAs(t, g, operatorOf(org), map[string]any{"tailnet.auth_key": testTailnetKey}, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err = g.srv.Service().Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: tailnetOnly("office", "office.example.test", "")})
+	wantRouteRefused(t, "no node key", err, KindInvalid, "has no node key, so the tailnet's auth key can't be sealed to it")
+
+	h, _, _ := tailnetBox(t)
+	deployAs(t, h, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	deployAs(t, h, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	damageCell(t, h, "secrets", "value_enc", "org_id=? AND app=? AND name=?", org, settings.PlatformApp, settings.TailnetAuthKeyVault)
+	before, _ := nodeAssignment(t, h, h.nodeID)
+	deployAs(t, h, org, "blog", exposedSpec("blog", "blog.example.test"), nil)
+	a, _ := nodeAssignment(t, h, h.nodeID)
+	if _, ok := container(a, ingress.TailnetName); ok {
+		t.Error("a key that can't be read, and the pair is composed")
+	}
+	if hashOf(a, ingress.CaddyName) == "" || ingressRoutes(t, h)["shop.example.test"].Closed {
+		t.Errorf("the other routes: %+v", ingressRoutes(t, h)["shop.example.test"])
+	}
+	if r := ingressRoutes(t, h)["office.example.test"]; !r.Closed {
+		t.Errorf("the tailnet's route on the public edge is %+v, want closed", r)
+	}
+	if hashOf(before, ingress.CaddyName) == "" {
+		t.Fatal("no sg-caddy before")
+	}
+	st, err := h.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Nodes, func(n NodeStatus) bool { return n.Tailnet == TailnetAuthKeyUnreadable }) {
+		t.Errorf("status nodes %+v", st.Nodes)
+	}
+}
+
+// A deploy that leaves no route on the tailnet takes the pair away, and
+// says its device stays in the tailnet; its state volume stays on the node
+// (the driver removes no volume), so the device comes back without a key.
+func TestTailnetPairRemovedKeepsState(t *testing.T) {
+	f, _, _ := tailnetBox(t)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	res := deployAs(t, f, org, "office", exposedSpec("office", "office.example.test"), nil)
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	if _, ok := container(a, ingress.TailnetName); ok {
+		t.Errorf("the pair stays: %v", containerNames(a))
+	}
+	if _, ok := container(a, ingress.CaddyTailnetName); ok {
+		t.Errorf("sg-caddytailnet stays: %v", containerNames(a))
+	}
+	if !saysPart(res.Warnings, "the tailnet device sheerglass-box stays in your tailnet; delete it there if you won't use it again") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+}
+
+// A change of what the pair is made from, while it runs, says its one
+// stop: the tailnet's routes, for a few seconds; nothing else is made anew.
+// While it does not run, the same save says nothing of it.
+func TestTailnetImageChangeSaysItStops(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.image": "tailscale/tailscale:v1.90.1"}), false)
+	if err != nil || saysPart(res.Warnings, "a few seconds") {
+		t.Fatalf("no pair: %+v, %v", res.Warnings, err)
+	}
+	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	for _, v := range []map[string]any{
+		{"tailnet.image": "tailscale/tailscale:v1.90.2"},
+		{"tailnet.hostname": "office-box"},
+		{"tailnet.auth_key": "tskey-auth-an0therKeyOfTheTailnet0123456789"},
+	} {
+		before, _ := nodeAssignment(t, f, f.nodeID)
+		dry, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, v), true)
+		if err != nil || !saysPart(dry.Warnings, tailnetStopNote) {
+			t.Errorf("%v, dry run: %q, %v", v, dry.Warnings, err)
+		}
+		res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, v), false)
+		if err != nil || !saysPart(res.Warnings, tailnetStopNote) {
+			t.Errorf("%v: %q, %v", v, res.Warnings, err)
+		}
+		after, _ := nodeAssignment(t, f, f.nodeID)
+		if hashOf(after, ingress.TailnetName) == hashOf(before, ingress.TailnetName) {
+			t.Errorf("%v: sg-tailnet is as it was", v)
+		}
+		for name, h := range otherHashes(before) {
+			if hashOf(after, name) != h {
+				t.Errorf("%v changed %s", v, name)
+			}
+		}
+	}
+}
+
+// A service served on the tailnet alone has no tunnel route, no CNAME and
+// no direct route; a mixed list keeps its public ones.
+func TestAllTailnetServiceGetsNoTunnelRoute(t *testing.T) {
+	f, _, cf := tailnetBox(t)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	deployAs(t, f, org, "wiki", tailnetMixed("wiki", "wiki.example.test"), nil)
+	cf.mu.Lock()
+	defer cf.mu.Unlock()
+	for _, hosts := range cf.ingress {
+		if slices.Contains(hosts, "office.example.test") {
+			t.Errorf("the tunnel routes office.example.test: %v", hosts)
+		}
+	}
+	if _, ok := cf.cnames["office.example.test"]; ok || slices.Contains(cf.ensured, "office.example.test") {
+		t.Error("office.example.test has a CNAME")
+	}
+	if cf.cnames["wiki.example.test"] == "" {
+		t.Errorf("the mixed list's host has no CNAME: %v", cf.cnames)
+	}
+	if names := directNames(&settings.Snapshot{}, []hostedRoute{{route: ingress.Route{Domain: "office.example.test"}, allTailnet: true}}); len(names) != 0 {
+		t.Errorf("direct names %v", names)
+	}
+}
+
+// tailnet_dns: public writes, once the node reported its address, tagged
+// DNS-only A and AAAA records of the service's domain in its managed zone,
+// audited; the deploy says the name and the address become visible; a
+// mixed override under it is refused; a deploy that drops it deletes them.
+func TestTailnetDNSPublicWritesTaggedAddressRecord(t *testing.T) {
+	ctx := context.Background()
+	f, _, cf := tailnetBox(t)
+	svc := f.srv.Service()
+	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", IPv6: "fd7a:115c:a1e0::7", State: "running"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", "      tailnet_dns: public\n"), nil)
+	if !saysPart(res.Warnings, "the name office.example.test and the tailnet address 100.64.0.7 and fd7a:115c:a1e0::7 become visible in public DNS") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	cf.mu.Lock()
+	got, zone := cf.addrs["office.example.test"], cf.addrZone["office.example.test"]
+	cf.mu.Unlock()
+	if fmt.Sprint(got) != "[100.64.0.7 fd7a:115c:a1e0::7]" || zone != zoneIDTest {
+		t.Errorf("records %v in %q", got, zone)
+	}
+	if !slices.ContainsFunc(auditEntries(t, f, org, "dns.change"), func(e audit.Entry) bool { return e.Target == "office.example.test" }) {
+		t.Error("no dns.change entry")
+	}
+	_, err := svc.SetAccess(ctx, operatorOf(org), "office", "web", ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}, {IPs: []string{"203.0.113.0/24"}}}})
+	wantRouteRefused(t, "a mixed override under tailnet_dns", err, KindInvalid, "tailnet_dns: public needs every entry of allow to hold tailnet")
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	cf.mu.Lock()
+	defer cf.mu.Unlock()
+	if _, ok := cf.addrs["office.example.test"]; ok || !slices.Contains(cf.addrsGone, "office.example.test") {
+		t.Errorf("after tailnet_dns went: %v, gone %v", cf.addrs, cf.addrsGone)
+	}
+}
+
+// The record waits for the address: a deploy before any report writes
+// none, a report without an address none, the first with one writes it,
+// and the same again writes nothing more.
+func TestTailnetRecordWaitsForTheAddress(t *testing.T) {
+	ctx := context.Background()
+	f, _, cf := tailnetBox(t)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", "      tailnet_dns: public\n"), nil)
+	writes := func() int {
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		return cf.addrWrites
+	}
+	if writes() != 0 {
+		t.Fatal("written before any address")
+	}
+	report := func(facts TailnetFacts) {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &facts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(TailnetFacts{State: "starting"})
+	if writes() != 0 {
+		t.Fatal("written without an address")
+	}
+	report(TailnetFacts{IPv4: "100.64.0.9", State: "running"})
+	if writes() != 1 {
+		t.Fatalf("%d writes after the address", writes())
+	}
+	report(TailnetFacts{IPv4: "100.64.0.9", State: "running"})
+	if writes() != 1 {
+		t.Errorf("%d writes after the same address", writes())
+	}
+	report(TailnetFacts{IPv4: "100.64.0.10", State: "running"})
+	cf.mu.Lock()
+	defer cf.mu.Unlock()
+	if fmt.Sprint(cf.addrs["office.example.test"]) != "[100.64.0.10]" {
+		t.Errorf("after a new address: %v", cf.addrs)
+	}
+}
+
+// A list that mixes the tailnet with others, and asks for no public
+// record, warns that the tailnet's devices need split DNS, naming the
+// address once it is known.
+func TestMixedListWarnsSplitDNS(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	res := deployAs(t, f, org, "wiki", tailnetMixed("wiki", "wiki.example.test"), nil)
+	if !saysPart(res.Warnings, "devices on the tailnet reach wiki.example.test on the tailnet only with split DNS: add it in your tailnet's DNS settings pointing at the box's tailnet address") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
+		t.Fatal(err)
+	}
+	res = deployAs(t, f, org, "wiki", tailnetMixed("wiki", "wiki.example.test"), nil)
+	if !saysPart(res.Warnings, "devices on the tailnet reach wiki.example.test on the tailnet only with split DNS: add it in your tailnet's DNS settings pointing at 100.64.0.7") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	res = deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	if saysPart(res.Warnings, "split DNS") {
+		t.Errorf("an all-tailnet list warns of split DNS: %q", res.Warnings)
+	}
+}
+
+// A device that says it needs a login for five minutes, on the server's
+// clock, is a warning that names tailnet.auth_key; one that logs in ends
+// it.
+func TestTailnetNeedsLoginWarns(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	now := time.Now()
+	var mu sync.Mutex
+	svc.clock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	warned := func() bool {
+		t.Helper()
+		st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(st.Warnings, func(w Warning) bool {
+			return w.Kind == WarnTailnetNeedsLogin && strings.Contains(w.Message, "tailnet.auth_key")
+		})
+	}
+	for _, state := range []string{"needs-login", "needs-machine-auth"} {
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{State: state}}); err != nil {
+			t.Fatal(err)
+		}
+		if warned() {
+			t.Errorf("%s: warned at once", state)
+		}
+		mu.Lock()
+		now = now.Add(tailnetLoginGrace)
+		mu.Unlock()
+		if !warned() {
+			t.Errorf("%s: no warning after five minutes", state)
+		}
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
+			t.Fatal(err)
+		}
+		if warned() {
+			t.Errorf("%s: logged in, and still warned", state)
+		}
+	}
+}
+
+// An agent's deploy that gives a service tailnet_dns: public is held, and
+// its approval says the name and the address become visible.
+func TestAgentsTailnetDNSPublicIsHeld(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	markDone(t, f, "office")
+	p := putMember(t, f.st, org, "dana", RoleAdmin, false)
+	agent := agentActor()
+	agent.Org, agent.Account, agent.Access = org, p.ID, testAccess(org, p.ID, RoleAdmin, "read", "deploy", "write", "secrets")
+	r, err := f.srv.Service().assessRisk(ctx, agent, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", pathOf("app", "office"), nil,
+		DeployRequest{Spec: tailnetOnly("office", "office.example.test", "      tailnet_dns: public\n")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Risky || !slices.Contains(r.Lines, "the name `office.example.test` and the box's tailnet address become visible in public DNS") {
+		t.Errorf("risk %+v", r)
+	}
+}
+
+// An access override that can't be read may hold a tailnet entry: a move
+// out of the default organisation is refused as for one (fail closed).
+func TestMoveRefusesAnUnreadOverrideOutOfTheDefaultOrg(t *testing.T) {
+	ctx := context.Background()
+	r := newMoveRig(t, nil)
+	tailnetReady(t, r.fixture)
+	if _, err := r.svc.Deploy(ctx, OwnerActor(org, SourceCLI), "office", DeployRequest{Spec: ipsSpec("office", "office.example.net")}); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, r.fixture, "office")
+	if _, err := r.svc.SetAccess(ctx, OwnerActor(org, SourceCLI), "office", "web", ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, r.fixture, "office")
+	damageOverride(t, r.fixture, accessPath("web"))
+	const want = "the access override of service web of app \"office\" can't be read, and may let in devices of the box's own tailnet"
+	if se := r.planErr(t, r.op, "office", "acme"); se.Kind != KindConflict || !strings.Contains(se.Message, want) {
+		t.Errorf("plan = %+v", se)
+	}
+	_, err := r.svc.MoveApp(ctx, r.op, "office", MoveRequest{To: "acme", Plan: "x"})
+	wantRouteRefused(t, "the move", err, KindConflict, want)
+}

@@ -54,9 +54,10 @@ type fakeCloudflare struct {
 	// addrs is each host's DNS-only address records (EnsureAddresses),
 	// addrZone the zone they were written in, addrsGone the hosts whose
 	// were deleted (DeleteAddresses). dns[host] fails either.
-	addrs     map[string][]netip.Addr
-	addrZone  map[string]string
-	addrsGone []string
+	addrs      map[string][]netip.Addr
+	addrZone   map[string]string
+	addrsGone  []string
+	addrWrites int
 }
 
 func newFakeCloudflare() *fakeCloudflare {
@@ -167,6 +168,7 @@ func (f *fakeCloudflare) EnsureAddresses(_ context.Context, zoneID, host string,
 		f.addrs, f.addrZone = map[string][]netip.Addr{}, map[string]string{}
 	}
 	f.addrs[host], f.addrZone[host] = slices.Clone(addrs), zoneID
+	f.addrWrites++
 	delete(f.cnames, host) // a tagged CNAME of the host is replaced
 	return nil
 }

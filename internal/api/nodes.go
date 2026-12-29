@@ -639,6 +639,11 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	if err := s.noteVerify(ctx, p.nodeID, p.actor(), r.URL.Query().Get(verifyCapability) == "1"); err != nil {
 		log.Printf("sheerglassd: api: node %s: the change of its verify capability is tried again at its next poll: %v", p.nodeID, err)
 	}
+	// And of its tailnet capability: only an agent that applies what the
+	// tailnet pair needs is given it (tailnet.go).
+	if err := s.noteTailnet(ctx, p.nodeID, p.actor(), r.URL.Query().Get(tailnetCapability) == "1"); err != nil {
+		log.Printf("sheerglassd: api: node %s: the change of its tailnet capability is tried again at its next poll: %v", p.nodeID, err)
+	}
 	// And of its stats capability: the telemetry node's sg-otel loses the
 	// Docker socket once its agent measures the containers itself. A failed
 	// recompose is logged and tried again at the next poll (the flag was put
@@ -928,5 +933,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		s.edgeGW.heardFrom(p.nodeID)
 	}
 	s.noteEdgeGateway(ctx, p.nodeID, rep.EdgeGateway)
+	// The box's tailnet device, as the intake took it: a login it needs is
+	// timed, and a new address is written to public DNS for the services
+	// that ask (tailnet.go), outside the report's transaction.
+	s.noteTailnetReport(ctx, p.nodeID, told.Tailnet)
 	w.WriteHeader(http.StatusNoContent)
 }

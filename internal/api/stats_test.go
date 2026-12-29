@@ -7,17 +7,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
 // No composed container mounts a Docker socket, but sg-otel for an agent
 // that doesn't measure its containers. Once the agent says stats=1, sg-otel
 // loses it, only sg-otel changes, and the assignment names the metrics
-// store's port. An agent rolled back gets the socket back.
+// store's port. An agent rolled back gets the socket back. The tailnet
+// pair (a route on the tailnet) is among them: neither of its containers
+// gets the socket.
 func TestNoContainerGetsTheDockerSocket(t *testing.T) {
 	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
 	ctx := context.Background()
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	tailnetReady(t, f)
+	if _, err := f.owner.Deploy(ctx, "office", tailnetOnly("office", "office.example.net", ""), nil); err != nil {
 		t.Fatal(err)
 	}
 	socketHolders := func() (names []string, statsPort int) {
@@ -40,6 +47,9 @@ func TestNoContainerGetsTheDockerSocket(t *testing.T) {
 	}
 	b0, _ := f.node.Poll(ctx, f.nodeID, 0, "")
 	before := b0.Assignment
+	if _, ok := container(before, ingress.TailnetName); !ok {
+		t.Fatalf("no tailnet pair: %v", containerNames(before))
+	}
 	if names, port := socketHolders(); len(names) != 1 || names[0] != telemetry.OtelName || port != 0 {
 		t.Fatalf("an old agent: %v, port %d", names, port)
 	}

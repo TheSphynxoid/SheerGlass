@@ -198,6 +198,9 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, direct...)
+	if err := s.tailnetStatus(ctx, sc, &out); err != nil {
+		return Status{}, err
+	}
 	return out, nil
 }
 
@@ -326,6 +329,9 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, direct...)
+	if err := s.tailnetStatus(ctx, sc, &out); err != nil {
+		return Status{}, err
+	}
 	// A node's key is the box's: its node.key_rotate entries are in the
 	// platform log, and only those of the organisation's nodes are read.
 	rot, err := s.keyRotations(ctx, time.Now().Add(-keyChangeWindow))
@@ -699,4 +705,37 @@ func (s *Service) Nodes(ctx context.Context, org string) ([]NodeStatus, error) {
 		return nil, err
 	}
 	return s.nodeStatuses(ctx, org, snap.Registry, nodes)
+}
+
+// tailnetStatus adds to out, the default organisation's status for sc,
+// what the tailnet pair needs said when sc's apps have a tailnet list: the
+// ingress node's NodeStatus.Tailnet word and its warnings
+// (tailnetNodeWarnings).
+func (s *Service) tailnetStatus(ctx context.Context, sc *store.Scoped, out *Status) error {
+	if sc.Org() != s.settings.DefaultOrg() {
+		return nil
+	}
+	uses, err := appsUseTailnet(ctx, sc)
+	if err != nil || !uses {
+		return err
+	}
+	_, ingID, err := s.boxIngress(ctx, s.st)
+	if err != nil || ingID == "" {
+		return err
+	}
+	name, err := s.st.NodeName(ctx, ingID)
+	if err != nil {
+		return err
+	}
+	word, ws, err := s.tailnetNodeWarnings(ctx, ingID, name)
+	if err != nil {
+		return err
+	}
+	for i := range out.Nodes {
+		if out.Nodes[i].ID == ingID {
+			out.Nodes[i].Tailnet = word
+		}
+	}
+	out.Warnings = append(out.Warnings, ws...)
+	return nil
 }

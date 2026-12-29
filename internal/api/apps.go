@@ -671,7 +671,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if msg := checkOffbox(snap, sp, targets); msg != "" {
 		return fail(msg)
 	}
-	newDomains := domains(sp)
+	// A service served on the tailnet alone has no tunnel route, CNAME or
+	// direct route (tailnet.go).
+	newDomains := publicDomains(sp)
 	had := hadDomains(prev, ovr) || rd.domainChange || unread
 	cf := s.cloudflare(a.Org, snap)
 	// Outside the default organisation every host is one an operator
@@ -752,6 +754,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	own := in.orgs[a.Org]
 	own.targets = targets
 	in.orgs[a.Org] = own
+	// The tailnet pair as the ingress node has it now: what this deploy
+	// changes of it is said (pairChangeNotes).
+	pairBefore := s.pairHash(ctx, in.box.nodeID)
 	if h := s.beforeDeployTx.Load(); h != nil {
 		(*h)()
 	}
@@ -1081,6 +1086,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	if w := s.gateWarning(app, sp, ingID, snap.Ingress.Node); w != "" {
 		warnings = append(warnings, w)
+	}
+	if a.Org == s.settings.DefaultOrg() {
+		facts := s.tailnetFacts(ctx, ingID)
+		var prevEff *spec.App
+		if prev != nil {
+			prevEff, _ = listsAside(effectiveApp(prev, ovr))
+		}
+		warnings = append(warnings, tailnetWarnings(sp, snap, facts)...)
+		warnings = append(warnings, tailnetDNSLines(sp, prevEff, facts)...)
+		warnings = append(warnings, pairChangeNotes(pairBefore, s.pairHash(ctx, in.box.nodeID), snap)...)
+		warnings = append(warnings, s.publishTailnet(ctx, app, depID, ingID, sp, prevEff)...)
 	}
 	switch {
 	case len(newDomains) > 0 && cf == nil:

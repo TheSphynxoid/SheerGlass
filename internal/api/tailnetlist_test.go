@@ -70,6 +70,7 @@ func TestTailnetOnlyInTheDefaultOrg(t *testing.T) {
 	}
 
 	// The default organisation's own deploy of one is no refusal.
+	tailnetReady(t, f)
 	if _, err := svc.Deploy(ctx, operatorOf(org), "office", DeployRequest{Spec: tailnetListSpec("office", "office.example.net", "        - tailnet: true\n")}); err != nil {
 		t.Errorf("the default organisation's tailnet list: %v", err)
 	}
@@ -83,6 +84,7 @@ func TestTailnetOnlyInTheDefaultOrg(t *testing.T) {
 // list are served as they are.
 func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
 	f, _ := gateBox(t, nil)
+	tailnetReady(t, f)
 	// An entry of the tailnet and a range: the range alone would be served
 	// to the internet if the entry were not dropped whole.
 	deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test", "        - {tailnet: true, ips: [203.0.113.0/24]}\n"), nil)
@@ -94,8 +96,10 @@ func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
 	if r := ingressRoutes(t, f)["gate.example.test"]; !servesOnly(r, "198.51.100.0/24") {
 		t.Errorf("a mixed list on sg-caddy: %+v", r.Allow)
 	}
-	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(a.Verify.Routes["gate.example.test"]) != 0 {
-		t.Errorf("the verifier holds a tailnet entry's token: %+v", a.Verify.Routes["gate.example.test"])
+	// The node's table has them for the tailnet edge alone: marked tailnet,
+	// which the verifier never admits from sg-caddy.
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && slices.ContainsFunc(a.Verify.Routes["gate.example.test"], func(e model.VerifyEntry) bool { return !e.Tailnet || e.Public }) {
+		t.Errorf("the verifier holds a tailnet entry's token for the public edge: %+v", a.Verify.Routes["gate.example.test"])
 	}
 	if fr := storedFragment(t, f, "gate"); fr.Verify == nil || len(fr.Verify.Routes["gate.example.test"]) != 1 ||
 		slices.ContainsFunc(fr.Verify.Routes["gate.example.test"], func(e model.VerifyEntry) bool { return e.Public || !e.Tailnet }) {
@@ -111,6 +115,7 @@ func TestTailnetListIsHeldLikeAnyOther(t *testing.T) {
 	ctx := context.Background()
 	h.keyNode(t)
 	announceVerifier(t, h.fixture)
+	tailnetReady(t, h.fixture)
 	if _, err := h.owner.Deploy(ctx, "office", exposedSpec("office", "office.example.test"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -137,14 +142,12 @@ func TestTailnetListIsHeldLikeAnyOther(t *testing.T) {
 	if err != nil || len(got) != 1 || len(got[0].Allow) != 1 || !got[0].Allow[0].Tailnet {
 		t.Errorf("access = %+v, %v", got, err)
 	}
-	// tailnet_dns: public needs every entry of the list served to hold
-	// tailnet, whichever of the file and the override sets the list.
+	// tailnet_dns: public writes a record SheerGlass manages: a box that
+	// manages no zone of it refuses it (TestTailnetDNSPublicWritesTaggedAddressRecord
+	// has one that does).
 	pub := tailnetListSpec("office", "office.example.test", "        - tailnet: true\n") + "      tailnet_dns: public\n"
-	if _, err := h.srv.Service().Deploy(ctx, operatorOf(org), "office", DeployRequest{Spec: pub}); err != nil {
-		t.Fatalf("an all-tailnet file with tailnet_dns: %v", err)
-	}
-	_, err = h.srv.Service().SetAccess(ctx, operatorOf(org), "office", "web", ServiceAccessRequest{Allow: []AccessEntry{{Tailnet: true}, {IPs: []string{"203.0.113.0/24"}}}})
-	wantRouteRefused(t, "a mixed override under tailnet_dns", err, KindInvalid, "tailnet_dns: public needs every entry of allow to hold tailnet")
+	_, err = h.srv.Service().Deploy(ctx, operatorOf(org), "office", DeployRequest{Spec: pub})
+	wantRouteRefused(t, "tailnet_dns with no managed zone", err, KindInvalid, "office.example.test has tailnet_dns: public, and is in no managed Cloudflare zone")
 }
 
 // No hash of a tailnet entry's token reaches the public edge's verifier, on
@@ -160,6 +163,7 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 	for _, unread := range []string{"spec", "override"} {
 		t.Run(unread, func(t *testing.T) {
 			f, k := gateBox(t, nil)
+			tailnetReady(t, f)
 			ctx := context.Background()
 			svc := f.srv.Service()
 			if unread == "spec" {
@@ -182,7 +186,11 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 				if !slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", opsValue) }) {
 					t.Errorf("%s: OPS no longer admits: %+v", what, a.Verify.Routes[domain])
 				}
-				if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", value) }) {
+				// Marked tailnet, it is the tailnet edge's alone: the
+				// verifier never admits it from sg-caddy.
+				if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool {
+					return e.MAC == macOf(key, domain, "Authorization", value) && (!e.Tailnet || e.Public)
+				}) {
 					t.Errorf("%s: the tailnet entry's token admits on the public edge", what)
 				}
 			}
@@ -229,6 +237,7 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 // public edge never checks it.
 func TestTailnetTokenValueChecked(t *testing.T) {
 	f, _ := gateBox(t, nil)
+	tailnetReady(t, f)
 	y := tailnetListSpec("gate", "gate.example.test", "        - {tailnet: true, token: GATE}\n")
 	if err := f.vault.Set(context.Background(), allApps(f.st, org), "gate", "GATE", "sh0rt-gate-value", "owner"); err != nil {
 		t.Fatal(err)
@@ -251,6 +260,7 @@ func TestMoveRefusesTailnetOutOfTheDefaultOrg(t *testing.T) {
 	for _, where := range []string{"file", "override"} {
 		t.Run(where, func(t *testing.T) {
 			r := newMoveRig(t, nil)
+			tailnetReady(t, r.fixture)
 			y := tailnetListSpec("office", "office.example.net", "        - {tailnet: true}\n")
 			if where == "override" {
 				y = tailnetListSpec("office", "office.example.net", "        - ips: [203.0.113.0/24]\n")
@@ -285,6 +295,7 @@ func TestTailnetTokenKeptForTheTailnetEdge(t *testing.T) {
 	const domain = "gate.example.test"
 	const next = "tailnet-0nly-t0ken-0123456789abcdef0123"
 	f, k := gateBox(t, nil)
+	tailnetReady(t, f)
 	ctx := context.Background()
 	svc := f.srv.Service()
 	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain,
@@ -308,10 +319,17 @@ func TestTailnetTokenKeptForTheTailnetEdge(t *testing.T) {
 		if len(tail) != 1 || !reflect.DeepEqual(tail[0], want) {
 			t.Errorf("%s: the fragment's entries of GATE are %+v, want %+v", what, tail, want)
 		}
+		// The node's table has it for the tailnet edge, marked so (the
+		// verifier never admits it from sg-caddy), without its secret's name.
+		edge := want
+		edge.Secret = ""
 		for _, e := range a.Verify.Routes[domain] {
-			if e.Tailnet || e.MAC == want.MAC || e.Header == "X-Tail" {
-				t.Errorf("%s: the public edge's table has the tailnet entry: %+v", what, e)
+			if (e.MAC == want.MAC || e.Header == "X-Tail") && !reflect.DeepEqual(e, edge) {
+				t.Errorf("%s: the node's table has the tailnet entry as %+v, want %+v", what, e, edge)
 			}
+		}
+		if !slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return reflect.DeepEqual(e, edge) }) {
+			t.Errorf("%s: the tailnet edge's table lacks the entry: %+v", what, a.Verify.Routes[domain])
 		}
 	}
 	kept("deployed", gateValue)
@@ -339,6 +357,7 @@ func TestTailnetTokenKeptForTheTailnetEdge(t *testing.T) {
 func TestCarriedTailnetEntryNeverPublic(t *testing.T) {
 	const domain = "gate.example.test"
 	f, k := gateBox(t, nil)
+	tailnetReady(t, f)
 	ctx := context.Background()
 	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain, "        - {tailnet: true, token: GATE}\n        - token: OPS\n"), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
@@ -423,6 +442,12 @@ func TestTailnetListWaitsForTheGateway(t *testing.T) {
 	if err := f.srv.noteVerify(context.Background(), f.nodeID, "node", true); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.srv.noteTailnet(context.Background(), f.nodeID, "node", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"tailnet.auth_key": testTailnetKey}, false); err != nil {
+		t.Fatal(err)
+	}
 	res := deployAs(t, f, org, "gate", tailnetListSpec("gate", "gate.example.test", "        - tailnet: true\n"), nil)
 	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
 		return strings.Contains(w, "has not reported sg-edge's gateway yet") && strings.Contains(w, "a token or tailnet")
@@ -436,6 +461,7 @@ func TestTailnetListWaitsForTheGateway(t *testing.T) {
 func TestTailnetTokenMissingIsNotAdmitted(t *testing.T) {
 	const domain = "gate.example.test"
 	f, _ := gateBox(t, nil)
+	tailnetReady(t, f)
 	ctx := context.Background()
 	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain, "        - {tailnet: true, token: GATE}\n        - token: OPS\n"), nil)
 	sc := allApps(f.st, org)

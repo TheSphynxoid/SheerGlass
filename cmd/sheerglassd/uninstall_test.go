@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
@@ -35,7 +36,10 @@ func TestUninstallNamesWhatIsInstalled(t *testing.T) {
 	for _, p := range []string{path.Dir(defaultRequestFile), updateStateDir, config.DefaultAgentStateDir, path.Dir(defaultConfig),
 		path.Dir(defaultReleases), defaultBackups, config.DefaultRegistryAuthFile, units.Dir,
 		defaultBin + "/sheerglassd", defaultBin + "/sheerglass-agent", "/var/cache/sheerglassd", "/var/cache/sheerglass-agent",
-		"/srv/sheerglass", "label=" + resolve.LabelManaged + "=true"} {
+		"/srv/sheerglass", "label=" + resolve.LabelManaged + "=true",
+		// The tailnet pair on the ingress node, its volumes, and its device.
+		ingress.TailnetName, ingress.CaddyTailnetName,
+		ingress.TailnetStateVolume, ingress.TailnetRunVolume, ingress.CaddyTailnetVolume} {
 		want = append(want, p)
 	}
 	for _, w := range want {

@@ -174,11 +174,14 @@ func hostRoutesOf(org, app string, a *spec.App, hr *hostRouting) []hostedRoute {
 		if !hostname.Valid(e.Route.Domain) {
 			continue // Validate refuses it; never routed
 		}
-		h := hostedRoute{org: org, app: app, host: e.HostRoute, route: e.Route}
+		h := hostedRoute{org: org, app: app, host: e.HostRoute, route: e.Route, allTailnet: allTailnet(e.List(a))}
 		if hr == nil {
 			h.route = ingress.Route{Domain: e.Route.Domain}
 		} else if h.closed = hr.closedWhy(org, a, e); h.closed != "" {
 			h.route = ingress.Route{Domain: e.Route.Domain, Closed: true}
+		}
+		if !h.route.Closed && h.route.Upstream != "" {
+			h.tailnet, _ = hostedTailnet(a, e) // on the tailnet too, dialling the same port
 		}
 		out = append(out, h)
 	}

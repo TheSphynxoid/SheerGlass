@@ -243,6 +243,9 @@ func directNames(snap *settings.Snapshot, hosted []hostedRoute) []string {
 	var out []string
 	for _, h := range hosted {
 		d := hostname.Canonical(h.route.Domain)
+		if h.allTailnet {
+			continue // served on the tailnet alone
+		}
 		if hostname.Valid(d) && d != pub && !slices.Contains(out, d) {
 			out = append(out, d)
 		}
