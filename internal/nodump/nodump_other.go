@@ -9,3 +9,6 @@ const AllowEnv = "SHEERGLASS_ALLOW_CORE_DUMPS"
 
 // Set does nothing off Linux.
 func Set() (allowed bool, err error) { return false, nil }
+
+// Chosen is false off Linux: Set gives no flag there.
+func Chosen() (int, bool) { return 0, false }

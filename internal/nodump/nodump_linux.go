@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -35,11 +36,26 @@ func Set() (allowed bool, err error) {
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		errs = append(errs, fmt.Errorf("mark the process not dumpable: %w", err))
+	} else {
+		chosen.Store(1)
 	}
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {
 		errs = append(errs, fmt.Errorf("set the core limit to 0: %w", err))
 	}
 	return false, errors.Join(errs...)
+}
+
+// chosen is 1 + the dumpable flag Set gave the process; 0 when it gave
+// none.
+var chosen atomic.Int32
+
+// Chosen is the dumpable flag Set gave the process, for code that changes
+// a thread's effective uid (which makes Linux set the flag to the
+// system's suid_dumpable) to put back; false when Set gave none (dumps
+// allowed, or Set not called).
+func Chosen() (int, bool) {
+	v := chosen.Load()
+	return int(v) - 1, v != 0
 }
 
 // Dumpable is the process's PR_GET_DUMPABLE.
