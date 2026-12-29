@@ -42,7 +42,9 @@ release you know. The whole story of a release is in
   service. `sheerglass access show` and `sheerglass app` print why a
   service's tokens are refused, when they are (`! closed (<word>)` or `!
   tokens refused (<word>)`). `verifier-not-listening` says the ingress
-  node's verifier can't listen at its port: its agent's log says why.
+  node's verifier can't listen at its port (requests with a token, and
+  tailnet entries, get 403; `ips` entries still admit): its agent's log
+  says why.
 - New: `sheerglass access show`, `sheerglass access set` and `sheerglass
   access clear` change who may reach an exposed service without a commit,
   as a dashboard override that outlives file deploys (as `domain set`

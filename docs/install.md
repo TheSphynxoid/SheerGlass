@@ -1814,14 +1814,17 @@ now. Nothing else is said to the client. On the box the reason is in
 ingress node can't check tokens, `access-unreadable` a stored list that can't
 be read, `route-closed` a route that can't be served (each with a word in
 parentheses; see docs/agents.md's table of warnings). When the ingress node
-can't check tokens at all (a gate word of the node's: its agent too old, no
-node key, the verifier's key unreadable, a port clash, sg-edge's gateway
-unknown or refused, or a verifier that has not listened at its port for 10
-seconds, `verifier-not-listening`: its agent's log says why), every route whose list has a token is
-closed: every request to it gets 403, those its `ips` entries would admit
-included. When it is one app's own gate word (`closed-until-deploy`,
-`token-not-admitted`), only that app's token requests are refused, and its
-entries without a token still admit. The checks of one service are limited by
+can't check tokens at all (a gate word of the node's: `agent-too-old`,
+`no-node-key`, `verifier-key-missing`, `verifier-key-unreadable`,
+`verify-port-clash`, `gateway-unknown` or `gateway-refused`), every route
+whose list has a token is closed: every request to it gets 403, those its
+`ips` entries would admit included. When its verifier has not listened at
+its port for 10 seconds (`verifier-not-listening`: its agent's log says
+why), the routes stay as they are: requests that carry a token, and the
+tailnet entries, get 403, and `ips` entries still admit. When it is one
+app's own gate word (`closed-until-deploy`, `token-not-admitted`), only that
+app's token requests are refused, and its entries without a token still
+admit. The checks of one service are limited by
 the caller's network, an IPv4 /24 or an IPv6 /48: past about 500 a second
 (in bursts of up to 1000) from one such network, requests that carry a token are
 refused with 403 too. Callers behind a shared exit (carrier-grade NAT, a

@@ -132,8 +132,10 @@ type ServiceAccessRequest struct {
 // why the gate of the tokens its served list names refuses them, a fixed
 // word, never free text: the ingress node's (agent-too-old, no-node-key,
 // verifier-key-missing, verifier-key-unreadable, verify-port-clash,
-// gateway-unknown, gateway-refused, verifier-not-listening), with which the whole host answers the
-// fixed 403; or the app's own, with which only its tokens are refused and
+// gateway-unknown, gateway-refused), with which the whole host answers the
+// fixed 403; its verifier-not-listening, with which requests that carry a
+// token, and tailnet entries, get 403 while ips entries still admit; or
+// the app's own, with which only its tokens are refused and
 // its entries without one still admit: closed-until-deploy (every token of
 // it) or token-not-admitted (one of its tokens). AppAccess and the app's
 // page fill it; a plan does not.
@@ -434,7 +436,9 @@ type NodeStatus struct {
 	// list with a token there, why those lists answer the fixed 403: one of
 	// agent-too-old, no-node-key, verifier-key-missing,
 	// verifier-key-unreadable, verify-port-clash, gateway-unknown,
-	// gateway-refused, verifier-not-listening; or, when
+	// gateway-refused; verifier-not-listening, with which only requests
+	// that carry a token, and tailnet entries, get it (ips entries still
+	// admit); or, when
 	// the node checks tokens and one of the reader's apps' gates refuses
 	// one, closed-until-deploy or token-not-admitted. Empty otherwise
 	// (WarnGateClosed says what to do).

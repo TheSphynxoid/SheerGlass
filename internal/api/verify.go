@@ -42,8 +42,10 @@ import (
 //     in the app's fragment on that node (gateEntries, Assignment.Verify of
 //     the fragment, sealed at rest with the fragment). A compose for any
 //     other reason (another app's deploy, another organisation's, a
-//     setting) reads the stored hashes and never a token: a token's new
-//     value takes effect at the app's next deploy, and SetSecret says so.
+//     setting) reads the stored hashes and never a token. A token set or
+//     deleted takes effect at once: SetSecret, a pipe and DeleteSecret make its
+//     hashes again in the same transaction (regate), and the ingress node
+//     is recomposed after (regated; gate-pending until it is told).
 //   - The table. compose merges every app's hashes for the routes it
 //     serves into the ingress node's Assignment.Verify (nodeVerifier), with
 //     the key, the port, the Caddys that may ask (Peers) and the entry
@@ -915,6 +917,20 @@ func (s *Service) serviceGates(ctx context.Context, sc *store.Scoped, app string
 	return out, nil
 }
 
+// gateWarning is WarnGateClosed's message of app's gate word: a node word
+// closes every route whose list has a token; verifier-not-listening, with
+// the routes as they are, refuses requests with a token and tailnet entries
+// while ips entries still admit; one of the app's own refuses its tokens.
+func gateWarning(app, word string) string {
+	switch {
+	case word == GateNotListening:
+		return fmt.Sprintf("The services of %s whose expose.allow has a token or a tailnet entry refuse with 403 the requests that carry a token, and the tailnet entries, while their ips entries still admit (%s): %s", app, word, gateWords[word])
+	case appGateWords[word] != "":
+		return fmt.Sprintf("The gate of %s refuses tokens its expose.allow names (%s): %s", app, word, appGateWords[word])
+	}
+	return fmt.Sprintf("The services of %s whose expose.allow has a token or a tailnet entry answer 403 to every request (%s): %s", app, word, gateWords[word])
+}
+
 // gateClosedWarnings are the WarnGateClosed warnings of sc's apps (only
 // app's unless app is ""), and the gate word is set on the ingress node
 // in nodes: the node's own when it can't check tokens, else one app's
@@ -939,11 +955,7 @@ func (s *Service) gateClosedWarnings(ctx context.Context, sc *store.Scoped, app 
 		if word == "" || rank(c.word) > rank(word) {
 			word = c.word
 		}
-		msg := fmt.Sprintf("The services of %s whose expose.allow has a token or a tailnet entry answer 403 to every request (%s): %s", c.app, c.word, gateWords[c.word])
-		if w, ok := appGateWords[c.word]; ok {
-			msg = fmt.Sprintf("The gate of %s refuses tokens its expose.allow names (%s): %s", c.app, c.word, w)
-		}
-		out = append(out, Warning{Kind: WarnGateClosed, Key: c.app, Message: msg})
+		out = append(out, Warning{Kind: WarnGateClosed, Key: c.app, Message: gateWarning(c.app, c.word)})
 	}
 	for i := range nodes {
 		if nodes[i].ID == ingID {

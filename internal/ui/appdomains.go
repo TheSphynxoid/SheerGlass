@@ -233,6 +233,9 @@ func gateNote(word string) (string, bool) {
 		api.GateGatewayUnknown, api.GateGatewayRefused:
 		return fmt.Sprintf("Every request to it gets the edge's 403 (%s): the ingress node can't check tokens; "+
 			"`sheerglass status` says why and what to do.", word), true
+	case api.GateNotListening:
+		return fmt.Sprintf("Requests that carry a token, and its tailnet entries, get the edge's 403 (%s): the ingress node's verifier "+
+			"can't listen at its port; `sheerglass status` says what to do. Its entries of addresses still admit.", word), false
 	case api.GateTokenNotAdmitted:
 		return fmt.Sprintf("A token its list names is refused (%s): its secret was deleted, or set to a value that can be no token; "+
 			"set it again (`sheerglass secret set`). Its entries without that token still admit.", word), false

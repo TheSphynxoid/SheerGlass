@@ -306,13 +306,19 @@ func printAppAccess(w io.Writer, exposed []api.ExposedDomain) error {
 
 // gateLine says why a service's tokens are refused, from its gate word
 // (api.ServiceAccess.Gate): one of the app's own refuses only its tokens,
-// one of the ingress node's the whole host; "" for none.
+// verifier-not-listening its tokens and tailnet entries, the other words of
+// the ingress node's the whole host; "" for none.
 func gateLine(word string) string {
 	switch word {
 	case "":
 		return ""
 	case api.GateClosedUntilDeploy, api.GateTokenNotAdmitted:
 		return "tokens refused (" + word + "): its entries without a token still admit; sheerglass status says what to do"
+	case api.GateNotListening:
+		return "tokens refused (" + word + "): the ingress node's verifier can't listen, so requests with a token, and tailnet entries, get 403; its ips entries still admit; sheerglass status says what to do"
+	case api.GateAgentTooOld, api.GateNoNodeKey, api.GateKeyMissing, api.GateKeyUnreadable, api.GatePortClash,
+		api.GateGatewayUnknown, api.GateGatewayRefused:
+		return "closed (" + word + "): the ingress node can't check tokens, so every request gets 403; sheerglass status says what to do"
 	}
-	return "closed (" + word + "): the ingress node can't check tokens, so every request gets 403; sheerglass status says what to do"
+	return "refused (" + word + "): this sheerglass doesn't know the word; sheerglass status says what it means"
 }
