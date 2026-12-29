@@ -402,7 +402,8 @@ func tailnetListRoutes(r Route, proxy map[string]any, verifier string) []any {
 //     Reload file) in sg-tailnet's namespace (NetworkOf), on no network of
 //     its own; its data in CaddyTailnetVolume, and with t.DNS01 the
 //     Cloudflare token in its env alone, a secret;
-//   - neither has a port, a capability, a device or the Docker socket.
+//   - neither has a port, a capability, a device or the Docker socket, and
+//     each drops every capability Docker gives by default (CapDropAll).
 //
 // A change of routes or app networks changes no container's hash: the
 // configs are Reload files and networks are joined live.
@@ -492,6 +493,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 		Networks:       append([]string{EdgeNetwork}, nets...),
 		GatewayNetwork: EdgeNetwork,
 		Sysctls:        maps.Clone(tailnetSysctls),
+		CapDropAll:     true,
 		Labels:         labels(resolve.LabelService, "tailnet"),
 		Mounts: []model.Mount{
 			{Volume: state, ContainerPath: tailnetStateDir},
@@ -513,11 +515,12 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 		Cmd:   []string{"caddy", "run", "--config", CaddyTailnetConfigPath, "--watch"},
 		Env:   caddyEnv,
 		// In sg-tailnet's namespace: made anew whenever it is.
-		NetworkOf: TailnetName,
-		DependsOn: []string{TailnetName},
-		Labels:    labels(resolve.LabelService, "caddytailnet"),
-		Mounts:    []model.Mount{{Volume: CaddyTailnetVolume, ContainerPath: "/data"}},
-		Files:     []model.File{{Path: CaddyTailnetConfigPath, Content: conf, Mode: 0o644, Reload: true}},
+		NetworkOf:  TailnetName,
+		DependsOn:  []string{TailnetName},
+		CapDropAll: true,
+		Labels:     labels(resolve.LabelService, "caddytailnet"),
+		Mounts:     []model.Mount{{Volume: CaddyTailnetVolume, ContainerPath: "/data"}},
+		Files:      []model.File{{Path: CaddyTailnetConfigPath, Content: conf, Mode: 0o644, Reload: true}},
 	}
 	if t.DNS01 {
 		ct.SecretEnv = []string{CFTokenEnv}

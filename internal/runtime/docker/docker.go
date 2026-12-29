@@ -1858,6 +1858,9 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeBind, Source: files.dir, Target: files.mountAt, ReadOnly: true})
 	}
 	hc.Sysctls = d.sysctlsHere(c.Sysctls) // checkNamespaces: allowedSysctls alone
+	if c.CapDropAll {
+		hc.CapDrop = []string{"ALL"}
+	}
 	var nc *network.NetworkingConfig
 	if c.NetworkOf != "" {
 		// checkNamespaces: no network, port or address of its own. Docker

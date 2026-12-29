@@ -281,6 +281,11 @@ type Container struct {
 	// GatewayNetwork is the network of Networks that holds the default
 	// route, whatever else is joined; part of both config hashes.
 	GatewayNetwork string `json:"gateway_network,omitempty"`
+	// CapDropAll drops every Linux capability Docker gives a container by
+	// default (cap_drop: ALL), and the runtime adds none back: the tailnet
+	// pair, whose userspace tailscaled and Caddy on a high port need none.
+	// Part of both config hashes.
+	CapDropAll bool `json:"cap_drop_all,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

@@ -148,7 +148,11 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 			}
 		}
 		// A capability, a device or privileged mode: model.Container has
-		// no field for any, so the runtime adds none.
+		// no field for any, so the runtime adds none; and Docker's own
+		// capabilities are dropped, every one.
+		if !c.CapDropAll {
+			t.Errorf("%s keeps Docker's default capabilities", c.Name)
+		}
 		if c.Labels["sheerglass.managed"] != "true" || c.Labels["sheerglass.app"] != PlatformApp {
 			t.Errorf("%s labels %v", c.Name, c.Labels)
 		}

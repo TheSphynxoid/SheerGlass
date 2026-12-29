@@ -45,6 +45,7 @@ type deployView struct {
 	NetworkOf      string            `json:"network_of,omitempty"`
 	Sysctls        map[string]string `json:"sysctls,omitempty"`
 	GatewayNetwork string            `json:"gateway_network,omitempty"`
+	CapDropAll     bool              `json:"cap_drop_all,omitempty"`
 }
 
 // DeployHash is the config hash of a container on a rolling node: a change
@@ -68,6 +69,7 @@ func DeployHash(c model.Container) (string, error) {
 		CPUs: c.CPUs, MemoryMB: c.MemoryMB, Ports: c.Ports, Health: c.Health,
 		Cmd: c.Cmd, IPv4: c.IPv4, IPv4Alt: c.IPv4Alt,
 		NetworkOf: c.NetworkOf, Sysctls: c.Sysctls, GatewayNetwork: c.GatewayNetwork,
+		CapDropAll: c.CapDropAll,
 	}
 	if c.Log != nil {
 		v.LogDriver = c.Log.Driver

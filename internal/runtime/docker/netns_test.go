@@ -86,9 +86,9 @@ func nsPair() *model.Assignment {
 	}
 	holder := model.Container{Name: "sg-holder", Image: "ts:1", ConfigHash: "h-holder", Labels: labels("holder", "h-holder"),
 		Networks: []string{"sg-egress", "sg-aa-shop-default"}, GatewayNetwork: "sg-egress",
-		Sysctls: maps.Clone(nsSysctls)}
+		Sysctls: maps.Clone(nsSysctls), CapDropAll: true}
 	shared := model.Container{Name: "sg-shared", Image: "caddy:2", ConfigHash: "h-shared", Labels: labels("shared", "h-shared"),
-		NetworkOf: "sg-holder", DependsOn: []string{"sg-holder"}}
+		NetworkOf: "sg-holder", DependsOn: []string{"sg-holder"}, CapDropAll: true}
 	return &model.Assignment{
 		Containers: []model.Container{shared, holder},
 		Networks:   []model.NetworkSpec{{Name: "sg-egress"}, {Name: "sg-aa-shop-default"}},
@@ -154,7 +154,13 @@ func TestNetworkOfJoinsTheHolderNamespace(t *testing.T) {
 	if len(s[0].HostConfig.Sysctls) != 0 || len(s[0].HostConfig.PortBindings) != 0 {
 		t.Errorf("the shared container has sysctls %v, ports %v", s[0].HostConfig.Sysctls, s[0].HostConfig.PortBindings)
 	}
+	if got := s[0].HostConfig.CapDrop; !slices.Equal(got, []string{"ALL"}) {
+		t.Errorf("the shared container drops %v, want every capability", got)
+	}
 	hc := h[0].HostConfig
+	if !slices.Equal(hc.CapDrop, []string{"ALL"}) || len(hc.CapAdd) != 0 || hc.Privileged {
+		t.Errorf("the holder drops %v, adds %v, privileged %v", hc.CapDrop, hc.CapAdd, hc.Privileged)
+	}
 	if !maps.Equal(hc.Sysctls, nsSysctls) {
 		t.Errorf("the holder's sysctls are %v", hc.Sysctls)
 	}
