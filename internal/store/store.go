@@ -753,6 +753,19 @@ func (s *Store) NodeVerify(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "verify", nodeID)
 }
 
+// SetNodeTailnet records whether a node's agent said it can run the tailnet
+// pair (tailnet=1 on its poll); changed reports whether the flag moved. A
+// node that does not exist is ErrNotFound.
+func (s *Store) SetNodeTailnet(ctx context.Context, nodeID string, on bool) (changed bool, err error) {
+	return s.setNodeFlag(ctx, "tailnet", nodeID, on)
+}
+
+// NodeTailnet reports whether a node's agent said it can run the tailnet
+// pair. A node that does not exist is ErrNotFound.
+func (s *Store) NodeTailnet(ctx context.Context, nodeID string) (bool, error) {
+	return s.nodeFlag(ctx, "tailnet", nodeID)
+}
+
 // MarkRecomposeDue records that a change to node nodeID committed and could
 // not be composed into its assignment: its next poll composes it. Each mark
 // counts up, so ClearRecomposeDue clears only the marks a recompose began
@@ -797,10 +810,11 @@ var nodeFlagQueries = map[string][2]string{
 	"renames": {`SELECT renames FROM nodes WHERE id=?`, `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`},
 	"stats":   {`SELECT stats FROM nodes WHERE id=?`, `UPDATE nodes SET stats=? WHERE id=? AND stats<>?`},
 	"verify":  {`SELECT verify FROM nodes WHERE id=?`, `UPDATE nodes SET verify=? WHERE id=? AND verify<>?`},
+	"tailnet": {`SELECT tailnet FROM nodes WHERE id=?`, `UPDATE nodes SET tailnet=? WHERE id=? AND tailnet<>?`},
 }
 
-// nodeFlag reads a node's flag column col (rolling, renames, stats or
-// verify).
+// nodeFlag reads a node's flag column col (rolling, renames, stats, verify
+// or tailnet).
 func (s *Store) nodeFlag(ctx context.Context, col, nodeID string) (bool, error) {
 	var v int
 	qs, ok := nodeFlagQueries[col]
