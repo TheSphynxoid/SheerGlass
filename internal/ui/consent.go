@@ -88,12 +88,17 @@ var scopeHint = map[api.Scope]string{
 // consentProps is the page's view of v; org is the session's, preselected.
 func consentProps(v api.ConsentView, org string) *pages.ConsentProps {
 	p := &pages.ConsentProps{ClientName: v.ClientName, Label: v.Label, ClientID: v.ClientID, Destination: v.Destination}
-	p.Registered = v.RegisteredAt.UTC().Format("2006-01-02 15:04 UTC")
-	if v.RegisteredFrom != "" {
-		p.Registered += " from " + v.RegisteredFrom
-	} else {
-		p.Registered += " with SheerGlass itself"
+	// SheerGlass's own client has no registration time: none is shown.
+	var at []string
+	if !v.RegisteredAt.IsZero() {
+		at = append(at, v.RegisteredAt.UTC().Format("2006-01-02 15:04 UTC"))
 	}
+	if v.RegisteredFrom != "" {
+		at = append(at, "from "+v.RegisteredFrom)
+	} else {
+		at = append(at, "with SheerGlass itself")
+	}
+	p.Registered = strings.Join(at, " ")
 	for _, s := range v.Scopes {
 		p.Scopes = append(p.Scopes, pages.ConsentChoice{Value: string(s), Label: string(s) + ": " + scopeHint[s], Selected: true})
 	}

@@ -738,3 +738,17 @@ func TestConsentAppsNarrowOnly(t *testing.T) {
 		t.Errorf("grants = %+v %v, want one for shop", gs, err)
 	}
 }
+
+// A client with no registration time (SheerGlass's own CLI) shows none, never
+// the zero time's year 1; one with a time shows it.
+func TestConsentRegisteredWithoutATime(t *testing.T) {
+	p := consentProps(api.ConsentView{ClientName: "SheerGlass CLI"}, "")
+	if strings.Contains(p.Registered, "0001") || !strings.Contains(p.Registered, "with SheerGlass itself") {
+		t.Errorf("registered %q", p.Registered)
+	}
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	p = consentProps(api.ConsentView{ClientName: "x", RegisteredAt: at, RegisteredFrom: "203.0.113.9"}, "")
+	if p.Registered != "2026-12-01 09:30 UTC from 203.0.113.9" {
+		t.Errorf("registered %q", p.Registered)
+	}
+}

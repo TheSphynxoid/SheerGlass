@@ -847,33 +847,36 @@ func dbQueryRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ris
 		}
 	}
 	reader := false
-	if version, ok := s.queryVersion(ctx, a, app, body.Resource); ok {
+	if name, version, ok := s.queryVersion(ctx, a, app, body.Resource); ok {
 		r, err := s.queryAsReader(ctx, a, app, body.Write, version)
 		if err != nil {
 			return Risk{}, err
 		}
 		reader = r
+		// The approval names the database the query runs in, also when
+		// the app's only one goes unnamed.
+		body.Resource = name
 	}
 	return Risk{Risky: true, Summary: querySummary(app, body, reader, codeUpTo(body.SQL, maxCodeImage))}, nil
 }
 
-// queryVersion is the postgres version of the resource a's query of app
-// names, as a reads the app's spec; false when it can't be told (DBQuery
-// then says why).
-func (s *Service) queryVersion(ctx context.Context, a Actor, app, resource string) (string, bool) {
+// queryVersion is the name and postgres version of the resource a's query
+// of app names (the app's only one when resource is ""), as a reads the
+// app's spec; false when it can't be told (DBQuery then says why).
+func (s *Service) queryVersion(ctx context.Context, a Actor, app, resource string) (string, string, bool) {
 	sc, err := s.scope(ctx, a, authz.DBRead)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	sp, err := storedApp(ctx, sc, app)
 	if err != nil || sp == nil {
-		return "", false
+		return "", "", false
 	}
-	_, _, res, err := queryResource(app, sp, resource)
+	name, _, res, err := queryResource(app, sp, resource)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	return res.Postgres, true
+	return name, res.Postgres, true
 }
 
 // readerWords is how a summary says a query runs as the read-only role;
