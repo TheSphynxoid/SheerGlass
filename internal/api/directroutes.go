@@ -799,7 +799,8 @@ func (s *Service) stopCase(org string, cur, proposed *settings.Snapshot) (can, m
 
 // hostnameStops splits served into the names that do not resolve to
 // host's addresses alone (stops) and those that do (kept); every name
-// stops when host can't be looked up in full or has no address.
+// stops when host can't be looked up in full or has no address, and a name
+// stops when one of its own families can't be looked up.
 func (s *Service) hostnameStops(ctx context.Context, host string, served []string) (stops, kept []string) {
 	b4, b6 := s.lookFamilies(ctx, host)
 	box := slices.Concat(b4.addrs, b6.addrs)
@@ -816,7 +817,9 @@ func (s *Service) hostnameStops(ctx context.Context, host string, served []strin
 			defer func() { <-sem; wg.Done() }()
 			v4, v6 := s.lookFamilies(ctx, d)
 			v, _ := verdict(v4, v6, box)
-			hit[i] = v == lookHit
+			// Kept only when both families were told: one that failed
+			// may hold an address elsewhere, which the watch drops later.
+			hit[i] = v == lookHit && v4.told && v6.told
 		}()
 	}
 	wg.Wait()

@@ -1323,6 +1323,33 @@ func TestHostnameChangeThatStopsIsAChosenStop(t *testing.T) {
 	}
 }
 
+// A served domain one of whose address families can't be looked up at the
+// save is not kept unasked, though the family told is at the new
+// hostname's addresses: the other may point elsewhere, so the move would
+// stop it once the watch looks again. It is named, and needs accepting.
+func TestHostnameChangeKeepsOnlyADomainToldInFull(t *testing.T) {
+	ctx := context.Background()
+	f, _, dns, _ := directBox(t, false)
+	dns.set("shop.example.test", boxAddr)
+	if _, err := f.owner.Deploy(ctx, "shop", shopSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	svc, owner := f.srv.Service(), OwnerActor(org, SourceCLI)
+	dns.set("same.example.net", boxAddr)
+	req := SettingsRequest{Values: settingsRequest(t, map[string]any{"public.hostname": "same.example.net"}).Values}
+	if res, err := svc.SaveSettings(ctx, owner, req, true); err != nil || len(res.Stops) != 0 {
+		t.Fatalf("both families told: stops %v, %v; want none", res.Stops, err)
+	}
+	dns.failFamily("shop.example.test", "ip6", true)
+	res, err := svc.SaveSettings(ctx, owner, req, true)
+	if err != nil || !slices.Equal(res.Stops, []string{"shop.example.test"}) {
+		t.Errorf("its AAAA lookup failing: stops %v, %v; want shop named", res.Stops, err)
+	}
+	if _, err := svc.SaveSettings(ctx, owner, req, false); err == nil || !strings.Contains(err.Error(), "shop.example.test") {
+		t.Errorf("a save with its AAAA lookup failing, without accept_stop: %v, want refused naming shop", err)
+	}
+}
+
 // Outside direct mode a publish records nothing of whose record a name has:
 // the names file is not written on each publish in tunnel mode.
 func TestTunnelPublishWritesNoDirectNames(t *testing.T) {
