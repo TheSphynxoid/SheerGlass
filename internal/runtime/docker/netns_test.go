@@ -500,7 +500,7 @@ func TestPairStoppedWhenARouteLeavesItsGateway(t *testing.T) {
 		// Docker in a pid namespace of its own: the pid it names is another
 		// process on the host, whose table this is (fail closed, said so).
 		"another process's namespace": {procRoute(appGW), procRoute6NoDefault, "tailnet-route-foreign"},
-		"a table too large to read": {procRoute(nsGateways["sg-egress"]) + strings.Repeat("\n", maxRouteFile), procRoute6NoDefault, "tailnet-route-unread"},
+		"a table too large to read":   {procRoute(nsGateways["sg-egress"]) + strings.Repeat("\n", maxRouteFile), procRoute6NoDefault, "tailnet-route-unread"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

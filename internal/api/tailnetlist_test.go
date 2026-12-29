@@ -183,7 +183,9 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 				if a.Verify == nil {
 					t.Fatalf("%s: no verifier table", what)
 				}
-				if !slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool { return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", opsValue) }) {
+				if !slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool {
+					return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", opsValue)
+				}) {
 					t.Errorf("%s: OPS no longer admits: %+v", what, onNode(a.Verify, domain))
 				}
 				// Marked tailnet, it is the tailnet edge's alone: the
@@ -395,7 +397,9 @@ func TestCarriedTailnetEntryNeverPublic(t *testing.T) {
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
 	es := onNode(a.Verify, domain)
-	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", opsValue) }) {
+	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool {
+		return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", opsValue)
+	}) {
 		t.Errorf("OPS no longer admits: %+v", es)
 	}
 	// The tailnet edge keeps the route as it served it (carriedTailnet):

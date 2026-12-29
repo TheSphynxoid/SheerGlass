@@ -121,7 +121,7 @@ const (
 		"is refused unless tailnet_tags names one of its tags, and with tailnet_tags a person's untagged device is refused. Only the default organisation's apps may hold it. Write true or leave it out: false is refused."
 	allowTailnetTagsDoc = "Tags of the box's own tailnet, like tag:ci: the entry lets in only the devices tagged with one of them, not a person's untagged device " +
 		"(give another entry of tailnet alone for those); never a device of another tailnet. Needs tailnet. At most 16."
-	allowHeaderDoc      = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 6 hyphens."
+	allowHeaderDoc = "The header the token comes in, like X-Gate. Left out, the request sends Authorization: Bearer <token> (Bearer in any case, one space, then the token); a header named here holds the token as its whole value, with no scheme, and Authorization itself can't be named. A request that sends the header twice is refused, and the header is removed before the request reaches the service, in every spelling an app server may read as it (each hyphen written - or _), so it holds at most 6 hyphens."
 )
 
 // FieldValue is one set value of an app spec: Path is where it is, with
