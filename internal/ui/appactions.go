@@ -314,7 +314,7 @@ func (u *UI) appActions(r *http.Request, q *request, app string) pages.AppAction
 		CanDeploy: u.admits(r, q, authz.Deploy, app), CanImport: u.admits(r, q, authz.DataImport, app),
 		NodeSources: u.nodeSources(q), CanCopy: u.admits(r, q, authz.SecretsRead, app),
 		CanReveal: u.admits(r, q, authz.SecretsRead, app), CanWriteSecrets: u.admits(r, q, authz.SecretsWrite, app),
-		CanQuery: u.admits(r, q, authz.DBRead, app),
+		CanQuery:      u.admits(r, q, authz.DBRead, app),
 		CanQueryWrite: u.admits(r, q, authz.SecretsRead, app) && u.admits(r, q, authz.Deploy, app),
 		ProvedUntil:   provedUntil(q.sess.ProvedAt, u.now())}
 }
