@@ -2115,7 +2115,11 @@ without saying which (its local API does not answer its prefs), is the
 warning `tailnet-other-server`: its join is not counted, so `sg-tailnet`
 keeps its key. Check that `tailnet.control_url` names the server as the
 device logs in to it (scheme, host and port), and that `tailnet.image` is
-a Tailscale release.
+a Tailscale release. A tailscaled that does not answer the agent within a
+second is the warning `tailnet-not-answering` at once: the agent's reports
+ask it again only after two minutes, so a stuck `sg-tailnet` slows the
+node's loop by a second, not more, and the routes on the tailnet answer
+403 meanwhile.
 
 The pair keeps its traffic off the apps' networks: its default route is the
 edge network's (which is why it needs Docker 28). When the node finds a way

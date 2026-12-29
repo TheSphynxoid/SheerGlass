@@ -531,7 +531,7 @@ func plainReport(in reportIn, why func(containerStateIn) string) Report {
 var (
 	tailnetV4     = netip.MustParsePrefix("100.64.0.0/10")
 	tailnetV6     = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
-	tailnetStates = []string{"running", "needs-login", "needs-machine-auth", "stopped", "starting", unknownState}
+	tailnetStates = []string{"running", "needs-login", "needs-machine-auth", "stopped", "starting", "not-answering", unknownState}
 )
 
 // takeTailnet is what a node tells of the box's tailnet device: each

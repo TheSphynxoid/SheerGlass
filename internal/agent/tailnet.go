@@ -82,6 +82,15 @@ var tailnetStates = map[string]string{
 
 const tailnetUnknown = "unknown"
 
+// tailnetNotAnswering is the report's word for a tailscaled that took a
+// check's wait (verifyDeadline) without answering: the reports of the
+// next tailnetStuckFor say it without asking.
+const tailnetNotAnswering = "not-answering"
+
+// tailnetStuckFor is how long the reports ask a tailscaled that did not
+// answer no more (a check still asks, within its own wait).
+const tailnetStuckFor = 2 * time.Minute
+
 // tailnetV4 and tailnetV6 are the ranges a device of a tailnet has its
 // addresses in (Tailscale's, and Headscale's within them).
 var (
@@ -350,7 +359,22 @@ type tailnetSource struct {
 	self     *tailnetSelf
 	at       time.Time
 	failedAt time.Time
+	stuckAt  time.Time     // a report's read was cut short by its wait
 	fetching chan struct{} // closed when the read under way ends
+}
+
+// stuck reports whether a report's read was cut short within
+// tailnetStuckFor and no read has answered since.
+func (s *tailnetSource) stuck() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.stuckAt.IsZero() && s.clk.Now().Sub(s.stuckAt) < tailnetStuckFor
+}
+
+func (s *tailnetSource) markStuck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stuckAt = s.clk.Now()
 }
 
 // selfFor is the box's device as last read, read again when older than
@@ -394,7 +418,7 @@ func (s *tailnetSource) selfFor(ctx context.Context) (tailnetSelf, bool) {
 		case err != nil:
 			s.self = nil
 		default:
-			s.self, s.at, s.failedAt = &v, s.clk.Now(), time.Time{}
+			s.self, s.at, s.failedAt, s.stuckAt = &v, s.clk.Now(), time.Time{}, time.Time{}
 		}
 		s.mu.Unlock()
 		return v, err == nil
@@ -641,18 +665,33 @@ func (v *Verifier) AskTailnet(dataRoot, dir string) {
 }
 
 // tailnetFacts are what the box's tailnet device tells of itself, for the
-// report, within the engine's timeout; nil on a node without sg-tailnet.
-// What can't be read is the state unknown, without an address.
+// report, within a check's wait (verifyDeadline, on the verifier's clock);
+// nil on a node without sg-tailnet. What can't be read is the state
+// unknown, without an address; a tailscaled that did not answer in time
+// is not-answering, and is not asked by the reports of the next
+// tailnetStuckFor, so that a stuck one slows the node's loop once.
 func (a *Agent) tailnetFacts(ctx context.Context) *api.TailnetFacts {
-	src := a.theVerifier().tailnet.Load()
+	return a.theVerifier().tailnetFacts(ctx)
+}
+
+func (v *Verifier) tailnetFacts(ctx context.Context) *api.TailnetFacts {
+	src := v.tailnet.Load()
 	if src == nil {
 		return nil
 	}
-	sctx, cancel := context.WithTimeout(ctx, a.engineWait())
-	defer cancel()
 	f := &api.TailnetFacts{State: tailnetUnknown}
+	if src.stuck() {
+		f.State = tailnetNotAnswering
+		return f
+	}
+	sctx, cancel := v.withDeadline(ctx)
+	defer cancel()
 	self, ok := src.selfFor(sctx)
 	if !ok {
+		if sctx.Err() != nil && ctx.Err() == nil {
+			src.markStuck()
+			f.State = tailnetNotAnswering
+		}
 		return f
 	}
 	f.State, f.Server = self.State, self.Server

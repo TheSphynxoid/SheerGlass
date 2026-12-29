@@ -693,6 +693,11 @@ const (
 	// control server than tailnet.control_url names, or without saying
 	// which: its join never counts. NodeStatus.Tailnet says it too.
 	WarnTailnetOtherServer = "tailnet-other-server"
+	// WarnTailnetNotAnswering: the box's tailnet device on the ingress node
+	// (Key) did not answer its agent's read in time (its last report says
+	// not-answering): the routes on the tailnet answer 403 while it does
+	// not.
+	WarnTailnetNotAnswering = "tailnet-not-answering"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

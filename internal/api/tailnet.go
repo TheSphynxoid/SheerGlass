@@ -1002,6 +1002,7 @@ type tailnetSeen struct {
 	outcome   map[string]string    // domain -> the outcome last audited
 	needLogin map[string]time.Time // node id -> since when
 	elsewhere map[string]time.Time // node id -> since when it runs on another server (or none told), unjoined
+	silent    map[string]bool      // node id -> its last report said not-answering
 	keyOK     map[int64]keyCheck   // the auth key's time -> whether it opens
 }
 
@@ -1047,6 +1048,14 @@ func (s *Service) noteTailnetReport(ctx context.Context, nodeID string, facts *T
 		}
 	} else {
 		delete(t.needLogin, nodeID)
+	}
+	if facts != nil && facts.State == "not-answering" {
+		if t.silent == nil {
+			t.silent = map[string]bool{}
+		}
+		t.silent[nodeID] = true
+	} else {
+		delete(t.silent, nodeID)
 	}
 	addrs := tailnetAddrs(facts)
 	key := fmt.Sprint(addrs)
@@ -1270,6 +1279,14 @@ func (s *Service) tailnetNodeWarnings(ctx context.Context, ingID, node string) (
 					"its join is not counted, so sg-tailnet keeps its auth key; check that tailnet.control_url names the server as the device logs in to it "+
 					"(scheme, host and port), and that tailnet.image is a Tailscale release whose local API answers its prefs", node, since.UTC().Format(time.RFC3339), TailnetOtherServer)})
 		}
+	}
+	s.tailnet.mu.Lock()
+	silent := s.tailnet.silent[ingID]
+	s.tailnet.mu.Unlock()
+	if silent {
+		out = append(out, Warning{Kind: WarnTailnetNotAnswering, Key: node, Message: fmt.Sprintf(
+			"the box's tailnet device on %s did not answer its agent in time (%s): sg-tailnet's tailscaled may be stuck, "+
+				"and the routes on the tailnet answer 403 while it is; its agent asks again within two minutes. If it lasts, look at sg-tailnet on that node (sudo docker logs sg-tailnet)", node, WarnTailnetNotAnswering)})
 	}
 	if since, ok := s.needsLoginSince(ingID); ok && s.now().Sub(since) >= tailnetLoginGrace {
 		out = append(out, Warning{Kind: WarnTailnetNeedsLogin, Key: node, Message: fmt.Sprintf(

@@ -1323,3 +1323,33 @@ func TestTailnetJoinRacesAServerChange(t *testing.T) {
 		}
 	})
 }
+
+// A node whose tailscaled did not answer its report's read (not-answering)
+// is a warning at once, which names sg-tailnet; a report that reads it ends
+// the warning.
+func TestTailnetNotAnsweringWarns(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	warned := func() bool {
+		t.Helper()
+		st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(st.Warnings, func(w Warning) bool {
+			return w.Kind == WarnTailnetNotAnswering && strings.Contains(w.Message, "sg-tailnet") && strings.Contains(w.Message, "("+WarnTailnetNotAnswering+")")
+		})
+	}
+	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{State: "not-answering"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !warned() {
+		t.Error("not said")
+	}
+	tailnetReport(t, f, "running")
+	if warned() {
+		t.Error("still said once it answers")
+	}
+}

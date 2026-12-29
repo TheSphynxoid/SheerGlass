@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -877,5 +878,39 @@ func TestSelfNamesTheControlServer(t *testing.T) {
 		if err != nil || self.Server != "" || self.State != "running" {
 			t.Errorf("prefs %q: self %+v, %v", prefs, self, err)
 		}
+	}
+}
+
+// A tailscaled that never answers costs the report a check's wait
+// (verifyDeadline, on the verifier's clock) once: the reports after say
+// not-answering without asking, for tailnetStuckFor, and then ask again.
+// One that answers again is reported as ever.
+func TestReportBoundsAStuckTailscaled(t *testing.T) {
+	f := newFakeLocalAPI(t)
+	v, _, clk := newTailnetVerifier(t, tailnetTable(), f)
+	asked := make(chan string, 8)
+	f.set(func(f *fakeLocalAPI) { f.hang, f.asked = true, asked })
+	ctx := context.Background()
+	got := make(chan *api.TailnetFacts, 1)
+	mark := clk.Mark()
+	go func() { got <- v.tailnetFacts(ctx) }()
+	<-asked
+	clk.BlockUntilNew(mark, 1)
+	clk.Advance(verifyDeadline)
+	if r := <-got; r == nil || r.State != tailnetNotAnswering {
+		t.Fatalf("a stuck read: %+v", r)
+	}
+	for i := 0; i < 3; i++ {
+		if r := v.tailnetFacts(ctx); r == nil || r.State != tailnetNotAnswering {
+			t.Fatalf("the report after: %+v", r)
+		}
+	}
+	if len(asked) != 0 {
+		t.Errorf("asked again within tailnetStuckFor: %d", len(asked))
+	}
+	f.set(func(f *fakeLocalAPI) { f.hang, f.asked = false, nil })
+	clk.Advance(tailnetStuckFor)
+	if r := v.tailnetFacts(ctx); r == nil || r.State != "running" {
+		t.Errorf("once it answers: %+v", r)
 	}
 }

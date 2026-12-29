@@ -197,6 +197,7 @@ func TestTakeTailnet(t *testing.T) {
 		{&TailnetFacts{IPv4: "::ffff:100.64.0.1", IPv6: "fd7a:115c:a1e0::1%eth0", State: ""}, &TailnetFacts{State: "unknown"}},
 		{&TailnetFacts{IPv4: "100.064.0.1", IPv6: "FD7A:115C:A1E0::1", State: "needs-machine-auth"}, &TailnetFacts{IPv6: "fd7a:115c:a1e0::1", State: "needs-machine-auth"}},
 		// A control server is its hash alone: 16 lowercase hex.
+		{&TailnetFacts{State: "not-answering", IPv4: "100.64.0.1"}, &TailnetFacts{State: "not-answering", IPv4: "100.64.0.1"}},
 		{&TailnetFacts{State: "running", Server: "0123456789abcdef"}, &TailnetFacts{State: "running", Server: "0123456789abcdef"}},
 		{&TailnetFacts{State: "running", Server: "0123456789ABCDEF"}, &TailnetFacts{State: "running"}},
 		{&TailnetFacts{State: "running", Server: "https://hs.example"}, &TailnetFacts{State: "running"}},
