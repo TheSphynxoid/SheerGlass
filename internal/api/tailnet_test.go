@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +35,11 @@ func tailnetReady(t *testing.T, f *fixture) {
 		f.keyNode(t)
 	}
 	announceVerifier(t, f)
+	// An agent that says tailnet=1 polls as v0.21.0 does: able to roll,
+	// rename and run the verifier too.
+	if _, err := f.node.Poll(ctx, f.nodeID, 0, ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.srv.noteTailnet(ctx, f.nodeID, "node", true); err != nil {
 		t.Fatal(err)
 	}
@@ -692,5 +699,93 @@ func TestTailnetKeyOnlyUntilTheFirstJoin(t *testing.T) {
 	report("running")
 	if has, _ := pairHasKey(t, f); has {
 		t.Error("joined again, sg-tailnet still has its key")
+	}
+}
+
+// A save says the pair's stop by what its recompose makes anew, either
+// container of the pair, and nothing when nothing of it changes: a second
+// app on the tailnet (on a network of its own), ingress.caddy_image (only
+// sg-caddytailnet), a DNS challenge token that covers no name of the
+// tailnet, public.dns01 that comes to cover them, and a new control server
+// with its key.
+func TestTailnetSaveSaysWhatItDoes(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := publicEntryFixture(t)
+	tailnetReady(t, f)
+	svc := f.srv.Service()
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.net", ""), nil)
+	if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: "running"}}); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := pairHasKey(t, f); has {
+		t.Fatal("joined, the key stays")
+	}
+	res := deployAs(t, f, org, "wiki", tailnetOnly("wiki", "wiki.example.net", ""), nil)
+	if saysPart(res.Warnings, "a few seconds") {
+		t.Errorf("a second app on the tailnet says the pair stops: %q", res.Warnings)
+	}
+	type step struct {
+		values map[string]any
+		stops  bool
+	}
+	for _, c := range []step{
+		{map[string]any{"ingress.caddy_image": dnsCaddyImage}, true},
+		{map[string]any{"public.dns01_token": dnsToken}, false},
+		{map[string]any{"public.mode": "direct", "public.hostname": publicHost, "public.dns01": true}, true},
+		{map[string]any{"tailnet.control_url": "https://headscale.example.net", "tailnet.auth_key": "tskey-auth-h3adscaleKeyOfTheTailnet0123456789"}, true},
+	} {
+		before, _ := nodeAssignment(t, f, f.nodeID)
+		dry, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, c.values), true)
+		if err != nil {
+			t.Fatalf("%v, preview: %v", c.values, err)
+		}
+		res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, c.values), false)
+		if err != nil {
+			t.Fatalf("%v: %v", c.values, err)
+		}
+		after, _ := nodeAssignment(t, f, f.nodeID)
+		made := hashOf(after, ingress.TailnetName) != hashOf(before, ingress.TailnetName) ||
+			hashOf(after, ingress.CaddyTailnetName) != hashOf(before, ingress.CaddyTailnetName)
+		if made != c.stops {
+			t.Errorf("%v: the pair made anew %v, want %v", c.values, made, c.stops)
+		}
+		if saysPart(res.Warnings, tailnetStopNote) != c.stops || saysPart(dry.Warnings, tailnetStopNote) != c.stops {
+			t.Errorf("%v: the save says %q, its preview %q; want the stop %v", c.values, res.Warnings, dry.Warnings, c.stops)
+		}
+	}
+}
+
+// The tailnet's auth key reaches no log line and no audit entry, on the
+// paths that read it: its save, the compose of the pair, a deploy, the
+// node's reports and its join, status.
+func TestTailnetKeyNeverInLogsOrAudit(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", "      tailnet_dns: public\n"), nil)
+	for _, state := range []string{"starting", "running", "needs-login"} {
+		if err := f.node.Report(ctx, f.nodeID, Report{Tailnet: &TailnetFacts{IPv4: "100.64.0.7", State: state}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const next = "tskey-auth-l0ggedNeverKeyOfTheTailnet0123456789"
+	if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.auth_key": next}), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Status(ctx, OwnerActor(org, SourceCLI)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.node.Poll(ctx, f.nodeID, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	all := logs.String() + auditText(t, f.st)
+	for _, k := range []string{testTailnetKey, next} {
+		if strings.Contains(all, k) {
+			t.Errorf("the key %q... is in the log or the audit", k[:12])
+		}
 	}
 }
