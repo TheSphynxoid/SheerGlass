@@ -241,10 +241,14 @@ func readerSetup(role, verifier string, endLeftovers bool) (string, error) {
 	user := `n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%'`
 	end := ""
 	if endLeftovers {
+		// A loop, not a WHERE: postgres may evaluate a WHERE's terms in any
+		// order, and would end sessions that are not the role's.
 		end = `
-  IF EXISTS (SELECT FROM pg_stat_activity a WHERE a.usesysid = r AND a.pid <> pg_backend_pid() AND NOT pg_terminate_backend(a.pid, 5000)) THEN
-    RAISE EXCEPTION '` + setupOwnsMarker + `';
-  END IF;`
+  FOR x IN SELECT a.pid FROM pg_stat_activity a WHERE a.usesysid = r AND a.pid <> pg_backend_pid() LOOP
+    IF NOT pg_terminate_backend(x.pid, 5000) AND EXISTS (SELECT FROM pg_stat_activity a WHERE a.pid = x.pid AND a.usesysid = r) THEN
+      RAISE EXCEPTION '` + setupOwnsMarker + `';
+    END IF;
+  END LOOP;`
 	}
 	shipped := "'" + strings.Join(shippedExtensions, "', '") + "'"
 	ext := `EXISTS (SELECT FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
