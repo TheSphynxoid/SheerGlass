@@ -2337,7 +2337,7 @@
             "type": "boolean"
           },
           "tailnet": {
-            "description": "Tailnet is, on the box's ingress node when the reader's apps have a list with a tailnet entry there, why those routes are served on no edge: tailnet-agent-too-old, tailnet-no-node-key, tailnet-no-auth-key, tailnet-auth-key-unreadable or tailnet-state-unreadable; or, while the pair runs, the gate's word (Gate's words) when the verifier can't decide them, so that they answer 403 on the tailnet. Empty otherwise (WarnTailnetOff says what to do).",
+            "description": "Tailnet is, on the box's ingress node when the reader's apps have a list with a tailnet entry there, why those routes are served on no edge: tailnet-agent-too-old, tailnet-no-node-key, tailnet-no-auth-key, tailnet-auth-key-unreadable or tailnet-state-unreadable; tailnet-other-server while its device runs on another control server (WarnTailnetOtherServer); or, while the pair runs, the gate's word (Gate's words) when the verifier can't decide them, so that they answer 403 on the tailnet. Empty otherwise (WarnTailnetOff says what to do).",
             "type": "string"
           }
         },

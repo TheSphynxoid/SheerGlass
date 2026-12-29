@@ -448,7 +448,8 @@ type NodeStatus struct {
 	// list with a tailnet entry there, why those routes are served on no
 	// edge: tailnet-agent-too-old, tailnet-no-node-key,
 	// tailnet-no-auth-key, tailnet-auth-key-unreadable or
-	// tailnet-state-unreadable; or, while the pair
+	// tailnet-state-unreadable; tailnet-other-server while its device runs
+	// on another control server (WarnTailnetOtherServer); or, while the pair
 	// runs, the gate's word (Gate's words) when the verifier can't decide
 	// them, so that they answer 403 on the tailnet. Empty otherwise
 	// (WarnTailnetOff says what to do).
@@ -687,6 +688,11 @@ const (
 	// (Key) serves its routes can't be told now (its state could not be
 	// read); the server log says why.
 	WarnTailnetUnknown = "tailnet-unknown"
+	// WarnTailnetOtherServer: the box's tailnet device on the ingress node
+	// (Key) has run for five minutes or more, not joined, on another
+	// control server than tailnet.control_url names, or without saying
+	// which: its join never counts. NodeStatus.Tailnet says it too.
+	WarnTailnetOtherServer = "tailnet-other-server"
 )
 
 // Warning is one thing in Status that needs attention. Its message never

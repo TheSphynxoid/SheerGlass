@@ -52,13 +52,22 @@ const (
 	// be read; the pair alone is held until a save of tailnet.auth_key
 	// resets the record.
 	TailnetStateUnreadable = "tailnet-state-unreadable"
+	// TailnetOtherServer: the device has run for tailnetLoginGrace on
+	// another control server than the settings name, or without telling
+	// which (its prefs can't be read), so its join never counts.
+	TailnetOtherServer = "tailnet-other-server"
 )
 
 // tailnetJoinHook and tailnetResetHook, when set (tests), run between what
 // noteTailnetJoin and tailnetServerChanged read and their update.
 var tailnetJoinHook, tailnetResetHook func()
 
-// tailnetServerNote is what a save that changes the control server says.
+// tailnetServerNote is what a save that changes the control server says
+// once the device has joined one: the routes are closed until it joins the
+// new one (tailnetJoin.closedFor). tailnetServerFreshNote says it when the
+// device had joined none, and nothing closes.
+const tailnetServerFreshNote = "the box's tailnet device starts anew on the new control server, from an empty state, with the key saved: it had joined no server yet, so its routes on the tailnet are served once it has joined there"
+
 const tailnetServerNote = "the box's tailnet device starts anew on the new control server, from an empty state: the routes served on the tailnet answer 403 until it has joined there (tailnet-server-changed), " +
 	"and its state of the old server is removed then; the old device stays in the old server's admin: delete it there"
 
@@ -349,8 +358,13 @@ func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, gen int64,
 	switch facts.State {
 	case "running":
 		if facts.Server != server {
-			return // on another server, or none told: no join here
+			// On another server, or none told (its prefs can't be read): no
+			// join here. While a join is awaited, status says so after a
+			// while (TailnetOtherServer).
+			s.tailnet.otherServer(nodeID, j.withKey(), s.now())
+			return
 		}
+		s.tailnet.otherServer(nodeID, false, time.Time{})
 		if !j.withKey() {
 			if j.LostAt > 0 { // back without a key: as joined
 				joinedAt := j.JoinedAt
@@ -397,6 +411,7 @@ func (s *Service) noteTailnetJoin(ctx context.Context, nodeID string, gen int64,
 			log.Printf("sheerglassd: api: audit node.tailnet_joined %s: %v", nodeID, err)
 		}
 	case "needs-login", "needs-machine-auth":
+		s.tailnet.otherServer(nodeID, false, time.Time{})
 		if j.JoinedAt > 0 && j.LostAt == 0 {
 			// The vault's clock, which keyAt is on: a key saved after the
 			// loss is newer than it.
@@ -947,8 +962,11 @@ func (s *Service) tailnetSaveNotes(ctx context.Context, org string, values map[s
 		return nil, err
 	}
 	var out []string
-	if moved {
+	switch {
+	case moved && j.closedFor(ingress.TailnetServer(proposed.Tailnet.ControlURL)):
 		out = append(out, tailnetServerNote)
+	case moved:
+		out = append(out, tailnetServerFreshNote)
 	}
 	// Whether the save sends a key: a new server's device has no join; a
 	// key saved now is newer than any loss.
@@ -983,6 +1001,7 @@ type tailnetSeen struct {
 	addrs     map[string]string    // node id -> the addresses last ensured, as joined
 	outcome   map[string]string    // domain -> the outcome last audited
 	needLogin map[string]time.Time // node id -> since when
+	elsewhere map[string]time.Time // node id -> since when it runs on another server (or none told), unjoined
 	keyOK     map[int64]keyCheck   // the auth key's time -> whether it opens
 }
 
@@ -1042,6 +1061,33 @@ func (s *Service) noteTailnetReport(ctx context.Context, nodeID string, facts *T
 		t.addrs = map[string]string{}
 	}
 	t.addrs[nodeID] = key
+}
+
+// otherServer records whether the ingress node nodeID's device runs, not
+// joined, on another control server than tailnet.control_url names (or
+// does not say which), keeping since when it does.
+func (t *tailnetSeen) otherServer(nodeID string, is bool, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !is {
+		delete(t.elsewhere, nodeID)
+		return
+	}
+	if t.elsewhere == nil {
+		t.elsewhere = map[string]time.Time{}
+	}
+	if _, ok := t.elsewhere[nodeID]; !ok {
+		t.elsewhere[nodeID] = now
+	}
+}
+
+// otherServerSince is since when the ingress node's device has run on
+// another control server, not joined; false when it does not.
+func (s *Service) otherServerSince(nodeID string) (time.Time, bool) {
+	s.tailnet.mu.Lock()
+	defer s.tailnet.mu.Unlock()
+	t, ok := s.tailnet.elsewhere[nodeID]
+	return t, ok
 }
 
 // needsLoginSince is since when the ingress node's device has said it
@@ -1216,6 +1262,14 @@ func (s *Service) tailnetNodeWarnings(ctx context.Context, ingID, node string) (
 			"whether the box's tailnet pair on %s serves its routes can't be told now (%s): the server log says why", node, WarnTailnetUnknown)})
 	case word != "":
 		out = append(out, Warning{Kind: WarnTailnetOff, Key: node, Message: tailnetOffMessage(word, node)})
+	default:
+		if since, ok := s.otherServerSince(ingID); ok && s.now().Sub(since) >= tailnetLoginGrace {
+			word = TailnetOtherServer
+			out = append(out, Warning{Kind: WarnTailnetOtherServer, Key: node, Message: fmt.Sprintf(
+				"the box's tailnet device on %s has run since %s on another control server than tailnet.control_url names, or without saying which (%s): "+
+					"its join is not counted, so sg-tailnet keeps its auth key; check that tailnet.control_url names the server as the device logs in to it "+
+					"(scheme, host and port), and that tailnet.image is a Tailscale release whose local API answers its prefs", node, since.UTC().Format(time.RFC3339), TailnetOtherServer)})
+		}
 	}
 	if since, ok := s.needsLoginSince(ingID); ok && s.now().Sub(since) >= tailnetLoginGrace {
 		out = append(out, Warning{Kind: WarnTailnetNeedsLogin, Key: node, Message: fmt.Sprintf(

@@ -1198,6 +1198,69 @@ func TestUnreadableTailnetStatesHoldThePairAlone(t *testing.T) {
 	}
 }
 
+// A device that runs on another control server than the settings name,
+// or whose prefs can't be read, never counts as joined, and status says so
+// once it has lasted the grace: a word and the node's warning. The server
+// change's note claims 403 only when the routes are closed.
+func TestTailnetOtherServerIsSaid(t *testing.T) {
+	ctx := context.Background()
+	f, _, _ := tailnetBox(t)
+	svc := f.srv.Service()
+	now := time.Now()
+	var mu sync.Mutex
+	svc.clock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	// Nothing joined yet: a change of server closes nothing, and says no 403.
+	res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.control_url": "https://hs.example.net",
+		"tailnet.auth_key": "tskey-auth-h3adscaleKeyOfTheTailnet0123456789"}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saysPart(res.Warnings, "403") || !saysPart(res.Warnings, "starts anew on the new control server") {
+		t.Errorf("the change before any join says %q", res.Warnings)
+	}
+	for _, server := range []string{ingress.TailnetServer(""), ""} {
+		g := tailnetReportAt(t, f)
+		reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: server})
+		if has, _ := pairHasKey(t, f); !has {
+			t.Fatalf("server %q: counted as the join", server)
+		}
+		word := func() string {
+			st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(st.Nodes, func(n NodeStatus) bool { return n.ID == f.nodeID })
+			if slices.ContainsFunc(st.Warnings, func(w Warning) bool { return strings.Contains(w.Message, "("+TailnetOtherServer+")") }) != (st.Nodes[i].Tailnet == TailnetOtherServer) {
+				t.Errorf("the word and the warning disagree: %+v", st)
+			}
+			return st.Nodes[i].Tailnet
+		}
+		if w := word(); w == TailnetOtherServer {
+			t.Errorf("server %q: said before the grace", server)
+		}
+		mu.Lock()
+		now = now.Add(tailnetLoginGrace)
+		mu.Unlock()
+		if w := word(); w != TailnetOtherServer {
+			t.Errorf("server %q: status says %q", server, w)
+		}
+		// The right server: the word goes with the join.
+		reportTailnetAt(t, f, g, TailnetFacts{State: "running", Server: ingress.TailnetServer("https://hs.example.net")})
+		if w := word(); w == TailnetOtherServer {
+			t.Errorf("server %q: still said after the join", server)
+		}
+		if has, _ := pairHasKey(t, f); has {
+			t.Fatalf("server %q: the join did not count", server)
+		}
+		// Again from the start for the next case: a new key after a loss.
+		reportTailnetAt(t, f, g, TailnetFacts{State: "needs-login", Server: ingress.TailnetServer("https://hs.example.net")})
+		if _, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.auth_key": "tskey-auth-an0therKeyOfTheTailnet0123456789"}), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A save that changes the control server while a report's join is under
 // way never stalls the new server's join: the join that was read before
 // the save does not count, and the new server's key is sent. A recompose

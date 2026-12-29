@@ -1524,7 +1524,13 @@ hand). When the tailnet's state can't
 be read, `sheerglass status` says `tailnet-unknown` and the rest as ever.
 A device that has needed a login for five minutes (a used or expired key)
 is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or
-approve the device in the admin.
+approve the device in the admin. A device that has run for five minutes,
+not joined, on another control server than `tailnet.control_url` names, or
+without saying which (its local API does not answer its prefs), is the
+warning `tailnet-other-server`: its join is not counted, so `sg-tailnet`
+keeps its key. Check that `tailnet.control_url` names the server as the
+device logs in to it (scheme, host and port), and that `tailnet.image` is
+a Tailscale release.
 
 A service whose every entry holds `tailnet` gets no tunnel route and no
 public DNS record. Devices on the tailnet find its name with split DNS:
