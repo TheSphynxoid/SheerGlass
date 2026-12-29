@@ -50,6 +50,7 @@ var scopeAllowlist = []allowed{
 	{"cmd/sheerglassd/clearsetting.go", "runClearSetting", "clear-setting on the box, with the server stopped: the default organisation's settings, to name and clear one that can't be opened; it reads no other organisation's"},
 	{"cmd/sheerglassd/clearsetting.go", "recordClearedSettings", "the start after clear-setting: the audit log of the organisation whose setting was cleared, to write settings.cleared once"},
 	{"cmd/sheerglassd/rotatekeys.go", "auditOnce", "rotate-keys on the box: reads the box's own audit log (_platform) for the rotation's entry, so that a rerun after a kill writes it once; it reads no organisation's"},
+	{"internal/api/rollbackopens.go", "servedLists", "sheerglassd rollback, as root on the box, before it restores: reads every organisation's apps in two copies of the database (now, and the one it would put back) to name the services the rollback would open; names only, never an entry"},
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 

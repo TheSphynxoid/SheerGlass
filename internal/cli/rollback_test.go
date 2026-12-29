@@ -67,3 +67,17 @@ func TestRollbackChecksItsInputs(t *testing.T) {
 		t.Fatalf("ran %v", remoteCalls(r))
 	}
 }
+
+// --accept-open goes on to the box, in the plan and in the rollback: the box
+// refuses without it what would open a service a list closes now.
+func TestRollbackPassesAcceptOpen(t *testing.T) {
+	r := &sshRunner{}
+	c, out, _ := upgradeCLI(t, r)
+	if code := c.Run(context.Background(), []string{"rollback", "--ssh", "ubuntu@box", "--accept-open", "--yes"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	got := remoteCalls(r)
+	if len(got) != 2 || !strings.HasSuffix(got[1], "/usr/local/bin/sheerglassd rollback --accept-open --yes") {
+		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
+	}
+}

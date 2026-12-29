@@ -57,14 +57,15 @@ var rootPathCallsAllowed = map[string]string{
 	// to be a regular file with one name (safefile.PlainFile); a link put
 	// there since names a database that root then only reads, and the
 	// folder's owner can write state.db itself anyway.
-	"bindkey.go: unbindKey: store.CheckKey":            "a read-only open after safefile.PlainFile: whether the typed key opens it",
-	"rehearse.go: prepareDB: store.CheckKey":           "a read-only open after safefile.PlainFile: whether the master key opens it",
-	"health.go: checkScrubbed: store.ScrubPending":     "a read-only open after safefile.PlainFile: one flag, for a warning",
-	"auditfiles.go: noteRollback: store.SchemaVersion": "a read-only open after regularFile (safefile.PlainFile): the schema number",
-	"dbbackup.go: copyDB: store.Watch":                 "a read-only open after regularFile: SQLite's count of commits",
-	"rehearse.go: prepareDB: store.DatabaseSize":       "a size, after regularFile; nothing is opened",
-	"rehearse.go: prepareDB: store.SchemaVersion":      "a read-only open after regularFile: the schema number",
-	"rehearse.go: rehearse: store.DatabaseSize":        "a size; nothing is opened",
+	"bindkey.go: unbindKey: store.CheckKey":                  "a read-only open after safefile.PlainFile: whether the typed key opens it",
+	"rehearse.go: prepareDB: store.CheckKey":                 "a read-only open after safefile.PlainFile: whether the master key opens it",
+	"health.go: checkScrubbed: store.ScrubPending":           "a read-only open after safefile.PlainFile: one flag, for a warning",
+	"auditfiles.go: noteRollback: store.SchemaVersion":       "a read-only open after regularFile (safefile.PlainFile): the schema number",
+	"dbbackup.go: copyDB: store.Watch":                       "a read-only open after regularFile: SQLite's count of commits",
+	"rehearse.go: prepareDB: store.DatabaseSize":             "a size, after regularFile; nothing is opened",
+	"rehearse.go: prepareDB: store.SchemaVersion":            "a read-only open after regularFile: the schema number",
+	"rehearse.go: rehearse: store.DatabaseSize":              "a size; nothing is opened",
+	"rollbacklook.go: RollbackDatabases: store.DatabaseSize": "a size, after regularFile; nothing is opened",
 	"rehearse.go: snapshot: store.Snapshot": "a read-only open after regularFile: a copy into root's own working folder, " +
 		"encrypted there; a link put there since gives the backup another database, which only root reads",
 	"upgrade.go: schemaGuard: store.SchemaVersion":  "a read-only open after regularFile: the schema number",

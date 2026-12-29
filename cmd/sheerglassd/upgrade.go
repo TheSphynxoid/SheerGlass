@@ -205,6 +205,7 @@ func runRollback(args []string, out io.Writer) error {
 	yes := fs.Bool("yes", false, "roll back (without it, only say what would be done)")
 	serverOnly := fs.Bool("server-only", false, "roll back only sheerglassd (and its database)")
 	agentOnly := fs.Bool("agent-only", false, "roll back only the agent")
+	acceptOpen := fs.Bool("accept-open", false, "roll back even when that serves to everybody what a list closes now (or when that can't be told); the services are named first")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -249,9 +250,17 @@ func runRollback(args []string, out io.Writer) error {
 	if !rp.Time.IsZero() {
 		fmt.Fprintf(out, "The database goes back to its state at %s: anything done since is lost.\n", rp.Time.Local().Format(time.RFC1123))
 	}
+	opensErr := rollbackOpensCheck(out, rp, *acceptOpen, rollbackOpens(u, rp))
 	if !*yes {
+		if opensErr != nil {
+			fmt.Fprintln(out, "Nothing was changed; run again with --yes --accept-open to roll back all the same.")
+			return nil
+		}
 		fmt.Fprintln(out, "Nothing was changed; run again with --yes to roll back.")
 		return nil
+	}
+	if opensErr != nil {
+		return opensErr
 	}
 	err = u.Rollback(context.Background(), rp)
 	if o := u.Outcome(); rollbackRecorded(rp, o, err) {

@@ -73,7 +73,7 @@ subcommands:
   upgrade --check              record the latest published release and the signed list of
                                security fixes in /var/lib/sheerglass-update; run by
                                sheerglass-update-check.service
-  rollback [--backup DIR] [--yes]
+  rollback [--backup DIR] [--accept-open] [--yes]
                                put back the release an upgrade replaced, database included, as root
   restore --repo REPO [--snapshot ID] [--repo-password-file FILE]
                                on a new box where init never ran: restore the state database from

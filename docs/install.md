@@ -3288,6 +3288,33 @@ snapshot: **anything done since is lost**. It is recorded as
 `upgrade.rolled_back`. On the box, the same is `sudo sheerglassd rollback
 [--yes]`.
 
+**A rollback that would open a service is refused.** Before it puts a
+database back, the rollback compares copies of the database now and of the
+one it would put back (it changes neither). Each exposed service and route
+to the host that has an access list now (from `sheerglass.yaml` or `access
+set`) and that the database put back serves to everybody, or with a list
+that admits more, is named, as `<organisation>/<app> <service> (<domain>)`
+(a route as `routes.<name>`; names only, never an entry or a token), and the
+rollback is refused:
+
+```
+refused: the rollback would open 1 service that a list closes now (named above); put a sign-in of the app's own in front of each, or run it again with --accept-open to roll back all the same
+```
+
+A rollback past v0.21.0 opens every list, as the release before has none: a
+service on the tailnet alone counts too. A service or route the database put
+back doesn't have is not counted: it stops being served. When either copy
+can't be made or read (a key that doesn't fit, a damaged backup, no room
+for the copies, an app whose spec can't be read), it is refused too,
+saying which and why. `--accept-open` (`sheerglass rollback --ssh ...
+--accept-open`, or `sudo sheerglassd rollback --yes --accept-open`) rolls
+back all the same, after naming them. Nothing found says nothing, and a
+rollback of the agent alone, or one that puts no database back, checks
+nothing. The copies are made in the upgrade's working folder, in memory when
+there is room and otherwise in `/root/sheerglass-backups`, which needs room
+for about four times `state.db` then; they are overwritten and removed
+within 5 minutes.
+
 Apps keep running. But containers that changed since the upgrade are made again
 at the next deploy on their node, because the database that comes back doesn't
 know them. A database container is then restarted too, if it is one of them.
@@ -4655,6 +4682,9 @@ release with migrations. What to know:
   admit. Only what the app checks itself (its own sign-in) holds through a
   rollback: before you roll back past v0.21.0, put that in front of each
   service that must stay closed, or don't roll back.
+  `sheerglassd rollback` checks this before it changes anything (see
+  "Rolling back an upgrade"): it names each service it would open and
+  refuses without `--accept-open`.
 
 **Log drivers.** A node passes a container's log driver to Docker only as
 SheerGlass sets it: `local` with a size cap (every app's container),

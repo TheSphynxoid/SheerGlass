@@ -16,12 +16,13 @@ var backupNameRe = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
 // and the previous binaries. It shows what it would do and asks first,
 // unless --yes.
 func (c *CLI) rollback(ctx context.Context, args []string) error {
-	f := c.newFlags("rollback", "rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--yes]")
+	f := c.newFlags("rollback", "rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--accept-open] [--yes]")
 	target := f.String("ssh", "", "the box, as for ssh: user@host")
 	backup := f.String("backup", "", "the backup to roll back to, by its name in /root/sheerglass-backups (default: the newest upgrade with something to roll back)")
 	yes := f.Bool("yes", false, "roll back without asking")
 	serverOnly := f.Bool("server-only", false, "roll back only sheerglassd (and its database)")
 	agentOnly := f.Bool("agent-only", false, "roll back only the agent")
+	acceptOpen := f.Bool("accept-open", false, "roll back even when that serves to everybody what an access list closes now, or when that can't be told")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -48,6 +49,9 @@ func (c *CLI) rollback(ctx context.Context, args []string) error {
 	}
 	if *agentOnly {
 		cmd += " --agent-only"
+	}
+	if *acceptOpen {
+		cmd += " --accept-open"
 	}
 	if !*yes {
 		// Show what it would do (nothing changes without --yes), then ask.

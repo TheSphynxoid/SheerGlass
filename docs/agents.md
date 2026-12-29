@@ -3520,8 +3520,15 @@ Flags:
   `--agent-only` takes the newest agent upgrade.
 - It shows its plan first. `--yes` skips the question, and
   `--backup <UTC time>` names a backup.
-- On the box, the same is `sudo sheerglassd rollback [--backup DIR] [--yes]`.
+- On the box, the same is `sudo sheerglassd rollback [--backup DIR] [--accept-open] [--yes]`.
   Without `--yes` it only prints the plan.
+- It is refused when the database it puts back would serve to everybody, or
+  more widely, a service or route an access list closes now (a rollback
+  past v0.21.0 opens every list), and when that can't be told. It names each
+  as `<organisation>/<app> <service> (<domain>)` first. Don't add
+  `--accept-open` on your own: show the person the services it names, and
+  pass it only when they say to roll back all the same ("Rolling back an
+  upgrade" in install.md).
 - Going back from v0.15.0 to v0.14.0 needs this snapshot: it is the only
   supported way back. Never run an older `sheerglassd` on a v0.15.0
   database, and do not count on reinstalling v0.15.0 to repair it:

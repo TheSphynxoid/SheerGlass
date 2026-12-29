@@ -30,6 +30,11 @@ release you know. The whole story of a release is in
   list since the upgrade is open to everybody, and routes and tailnet-only
   services are gone. Only an app's own sign-in holds through it ("Upgrading
   to v0.21.0" in install.md).
+- Newly refused: a rollback (`sheerglass rollback`, `sheerglassd rollback`)
+  that would serve to everybody, or more widely, a service or route a list
+  closes now, and one where that can't be told. It names each service first;
+  `--accept-open` rolls back all the same ("Rolling back an upgrade" in
+  install.md).
 - A refused request gets `403 Forbidden` from Caddy and never reaches the
   service. `sheerglass access show` and `sheerglass app` print why a
   service's tokens are refused, when they are (`! closed (<word>)` or `!

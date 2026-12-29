@@ -196,7 +196,7 @@ commands:
                                  (recovery: copy this build over SSH, as before)
   self-update [--check] [--to vX.Y.Z] [--yes] [--json]
                                  (update sheerglass on this computer to a signed release; default: the newest)
-  rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--yes]
+  rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--accept-open] [--yes]
                                  (put back the release an upgrade replaced, database included)
   run <app> <service> [--image ref | --build] [--env NAME=value]... [--secret NAME]... [--timeout 1h] [--detach] -- <command> [args...]
                                  (a command in a throwaway container of the service; exits with its exit code)

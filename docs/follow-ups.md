@@ -2630,15 +2630,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   node.** `TestListOnOffChangedRecreatesNothing` runs the route steps in
   both modes by config hash; no Docker test serves a route to the host
   through sg-caddypublic. Fix: that step in `internal/ingress`'s docker rig.
-- **A rollback past v0.21.0 opens every list, and says nothing.** The
-  rollback puts back the database from before the upgrade, which holds no
-  list; from the ingress node's next assignment every service that got one
-  is open to everybody, its routes and tailnet-only services gone. The
-  rollback runs v0.21.0's own `sheerglassd rollback`, which could see it.
-  Fix: that command names each service a rollback to a release before
-  v0.21.0 would open, and refuses until the operator accepts each, as
-  turning direct mode off does (`--accept-open`); `sheerglass rollback`
-  passes it on.
 - **After a server change, a joined device on the wrong server is not
   named.** When `tailnet.control_url` changed on a joined device, `status`
   says `tailnet-server-changed` alone: `tailnet-other-server` is never said,
