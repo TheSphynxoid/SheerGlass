@@ -167,7 +167,7 @@ type Verifier struct {
 	asks      int
 	asksOf    map[string]int
 	asksOfOrg map[string]int
-	busySaid bool
+	busySaid  bool
 
 	// inCheck, when set, runs while a check holds its slot (tests).
 	inCheck func()
