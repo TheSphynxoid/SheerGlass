@@ -112,7 +112,7 @@ func TestAccessSetClearShow(t *testing.T) {
 	if r.Closed || r.Allow == nil || len(r.Allow.Entries) != 2 || !r.Allow.NeedsVerifier() {
 		t.Errorf("the route is %+v", r)
 	}
-	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify == nil || len(a.Verify.Routes[domain]) != 1 {
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify == nil || len(onNode(a.Verify, domain)) != 1 {
 		t.Errorf("the verifier's entries are %+v", a.Verify)
 	}
 	if now := hashesOnNode(t, f); !reflect.DeepEqual(now, was) {
@@ -516,7 +516,7 @@ func TestUnreadableAccessOverrideNeverOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)
-	macs := a.Verify.Routes[domain]
+	macs := onNode(a.Verify, domain)
 	damageCell(t, f, "overrides", "value_enc", "org_id=? AND app=? AND path=?", org, "gate", "web.expose.allow")
 
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
@@ -525,7 +525,7 @@ func TestUnreadableAccessOverrideNeverOpens(t *testing.T) {
 		t.Fatalf("with its override unreadable the route is %+v: served open or lost its list", r)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	if a.Verify == nil || !slices.EqualFunc(a.Verify.Routes[domain], macs, func(x, y model.VerifyEntry) bool { return x.MAC == y.MAC }) {
+	if a.Verify == nil || !slices.EqualFunc(onNode(a.Verify, domain), macs, func(x, y model.VerifyEntry) bool { return x.MAC == y.MAC }) {
 		t.Errorf("the verifier's entries are %+v, want %+v", a.Verify, macs)
 	}
 	_, err := svc.Deploy(ctx, owner, "gate", DeployRequest{Spec: exposedSpec("gate", domain)})
@@ -599,7 +599,7 @@ func TestAccessAuditNamesKindsNeverTokens(t *testing.T) {
 		t.Errorf("access.clear data = %+v", d)
 	}
 	key := openVerifyKey(t, k, gateServedAfterSet(t, f, svc, owner, domain))
-	mac := macOf(key, domain, "X-Ops-Token", opsValue)
+	mac := macOf(key, routeKey(t, f, org, "gate", domain), "X-Ops-Token", opsValue)
 	b, _ := json.Marshal(f.auditActions(t))
 	for _, s := range []string{opsValue, opsValue[:12], mac, `\"everybody\"`} {
 		if strings.Contains(string(b), s) {
@@ -616,7 +616,7 @@ func gateServedAfterSet(t *testing.T, f *fixture, svc *Service, owner Actor, dom
 		t.Fatal(err)
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)
-	if a.Verify == nil || len(a.Verify.Routes[domain]) != 1 {
+	if a.Verify == nil || len(onNode(a.Verify, domain)) != 1 {
 		t.Fatalf("the verifier's table is %+v", a.Verify)
 	}
 	return a.Verify
@@ -819,7 +819,7 @@ func TestTokenOfAnOverrideRegatesAtOnce(t *testing.T) {
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
-	if es := a.Verify.Routes[domain]; len(es) != 1 || es[0].MAC != macOf(key, domain, "X-Ops-Token", newValue) {
+	if es := onNode(a.Verify, domain); len(es) != 1 || es[0].MAC != macOf(key, routeKey(t, f, org, "gate", domain), "X-Ops-Token", newValue) {
 		t.Errorf("after the set the entries are %+v", es)
 	}
 	p, err := svc.PlanDeleteSecret(ctx, owner, "gate", "OPS")
@@ -829,8 +829,8 @@ func TestTokenOfAnOverrideRegatesAtOnce(t *testing.T) {
 	if _, err := svc.DeleteSecret(ctx, owner, "gate", "OPS", p.Digest); err != nil {
 		t.Fatal(err)
 	}
-	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(a.Verify.Routes[domain]) != 0 {
-		t.Errorf("after the deletion the entries are %+v", a.Verify.Routes[domain])
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && len(onNode(a.Verify, domain)) != 0 {
+		t.Errorf("after the deletion the entries are %+v", onNode(a.Verify, domain))
 	}
 }
 
@@ -1040,7 +1040,7 @@ func TestDomainChangeWindowKeepsTheList(t *testing.T) {
 		}
 		served = ingressRoutes(t, f)[moved]
 		if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil {
-			macs = len(a.Verify.Routes[moved])
+			macs = len(onNode(a.Verify, moved))
 		}
 		mustSaveSettings(t, f, map[string]any{"ingress.node": "edge"}, false)
 	}

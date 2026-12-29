@@ -20,7 +20,7 @@ func bearerEntries(t *testing.T, f *fixture, route string) []model.VerifyEntry {
 		return nil
 	}
 	var out []model.VerifyEntry
-	for _, e := range a.Verify.Routes[route] {
+	for _, e := range onNode(a.Verify, route) {
 		if e.Header == "Authorization" {
 			out = append(out, e)
 		}
@@ -54,7 +54,7 @@ func TestTokenSetRacingTheFirstGatingDeploy(t *testing.T) {
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
 	es := bearerEntries(t, f, domain)
-	if len(es) != 1 || es[0].MAC != macOf(key, domain, "Authorization", next) {
+	if len(es) != 1 || es[0].MAC != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Errorf("after the racing set the entries are %+v, want the new value's alone", es)
 	}
 	if !strings.Contains(notice, "admits the new value") {
@@ -96,7 +96,7 @@ func TestTokenSetSaysWhatItDid(t *testing.T) {
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
 	es := bearerEntries(t, f, domain)
-	if len(es) != 1 || es[0].MAC != macOf(key, domain, "Authorization", back) {
+	if len(es) != 1 || es[0].MAC != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", back) {
 		t.Errorf("a set after a delete left the entries %+v", es)
 	}
 	if !strings.Contains(notice, "admits the new value") {
@@ -174,10 +174,10 @@ func TestFailedRecomposeAfterSetIsRetried(t *testing.T) {
 	}
 	a := gateServed(t, f)
 	key := openVerifyKey(t, k, a.Verify)
-	if !slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool {
-		return e.MAC == macOf(key, domain, "Authorization", next)
+	if !slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool {
+		return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next)
 	}) {
-		t.Errorf("the next poll served %+v, not the new value's entry", a.Verify.Routes[domain])
+		t.Errorf("the next poll served %+v, not the new value's entry", onNode(a.Verify, domain))
 	}
 }
 
@@ -231,7 +231,7 @@ func TestReplaceRacingADeployIsRefused(t *testing.T) {
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
-	if gateMAC(t, f, domain) != macOf(key, domain, "Authorization", gateValue) {
+	if gateMAC(t, f, domain) != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue) {
 		t.Error("the deploy's hashes are not under the key the node has")
 	}
 }

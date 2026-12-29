@@ -289,6 +289,10 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 		frags[r.app] = f
 		apps = append(apps, r.app)
 	}
+	appIDs, err := appIDsOf(ctx, all)
+	if err != nil {
+		return nil, err
+	}
 	var out []hostedRoute
 	for _, app := range apps {
 		raw, _, err := all.LatestSpec(ctx, app)
@@ -390,6 +394,7 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			}
 			h := hostedRoute{org: all.Org(), app: app, route: e.Route, network: f.Containers[i].Networks[0], allTailnet: allTailnet(e.List(a))}
 			h.tailnet, h.tailnetDNS = hostedTailnet(a, e)
+			h.stampRouteIDs(appIDs[app])
 			out = append(out, h)
 		}
 		for _, sn := range unreadAcc {
@@ -399,9 +404,46 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			}
 			out = append(out, hs...)
 		}
-		out = append(out, hostRoutesOf(all.Org(), app, a, hr)...)
+		for _, h := range hostRoutesOf(all.Org(), app, a, hr) {
+			h.stampRouteIDs(appIDs[app])
+			out = append(out, h)
+		}
 	}
 	return out, nil
+}
+
+// routeIDOf is the route id r is served with (its list's, Sg-Route), the
+// key of the node's verifier table; its domain when it has no list.
+func routeIDOf(r ingress.Route) string {
+	if r.Allow != nil && r.Allow.RouteID != "" {
+		return r.Allow.RouteID
+	}
+	return r.Domain
+}
+
+// appIDsOf are the ids of all's apps by name.
+func appIDsOf(ctx context.Context, all *store.Scoped) (map[string]string, error) {
+	as, err := all.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(as))
+	for _, a := range as {
+		out[a.Name] = a.ID
+	}
+	return out, nil
+}
+
+// stampRouteIDs gives h's lists, built from its app's spec now, their
+// route id: the domain with the app's id (ingress.RouteID), which Sg-Route
+// says and the node's table keys. A list carried from the node's stored
+// config keeps the id it was served with.
+func (h *hostedRoute) stampRouteIDs(appID string) {
+	for _, l := range []*ingress.Allow{h.route.Allow, h.tailnet} {
+		if l != nil && l.RouteID == h.route.Domain {
+			l.RouteID = ingress.RouteID(h.route.Domain, appID)
+		}
+	}
 }
 
 // add appends the box's platform containers and network to a, the

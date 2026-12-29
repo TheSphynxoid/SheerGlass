@@ -217,7 +217,7 @@ func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragm
 		if i := slices.IndexFunc(a.Containers, func(c model.Container) bool { return c.Name == ingress.CaddyName }); i >= 0 {
 			routes, _ := ingress.StoredRoutes(a.Containers[i])
 			for _, rt := range routes {
-				es := a.Verify.Routes[rt.Domain]
+				es := a.Verify.Routes[routeIDOf(rt)]
 				if len(es) == 0 || !slices.ContainsFunc(out.Containers, func(c model.Container) bool {
 					return rt.Dials(c.Name) || (c.PriorName != "" && rt.Dials(c.PriorName))
 				}) {
@@ -466,7 +466,7 @@ func (ct carriedTailnet) carry(hs []hostedRoute, org, app string, cs []model.Con
 		}
 		var es []model.VerifyEntry
 		if ct.table != nil {
-			for _, e := range ct.table.Routes[r.Domain] {
+			for _, e := range ct.table.Routes[routeIDOf(r)] {
 				if e.Tailnet {
 					es = append(es, e)
 				}

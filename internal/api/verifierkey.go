@@ -217,6 +217,10 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 				work = append(work, w)
 				continue
 			}
+			appID, err := sc.AppIDByName(ctx, r.app)
+			if err != nil {
+				return nil, 0, fmt.Errorf("the id of app %s: %w", r.app, err)
+			}
 			for _, e := range ingress.ExposedDomains(sp) {
 				for i, en := range e.List(sp) {
 					if en.Token == "" { // gateEntry makes none
@@ -230,7 +234,7 @@ func (s *Service) regateNode(ctx context.Context, nodeID string, key []byte) (wo
 					if err != nil {
 						return nil, 0, fmt.Errorf("%s of app %s: %w", ownerOf(e).entryText(i), r.app, err)
 					}
-					if ve, ok := gateEntry(e.Route.Domain, en, key, v); ok {
+					if ve, ok := gateEntry(e.Route.Domain, appID, en, key, v); ok {
 						w.routes[e.Route.Domain] = append(w.routes[e.Route.Domain], ve)
 					}
 				}

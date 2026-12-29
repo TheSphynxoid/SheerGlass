@@ -114,7 +114,12 @@ func listOnOff(t *testing.T, version string) {
 		if a.Verify == nil {
 			t.Fatalf("no verifier table, want routes %v", routes)
 		}
-		if got := slices.Sorted(maps.Keys(a.Verify.Routes)); !slices.Equal(got, routes) {
+		var got []string
+		for id := range a.Verify.Routes {
+			d, _ := ingress.RouteDomain(id)
+			got = append(got, d)
+		}
+		if slices.Sort(got); !slices.Equal(got, routes) {
 			t.Errorf("the verifier decides %v, want %v", got, routes)
 		}
 		return a.Verify
@@ -183,7 +188,7 @@ func listOnOff(t *testing.T, version string) {
 		_, err = b.svc.DeleteSecret(ctx, owner, "shop", "OPS", p.Digest)
 		return err
 	}, func(a *model.Assignment, _, _ string) {
-		for _, e := range tableFor(a, shop).Routes[shop] {
+		for _, e := range onNode(tableFor(a, shop), shop) {
 			if e.Header == "X-Ops-Token" && e.MAC != "" {
 				t.Errorf("the deleted token is still admitted: %+v", e)
 			}
@@ -346,7 +351,7 @@ func listOnOff(t *testing.T, version string) {
 // macsOf is the MACs of route's entries in vt, joined.
 func macsOf(vt *model.VerifyTable, route string) string {
 	var out []string
-	for _, e := range vt.Routes[route] {
+	for _, e := range onNode(vt, route) {
 		out = append(out, e.Header+"="+e.MAC)
 	}
 	return strings.Join(out, " ")

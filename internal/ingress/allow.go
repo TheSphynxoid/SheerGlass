@@ -45,10 +45,44 @@ const (
 // it ({http.request.header.<H>}) holds nothing else.
 var tokenHeaderRe = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 
+// RouteID is the route id of domain (canonical) served by the app whose id
+// is appID: what Sg-Route says, the node's verifier table keys and each
+// token's MAC is over (model.VerifyMAC). The app's id keeps a domain that
+// goes to another app from matching the old one's: a Caddy config older
+// than the verifier's table asks with the old app's id, which the new
+// table does not hold. An app's id outlives a rename and a move, so
+// neither changes a route's id. Without an app (a list built from a spec
+// alone, for a check), the domain.
+func RouteID(domain, appID string) string {
+	if appID == "" {
+		return domain
+	}
+	return domain + "@" + appID
+}
+
+// routeAppRe is the app part of a route id: an app's id.
+var routeAppRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// routeDomainOf is RouteDomain's domain of id, "" when id is none.
+func routeDomainOf(id string) string {
+	d, _ := RouteDomain(id)
+	return d
+}
+
+// RouteDomain is the domain of route id id, and whether id is one RouteID
+// makes (its app part, when it has one, an app's id).
+func RouteDomain(id string) (string, bool) {
+	d, app, ok := strings.Cut(id, "@")
+	if ok && !routeAppRe.MatchString(app) {
+		return "", false
+	}
+	return d, true
+}
+
 // Allow is a route's list as the edge checks it. A nil *Allow is
 // everybody: the route as it was before lists.
 type Allow struct {
-	RouteID      string      // what Sg-Route says: the canonical domain
+	RouteID      string      // what Sg-Route says: RouteID of the domain and its app
 	Entries      []AllowRule // the spec's order
 	TokenHeaders []string    // distinct canonical headers, Authorization first when used; header H goes to the verifier as Sg-Token-H
 	// StripHeaders are the headers of the list's tailnet entries' tokens
@@ -194,7 +228,7 @@ func (a *Allow) tokenFree() bool {
 // check reports why a is not a list CaddyConfig writes for domain, nil when
 // it is one.
 func (a *Allow) check(domain string) error {
-	if a.RouteID != domain {
+	if d, ok := RouteDomain(a.RouteID); !ok || d != domain {
 		return fmt.Errorf("its list is the list of %q", a.RouteID)
 	}
 	if len(a.Entries) == 0 {
@@ -297,7 +331,7 @@ func (d allowDecl) allow(routeID string) (*Allow, error) {
 		}
 		a.Entries = append(a.Entries, r)
 	}
-	return a, a.check(routeID)
+	return a, a.check(routeDomainOf(routeID))
 }
 
 // tailnetAllow is the list d declares for routeID, as sg-caddytailnet's
@@ -319,7 +353,7 @@ func (d allowDecl) tailnetAllow(routeID string) (*Allow, error) {
 		}
 		a.Entries = append(a.Entries, r)
 	}
-	return a, a.check(routeID)
+	return a, a.check(routeDomainOf(routeID))
 }
 
 // forbidden is the fixed refusal.

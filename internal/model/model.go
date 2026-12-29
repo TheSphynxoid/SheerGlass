@@ -60,7 +60,8 @@ type VerifyTable struct {
 	// KeySealed is always set: an agent refuses a table whose key is not
 	// sealed, and never keeps it.
 	KeySealed bool `json:"key_sealed,omitempty"`
-	// Routes are, by route id (Sg-Route, the canonical domain), the
+	// Routes are, by route id (Sg-Route: the canonical domain with its
+	// app's id, ingress.RouteID; an app's fragment keys them by domain), the
 	// entries of its list that need the verifier.
 	Routes map[string][]VerifyEntry `json:"routes"`
 	// Peers are the containers that may ask (sg-caddy, sg-caddypublic,

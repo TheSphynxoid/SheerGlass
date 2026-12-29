@@ -188,10 +188,10 @@ func TestAllowListServedEndToEnd(t *testing.T) {
 		t.Error("the sealed key is not the vault's")
 	}
 	want := []model.VerifyEntry{
-		{Header: "Authorization", Bearer: true, MAC: macOf(key, domain, "Authorization", gateValue)},
-		{Prefixes: []string{"198.51.100.0/24"}, Header: "X-Ops-Token", MAC: macOf(key, domain, "X-Ops-Token", opsValue)},
+		{Header: "Authorization", Bearer: true, MAC: macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue)},
+		{Prefixes: []string{"198.51.100.0/24"}, Header: "X-Ops-Token", MAC: macOf(key, routeKey(t, f, org, "gate", domain), "X-Ops-Token", opsValue)},
 	}
-	got := vt.Routes[domain]
+	got := onNode(vt, domain)
 	if len(got) != len(want) {
 		t.Fatalf("the verifier's entries of %s are %+v, want %+v", domain, got, want)
 	}
@@ -218,7 +218,7 @@ func TestAllowListServedEndToEnd(t *testing.T) {
 	}
 	// The node is served the table as stored, sealed to its key.
 	served := gateServed(t, f)
-	if served.Verify == nil || !bytes.Equal(openVerifyKey(t, k, served.Verify), key) || len(served.Verify.Routes[domain]) != 2 {
+	if served.Verify == nil || !bytes.Equal(openVerifyKey(t, k, served.Verify), key) || len(onNode(served.Verify, domain)) != 2 {
 		t.Errorf("the node is served %+v", served.Verify)
 	}
 }
@@ -604,7 +604,7 @@ func gateMAC(t *testing.T, f *fixture, route string) string {
 	if a.Verify == nil {
 		t.Fatal("no verifier table")
 	}
-	for _, e := range a.Verify.Routes[route] {
+	for _, e := range onNode(a.Verify, route) {
 		if e.Header == "Authorization" {
 			return e.MAC
 		}
@@ -633,17 +633,17 @@ func TestTokenSetReplacesTheOldAtOnce(t *testing.T) {
 	for _, c := range a.Containers {
 		hashes[c.Name] = c.ConfigHash
 	}
-	if gateMAC(t, f, domain) != macOf(key, domain, "Authorization", gateValue) {
+	if gateMAC(t, f, domain) != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue) {
 		t.Fatal("the first MAC is not the token's")
 	}
 	const next = "n3w-gate-t0ken-0123456789abcdef0123456789"
 	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
 		t.Fatal(err)
 	}
-	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Error("setting the token did not replace its MAC at once")
 	}
-	if got := gateMAC(t, f, acmeDomain); got != macOf(key, acmeDomain, "Authorization", gateValue) {
+	if got := gateMAC(t, f, acmeDomain); got != macOf(key, routeKey(t, f, acme.ID, "gate", acmeDomain), "Authorization", gateValue) {
 		t.Error("another organisation's app of the same name lost its MAC")
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
@@ -656,7 +656,7 @@ func TestTokenSetReplacesTheOldAtOnce(t *testing.T) {
 	if _, err := f.srv.Service().recompose(ctx, []string{f.nodeID}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Error("a compose for another reason took the old MAC back")
 	}
 	// A value that can't be a token leaves the entry out: refused.
@@ -664,7 +664,7 @@ func TestTokenSetReplacesTheOldAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
+	if slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
 		t.Error("a token too short to be one is still admitted by some MAC")
 	}
 }
@@ -687,12 +687,12 @@ func TestTokenDeleteRefusesAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	es := a.Verify.Routes[domain]
-	if len(es) != 1 || es[0].Header != "X-Ops-Token" || es[0].MAC != macOf(key, domain, "X-Ops-Token", opsValue) {
+	es := onNode(a.Verify, domain)
+	if len(es) != 1 || es[0].Header != "X-Ops-Token" || es[0].MAC != macOf(key, routeKey(t, f, org, "gate", domain), "X-Ops-Token", opsValue) {
 		t.Errorf("after the deletion the entries are %+v, want OPS's alone", es)
 	}
 	for _, e := range es {
-		if e.MAC == macOf(key, domain, "Authorization", gateValue) {
+		if e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue) {
 			t.Error("the deleted token is still admitted")
 		}
 	}
@@ -721,7 +721,7 @@ func TestTokenSetDuringADeployIsNotLost(t *testing.T) {
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
-	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Error("the value set during the deploy is not the one admitted")
 	}
 }
@@ -752,7 +752,7 @@ func TestTokenFilledInReplacesTheOldAtOnce(t *testing.T) {
 	}
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
-	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Error("the filled-in value is not admitted at once")
 	}
 }
@@ -803,7 +803,7 @@ func TestOtherOrgDeployKeepsMACs(t *testing.T) {
 	deployAs(t, f, acme.ID, "gate", gatedSpec("gate", "gate.acme.test"), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	before := a.Verify.Routes
-	if len(before["gate.example.test"]) != 2 || len(before["gate.acme.test"]) != 2 {
+	if len(onNode(a.Verify, "gate.example.test")) != 2 || len(onNode(a.Verify, "gate.acme.test")) != 2 {
 		t.Fatalf("the table is %+v", before)
 	}
 	deployAs(t, f, acme.ID, "shop", acmeShopSpec, nil)
@@ -824,7 +824,7 @@ func TestCarriedRouteKeepsItsAllow(t *testing.T) {
 	const domain = "gate.example.test"
 	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
-	was := a.Verify.Routes[domain]
+	was := onNode(a.Verify, domain)
 	damageSpecOf(t, f, org, "gate")
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
 	r := ingressRoutes(t, f)[domain]
@@ -832,7 +832,7 @@ func TestCarriedRouteKeepsItsAllow(t *testing.T) {
 		t.Errorf("the carried route is %+v", r)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	if a.Verify == nil || !slices.EqualFunc(a.Verify.Routes[domain], was, func(x, y model.VerifyEntry) bool {
+	if a.Verify == nil || !slices.EqualFunc(onNode(a.Verify, domain), was, func(x, y model.VerifyEntry) bool {
 		return x.MAC == y.MAC && x.Header == y.Header && slices.Equal(x.Prefixes, y.Prefixes)
 	}) {
 		t.Errorf("the verifier's entries of the carried route are %+v, want %+v", a.Verify, was)
@@ -842,7 +842,7 @@ func TestCarriedRouteKeepsItsAllow(t *testing.T) {
 	damageFragmentOf(t, f, org, "gate")
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	if a.Verify == nil || len(a.Verify.Routes[domain]) != len(was) {
+	if a.Verify == nil || len(onNode(a.Verify, domain)) != len(was) {
 		t.Errorf("the verifier's entries of an app carried whole are %+v", a.Verify)
 	}
 	if r := ingressRoutes(t, f)[domain]; r.Closed || r.Allow == nil || !r.Allow.NeedsVerifier() {
@@ -1153,7 +1153,7 @@ func TestVerifierKeyReplace(t *testing.T) {
 	if r := ingressRoutes(t, f)[domain]; r.Closed || r.Allow == nil {
 		t.Errorf("after the replacement the route is %+v", r)
 	}
-	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", gateValue) {
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue) {
 		t.Error("the token's entry is not made again under the new key")
 	}
 	st, err := svc.Status(ctx, OwnerActor(org, SourceCLI))
@@ -1209,7 +1209,7 @@ func TestGatedRouteWaitsForTheGateway(t *testing.T) {
 	if r := ingressRoutes(t, f)[domain]; r.Closed || r.Allow == nil {
 		t.Errorf("after the report the route is %+v", r)
 	}
-	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify == nil || len(a.Verify.Routes[domain]) != 2 {
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify == nil || len(onNode(a.Verify, domain)) != 2 {
 		t.Errorf("after the report the table is %+v", a.Verify)
 	}
 }

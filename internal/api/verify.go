@@ -292,6 +292,10 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 	if len(key) != verifierKeyLen {
 		return nil, errors.New("the verifier key is not 32 bytes")
 	}
+	appID, err := sc.AppIDByName(ctx, app)
+	if err != nil {
+		return nil, fmt.Errorf("the id of app %s: %w", app, err)
+	}
 	out := map[string][]model.VerifyEntry{}
 	for _, e := range ingress.ExposedDomains(a) {
 		for i, en := range e.List(a) {
@@ -310,7 +314,7 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 			if msg := tokenValueRefusal(ownerOf(e).place(), en.Token, v); msg != "" {
 				return nil, errDeployInvalid{msg}
 			}
-			if ve, ok := gateEntry(e.Route.Domain, en, key, v); ok {
+			if ve, ok := gateEntry(e.Route.Domain, appID, en, key, v); ok {
 				out[e.Route.Domain] = append(out[e.Route.Domain], ve)
 			}
 		}
@@ -326,7 +330,11 @@ func (s *Service) gateEntries(ctx context.Context, sc *store.Scoped, app string,
 // edge). It is the only maker of an app's entries (a deploy's, a token's
 // set or deletion, a key's replacement). An entry with no token makes none
 // (a tailnet entry without one has no secret to keep).
-func gateEntry(route string, en spec.AllowEntry, key []byte, v string) (model.VerifyEntry, bool) {
+//
+// Its MAC is over the route id (ingress.RouteID of domain and the app's id
+// appID), which Sg-Route says: never a token of another app's route.
+func gateEntry(domain, appID string, en spec.AllowEntry, key []byte, v string) (model.VerifyEntry, bool) {
+	route := ingress.RouteID(domain, appID)
 	if en.Token == "" {
 		return model.VerifyEntry{}, false
 	}
@@ -583,15 +591,18 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		return nil, "", nil
 	}
 	t := &model.VerifyTable{Port: plat.conf.VerifyPort, Key: hex.EncodeToString(plat.verifyKey), Routes: map[string][]model.VerifyEntry{}}
-	add := func(h hostedRoute, es []model.VerifyEntry) {
-		if len(es) == 0 {
+	// By route id (Sg-Route as the route's config says it: the domain with
+	// its app's id), so that a config older than the table never asks of
+	// another app's entries.
+	add := func(id string, h hostedRoute, es []model.VerifyEntry) {
+		if len(es) == 0 || id == "" {
 			return
 		}
-		t.Routes[h.route.Domain] = append(t.Routes[h.route.Domain], es...)
+		t.Routes[id] = append(t.Routes[id], es...)
 		if t.Orgs == nil {
 			t.Orgs = map[string]string{}
 		}
-		t.Orgs[h.route.Domain] = h.org
+		t.Orgs[id] = h.org
 	}
 	for _, h := range need {
 		f := fragOf(h.org, h.app)
@@ -599,12 +610,12 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 			continue
 		}
 		markPublic(f.Verify)
-		add(h, matchEntries(h.route.Allow, f.Verify.Routes[h.route.Domain]))
+		add(h.route.Allow.RouteID, h, matchEntries(h.route.Allow, f.Verify.Routes[h.route.Domain]))
 	}
 	for _, h := range tailNeed {
 		if h.tailnetRoute != nil {
 			// Carried: the entries the node's table has, as they are.
-			add(h, h.tailnetEntries)
+			add(h.onTailnet().Allow.RouteID, h, h.tailnetEntries)
 			continue
 		}
 		var stored []model.VerifyEntry
@@ -614,7 +625,7 @@ func (s *Service) nodeVerifier(ctx context.Context, tx *store.Store, node *store
 		}
 		// The list's public token entries (in the public edge's, above)
 		// hold on the tailnet edge too: they are the same route's.
-		add(h, tailnetVerifyEntries(h.tailnet, stored))
+		add(h.tailnet.RouteID, h, tailnetVerifyEntries(h.tailnet, stored))
 	}
 	a, b, two, err := ingress.ConnectorAddresses(plat.conf.EdgeSubnet)
 	if err != nil {
@@ -1188,12 +1199,16 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 			case len(key) != verifierKeyLen:
 				o.noKey = true
 			case sp != nil:
+				appID, err := in.AppIDByName(ctx, app)
+				if err != nil {
+					return o, err
+				}
 				for _, e := range ingress.ExposedDomains(sp) {
 					for _, en := range e.List(sp) {
 						if en.Token != name {
 							continue
 						}
-						if ve, ok := gateEntry(e.Route.Domain, en, key, *value); ok {
+						if ve, ok := gateEntry(e.Route.Domain, appID, en, key, *value); ok {
 							f.Verify.Routes[e.Route.Domain] = append(f.Verify.Routes[e.Route.Domain], ve)
 							o.admitted++
 						}

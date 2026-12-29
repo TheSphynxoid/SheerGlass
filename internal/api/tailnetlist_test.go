@@ -98,8 +98,8 @@ func TestTailnetEntryNeverServedByThePublicEdge(t *testing.T) {
 	}
 	// The node's table has them for the tailnet edge alone: marked tailnet,
 	// which the verifier never admits from sg-caddy.
-	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && slices.ContainsFunc(a.Verify.Routes["gate.example.test"], func(e model.VerifyEntry) bool { return !e.Tailnet || e.Public }) {
-		t.Errorf("the verifier holds a tailnet entry's token for the public edge: %+v", a.Verify.Routes["gate.example.test"])
+	if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify != nil && slices.ContainsFunc(onNode(a.Verify, "gate.example.test"), func(e model.VerifyEntry) bool { return !e.Tailnet || e.Public }) {
+		t.Errorf("the verifier holds a tailnet entry's token for the public edge: %+v", onNode(a.Verify, "gate.example.test"))
 	}
 	if fr := storedFragment(t, f, "gate"); fr.Verify == nil || len(fr.Verify.Routes["gate.example.test"]) != 1 ||
 		slices.ContainsFunc(fr.Verify.Routes["gate.example.test"], func(e model.VerifyEntry) bool { return e.Public || !e.Tailnet }) {
@@ -183,13 +183,13 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 				if a.Verify == nil {
 					t.Fatalf("%s: no verifier table", what)
 				}
-				if !slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", opsValue) }) {
-					t.Errorf("%s: OPS no longer admits: %+v", what, a.Verify.Routes[domain])
+				if !slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool { return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", opsValue) }) {
+					t.Errorf("%s: OPS no longer admits: %+v", what, onNode(a.Verify, domain))
 				}
 				// Marked tailnet, it is the tailnet edge's alone: the
 				// verifier never admits it from sg-caddy.
-				if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool {
-					return e.MAC == macOf(key, domain, "Authorization", value) && (!e.Tailnet || e.Public)
+				if slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool {
+					return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", value) && (!e.Tailnet || e.Public)
 				}) {
 					t.Errorf("%s: the tailnet entry's token admits on the public edge", what)
 				}
@@ -212,7 +212,7 @@ func TestTailnetTokenNeverReachesThePublicGate(t *testing.T) {
 						return false, nil
 					}
 					fr.Verify.Routes[domain] = append(fr.Verify.Routes[domain], model.VerifyEntry{
-						Header: "Authorization", Bearer: true, MAC: macOf(key, domain, "Authorization", next), Secret: "GATE"})
+						Header: "Authorization", Bearer: true, MAC: macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next), Secret: "GATE"})
 					return true, nil
 				})
 			}); err != nil {
@@ -314,7 +314,7 @@ func TestTailnetTokenKeptForTheTailnetEdge(t *testing.T) {
 				tail = append(tail, e)
 			}
 		}
-		want := model.VerifyEntry{Prefixes: []string{"100.64.0.0/10"}, Header: "X-Tail", MAC: macOf(key, domain, "X-Tail", value), Secret: "GATE",
+		want := model.VerifyEntry{Prefixes: []string{"100.64.0.0/10"}, Header: "X-Tail", MAC: macOf(key, routeKey(t, f, org, "gate", domain), "X-Tail", value), Secret: "GATE",
 			Tailnet: true, TailnetTags: []string{"tag:ci"}}
 		if len(tail) != 1 || !reflect.DeepEqual(tail[0], want) {
 			t.Errorf("%s: the fragment's entries of GATE are %+v, want %+v", what, tail, want)
@@ -323,13 +323,13 @@ func TestTailnetTokenKeptForTheTailnetEdge(t *testing.T) {
 		// verifier never admits it from sg-caddy), without its secret's name.
 		edge := want
 		edge.Secret = ""
-		for _, e := range a.Verify.Routes[domain] {
+		for _, e := range onNode(a.Verify, domain) {
 			if (e.MAC == want.MAC || e.Header == "X-Tail") && !reflect.DeepEqual(e, edge) {
 				t.Errorf("%s: the node's table has the tailnet entry as %+v, want %+v", what, e, edge)
 			}
 		}
-		if !slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return reflect.DeepEqual(e, edge) }) {
-			t.Errorf("%s: the tailnet edge's table lacks the entry: %+v", what, a.Verify.Routes[domain])
+		if !slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool { return reflect.DeepEqual(e, edge) }) {
+			t.Errorf("%s: the tailnet edge's table lacks the entry: %+v", what, onNode(a.Verify, domain))
 		}
 	}
 	kept("deployed", gateValue)
@@ -362,7 +362,7 @@ func TestCarriedTailnetEntryNeverPublic(t *testing.T) {
 	deployAs(t, f, org, "gate", tailnetListSpec("gate", domain, "        - {tailnet: true, token: GATE}\n        - token: OPS\n"), nil)
 	a, _ := nodeAssignment(t, f, f.nodeID)
 	key := openVerifyKey(t, k, a.Verify)
-	tailMAC := macOf(key, domain, "Authorization", gateValue)
+	tailMAC := macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue)
 	// The node's stored table with the tailnet entry the tailnet edge has.
 	body, _, err := f.st.Assignment(ctx, f.nodeID)
 	if err != nil {
@@ -394,8 +394,8 @@ func TestCarriedTailnetEntryNeverPublic(t *testing.T) {
 		t.Fatalf("the carried route is %+v", r)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	es := a.Verify.Routes[domain]
-	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == macOf(key, domain, "Authorization", opsValue) }) {
+	es := onNode(a.Verify, domain)
+	if !slices.ContainsFunc(es, func(e model.VerifyEntry) bool { return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", opsValue) }) {
 		t.Errorf("OPS no longer admits: %+v", es)
 	}
 	// The tailnet edge keeps the route as it served it (carriedTailnet):

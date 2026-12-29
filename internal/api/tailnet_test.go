@@ -138,7 +138,7 @@ func TestTailnetPairComposedOnlyWhenNeeded(t *testing.T) {
 	if !slices.ContainsFunc(ct.Files, func(fl model.File) bool { return strings.Contains(string(fl.Content), "office.example.test") }) {
 		t.Error("sg-caddytailnet does not serve office.example.test")
 	}
-	if after.Verify == nil || after.Verify.Orgs["office.example.test"] != org {
+	if after.Verify == nil || after.Verify.Orgs[nodeRoute(after.Verify, "office.example.test")] != org {
 		t.Errorf("the verifier's table does not name the route's organisation: %+v", after.Verify)
 	}
 	// Its arrival stops nothing; it says the one stop of the setup to come.
@@ -1021,7 +1021,7 @@ func tailnetEntriesOf(a *model.Assignment, domain string) []model.VerifyEntry {
 		return nil
 	}
 	var out []model.VerifyEntry
-	for _, e := range a.Verify.Routes[domain] {
+	for _, e := range onNode(a.Verify, domain) {
 		if e.Tailnet {
 			out = append(out, e)
 		}

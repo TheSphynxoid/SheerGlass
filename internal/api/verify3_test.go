@@ -48,8 +48,8 @@ func TestClosedGateStaysClosedOnceItsRecordOpens(t *testing.T) {
 	if a.Verify == nil {
 		t.Fatal("the node has no verifier table")
 	}
-	if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool {
-		return e.MAC == macOf(key, domain, "Authorization", gateValue)
+	if slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool {
+		return e.MAC == macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue)
 	}) {
 		t.Fatal("the replaced token is admitted again once its record opens")
 	}

@@ -510,8 +510,8 @@ func TestRouteTokenIsVerified(t *testing.T) {
 		t.Fatal("no verifier table")
 	}
 	key := openVerifyKey(t, k, a.Verify)
-	got := a.Verify.Routes[domain]
-	if len(got) != 1 || got[0].MAC != macOf(key, domain, "Authorization", gateValue) || !got[0].Bearer {
+	got := onNode(a.Verify, domain)
+	if len(got) != 1 || got[0].MAC != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", gateValue) || !got[0].Bearer {
 		t.Errorf("the verifier's entries of %s are %+v", domain, got)
 	}
 	p, err := svc.PlanDeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE")
@@ -531,7 +531,7 @@ func TestRouteTokenIsVerified(t *testing.T) {
 	if _, err := svc.SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", next); err != nil {
 		t.Fatal(err)
 	}
-	if got := gateMAC(t, f, domain); got != macOf(key, domain, "Authorization", next) {
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Error("setting the token did not replace the route's MAC at once")
 	}
 	p, err = svc.PlanDeleteSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE")
@@ -542,7 +542,7 @@ func TestRouteTokenIsVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ = nodeAssignment(t, f, f.nodeID)
-	if slices.ContainsFunc(a.Verify.Routes[domain], func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
+	if slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
 		t.Error("the deleted token still opens the route")
 	}
 	if _, conf := caddyOf(t, a); strings.Contains(conf, `"`+gateEdge+`:9100"`) && !strings.Contains(conf, `"`+gateEdge+`:702"`) {
