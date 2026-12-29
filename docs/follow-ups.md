@@ -2530,6 +2530,22 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   device's first join. Fix: give cloudflared its token from a file it reads
   once (`--token-file`), or the same pattern: drop it once the tunnel is up
   and needs it no more.
+- **While the uid drop for a WhoIs lasts, a crash dumps by the system's
+  rule.** For the microseconds the asking thread's euid is 65534, the
+  process's dumpable flag is `suid_dumpable`'s; with 2 (Ubuntu with apport)
+  a crash then goes to the core handler, which `RLIMIT_CORE=0` does not
+  stop for a piped handler. The flag is put back right after. Fix: none
+  planned; the window holds no secret beyond the agent's own memory, which
+  any root crash dump has.
+- **In direct mode, an unpinned app network outside Docker's default pools
+  is not marked as the box's.** sg-caddy marks a client on the box by
+  sg-edge, the pinned ranges and Docker's *default* address pools; with
+  `default-address-pools` changed in `daemon.json`, an unpinned app
+  network's containers are not marked, and an `ips` entry wide enough to
+  hold that pool could admit one. Left for now: it needs the node to report
+  its networks' subnets (a new report field, through the intake's checks).
+  Meanwhile keep `ips` ranges clear of the box's address pools (install.md
+  warns of wide ranges).
 - **On a Docker in a pid namespace of its own, the tailnet pair stays off.**
   Its namespace's routes are read from the host's proc filesystem, which a
   daemon such as Docker Desktop's has no process of: the pair is stopped as

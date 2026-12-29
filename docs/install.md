@@ -4730,6 +4730,15 @@ release with migrations. What to know:
   `sheerglassd rollback` checks this before it changes anything (see
   "Rolling back an upgrade"): it names each service it would open and
   refuses without `--accept-open`.
+- **An agent rolled back below v0.21.0 keeps the tailnet pair as it runs.**
+  It starts from the assignment it kept, pair included, and does not know
+  the pair's `network_of`, `sysctls`, `gateway_network` and `cap_drop_all`.
+  The pair keeps running as it was made until the server's next assignment
+  takes it away (an older agent is never sent the pair). A pair container
+  the older agent has to make meanwhile is made without them: it serves
+  nothing (`sg-caddytailnet` on Docker's default bridge), and a tailnet
+  entry is still refused, as no verifier of that agent decides one. Deploy
+  once after the rollback to take the pair away.
 
 **Log drivers.** A node passes a container's log driver to Docker only as
 SheerGlass sets it: `local` with a size cap (every app's container),

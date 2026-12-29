@@ -69,16 +69,20 @@ type fakePeers struct {
 	addrs  map[string]netip.Addr
 	calls  int
 	hang   bool
+	panics bool
 	failed map[string]error
 }
 
 func (f *fakePeers) EdgeAddress(ctx context.Context, name string) (netip.Addr, error) {
 	f.mu.Lock()
 	f.calls++
-	hang := f.hang
+	hang, panics := f.hang, f.panics
 	a, ok := f.addrs[name]
 	err := f.failed[name]
 	f.mu.Unlock()
+	if panics {
+		panic("a lookup that panics")
+	}
 	if hang {
 		<-ctx.Done()
 		return netip.Addr{}, ctx.Err()
@@ -908,6 +912,28 @@ func TestOnePeerCantTakeEveryConnection(t *testing.T) {
 	if _, code := keep(other); code != 200 {
 		t.Errorf("the other peer, while one floods: %d", code)
 	}
+}
+
+// A panic in what the verifier's own goroutines run (the refresh a
+// stranger's connection starts, beside the door) ends that work alone: the
+// verifier goes on answering its peers.
+func TestVerifierOutlivesAPanicOfItsOwnGoroutines(t *testing.T) {
+	v, p, clk := newTestVerifier(t, loopbackTable()) // 127.0.0.1 is no peer
+	v.setEdge(testEdge)
+	addr := serveVerifier(t, v)
+	p.mu.Lock()
+	p.panics = true
+	p.mu.Unlock()
+	if c, err := net.Dial("tcp", addr); err == nil {
+		c.Close()
+	}
+	testwait.For(t, "the refresh that panicked to end", func() bool { return !v.refreshing.Load() && p.count() > 0 })
+	p.mu.Lock()
+	p.panics = false
+	p.mu.Unlock()
+	p.set("sg-caddy", netip.MustParseAddr("127.0.0.1"))
+	clk.Advance(verifyRefreshEvery)
+	testwait.For(t, "the peer answered after the panic", func() bool { return rawCheck(t, addr, checkText("")) == 200 })
 }
 
 // A refusal closes the connection; an admission keeps it.

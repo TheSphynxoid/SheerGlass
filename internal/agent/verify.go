@@ -479,11 +479,28 @@ func (l *doorListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if l.v.letIn(l.ctx, c.RemoteAddr()) {
+		if l.v.letInSafely(l.ctx, c.RemoteAddr()) {
 			a, _ := connAddr(c.RemoteAddr())
 			return &doorConn{Conn: c, v: l.v, from: a}, nil
 		}
 		shut(c)
+	}
+}
+
+// letInSafely is letIn, refusing when it panics: the door's loop, which
+// net/http runs, goes on.
+func (v *Verifier) letInSafely(ctx context.Context, addr net.Addr) (in bool) {
+	defer v.survive("the door")
+	return v.letIn(ctx, addr)
+}
+
+// survive, deferred in what the verifier runs on goroutines of its own,
+// ends a panic there with a line in the log, so that the agent goes on.
+func (v *Verifier) survive(what string) {
+	if r := recover(); r != nil {
+		if v.logf != nil {
+			v.logf("agent: verifier: %s stopped on a fault of its own; it goes on", what)
+		}
 	}
 }
 
@@ -581,6 +598,7 @@ func (v *Verifier) refreshSoon(ctx context.Context) {
 	}
 	go func() {
 		defer v.refreshing.Store(false)
+		defer v.survive("a refresh of the peers")
 		v.refreshFor(ctx, netip.Addr{})
 	}()
 }
@@ -700,6 +718,7 @@ func (v *Verifier) withDeadline(parent context.Context) (context.Context, contex
 	ctx, cancel := context.WithCancel(parent)
 	t := v.clk.NewTimer(verifyDeadline)
 	go func() {
+		defer v.survive("a check's deadline")
 		defer t.Stop()
 		select {
 		case <-t.C():
