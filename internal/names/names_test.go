@@ -115,3 +115,22 @@ func TestDataTableNamesAfterDataName(t *testing.T) {
 		t.Error("an empty data name is accepted")
 	}
 }
+
+// The tailnet pair's state volume is named for its control server: a new
+// server is a new name, and only such a name reads as one.
+func TestTailnetStateNames(t *testing.T) {
+	a, b := TailnetState("0123456789abcdef"), TailnetState("fedcba9876543210")
+	if a == b || a != "sg-tailnetstate-0123456789abcdef" {
+		t.Errorf("TailnetState = %q, %q", a, b)
+	}
+	for name, want := range map[string]bool{
+		a: true, b: true,
+		"sg-tailnetstate": false, "sg-tailnetstate-0123": false, "sg-tailnetstate-0123456789ABCDEF": false,
+		"sg-tailnetstate-0123456789abcdef0": false, "sg-tailnetrun": false, "sg-k3f9q2-shop-data": false,
+		"sg-tailnetstate-../../x0123456789": false,
+	} {
+		if IsTailnetState(name) != want {
+			t.Errorf("IsTailnetState(%q) = %v", name, !want)
+		}
+	}
+}

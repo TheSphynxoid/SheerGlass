@@ -9,6 +9,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
@@ -39,7 +40,7 @@ func TestUninstallNamesWhatIsInstalled(t *testing.T) {
 		"/srv/sheerglass", "label=" + resolve.LabelManaged + "=true",
 		// The tailnet pair on the ingress node, its volumes, and its device.
 		ingress.TailnetName, ingress.CaddyTailnetName,
-		ingress.TailnetStateVolume, ingress.TailnetRunVolume, ingress.CaddyTailnetVolume} {
+		strings.TrimSuffix(names.TailnetState(""), "-") + "-<", ingress.TailnetRunVolume, ingress.CaddyTailnetVolume} {
 		want = append(want, p)
 	}
 	for _, w := range want {

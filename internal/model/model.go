@@ -12,12 +12,16 @@ import (
 // Assignment is everything one node must run for the deployment.
 // Generation is assigned by the store; the resolver leaves it 0.
 type Assignment struct {
-	Generation       int64         `json:"generation"`
-	NodeID           string        `json:"node_id"`
-	Containers       []Container   `json:"containers"` // dependencies before dependents
-	Networks         []NetworkSpec `json:"networks"`
-	Volumes          []VolumeSpec  `json:"volumes"`
-	ConfirmRemoveAll bool          `json:"confirm_remove_all"`
+	Generation int64         `json:"generation"`
+	NodeID     string        `json:"node_id"`
+	Containers []Container   `json:"containers"` // dependencies before dependents
+	Networks   []NetworkSpec `json:"networks"`
+	Volumes    []VolumeSpec  `json:"volumes"`
+	// DropVolumes are volumes the node removes, with all they hold, once
+	// no container binds them: only the tailnet pair's state of a control
+	// server the box left (names.IsTailnetState), never one of Volumes.
+	DropVolumes      []VolumeSpec `json:"drop_volumes,omitempty"`
+	ConfirmRemoveAll bool         `json:"confirm_remove_all"`
 	// Backups are the node's backup jobs. Their targets carry restic
 	// passwords, so like Env they are never shown, logged or reported.
 	Backups []BackupJob `json:"backups,omitempty"`

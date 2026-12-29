@@ -173,3 +173,27 @@ func (t *Table) Made() []Recorded {
 	})
 	return out
 }
+
+// tailnetStatePrefix begins the name of the tailnet pair's state volume.
+const tailnetStatePrefix = "sg-tailnetstate-"
+
+// TailnetState is the name of the tailnet pair's state volume for the
+// control server whose hash is server (16 lowercase hex, ingress's
+// TailnetServer): "sg-tailnetstate-<server>". A new control server is a
+// new volume, so its device starts with no state of the old server's.
+func TailnetState(server string) string { return tailnetStatePrefix + server }
+
+// IsTailnetState reports whether name is a TailnetState name: the one kind
+// of volume a node removes when the server asks (Assignment.DropVolumes).
+func IsTailnetState(name string) bool {
+	h, ok := strings.CutPrefix(name, tailnetStatePrefix)
+	if !ok || len(h) != 16 {
+		return false
+	}
+	for _, c := range h {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}

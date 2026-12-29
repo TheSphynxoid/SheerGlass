@@ -189,7 +189,7 @@ func TestTailnetContainersHaveNoCapsNoTunNoSocket(t *testing.T) {
 		t.Error("TS_EXTRA_ARGS without a control server")
 	}
 	if !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool {
-		return m.Volume == TailnetStateVolume && m.ContainerPath == "/var/lib/tailscale"
+		return m.Volume == TailnetStateVolume("") && m.ContainerPath == "/var/lib/tailscale"
 	}) || !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool { return m.Volume == TailnetRunVolume && m.ContainerPath == "/run/sg" }) {
 		t.Errorf("sg-tailnet mounts %+v", ts.Mounts)
 	}
@@ -626,7 +626,7 @@ func TestTailnetJoinedHasNoKey(t *testing.T) {
 			t.Errorf("%s holds the key", k)
 		}
 	}
-	if ts.Env["TS_AUTH_ONCE"] != "true" || !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool { return m.Volume == TailnetStateVolume }) {
+	if ts.Env["TS_AUTH_ONCE"] != "true" || !slices.ContainsFunc(ts.Mounts, func(m model.Mount) bool { return m.Volume == TailnetStateVolume("") }) {
 		t.Errorf("a joined sg-tailnet loses its state: %v, %v", ts.Env["TS_AUTH_ONCE"], ts.Mounts)
 	}
 	e.AuthKey = ""
@@ -701,4 +701,42 @@ func decl(a *Allow) allowDecl {
 		return allowDecl{}
 	}
 	return a.decl()
+}
+
+// The pair's state volume is the control server's: its name and directory
+// change with the server (a new server's device starts with no state), and
+// not with a spelling of the same server; the default server is Tailscale's.
+func TestTailnetStateIsTheControlServers(t *testing.T) {
+	if TailnetServer("") != TailnetServer(DefaultControlURL) || TailnetServer("https://HS.example.net/") != TailnetServer("https://hs.example.net") {
+		t.Error("one server hashes two ways")
+	}
+	if TailnetServer("https://hs.example.net") == TailnetServer("https://hs2.example.net") || TailnetServer("") == TailnetServer("https://hs.example.net") {
+		t.Error("two servers hash alike")
+	}
+	stateOf := func(control string) (model.Mount, model.VolumeSpec) {
+		e := tailEntry()
+		e.ControlURL = control
+		cs, vs, err := TailnetPlatform("default", "d-1", e, tailRoutes(t), nil, "caddy:2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(cs[0].Mounts, func(m model.Mount) bool { return m.ContainerPath == "/var/lib/tailscale" })
+		j := slices.IndexFunc(vs, func(v model.VolumeSpec) bool { return i >= 0 && v.Name == cs[0].Mounts[i].Volume })
+		if i < 0 || j < 0 {
+			t.Fatalf("no state volume: %+v %+v", cs[0].Mounts, vs)
+		}
+		return cs[0].Mounts[i], vs[j]
+	}
+	m1, v1 := stateOf("")
+	m2, v2 := stateOf("https://hs.example.net")
+	if m1.Volume != TailnetStateVolume("") || !isTailnetState(m1.Volume) || m1.Volume == m2.Volume || v1.Path == v2.Path {
+		t.Errorf("state volumes %+v %+v / %+v %+v", m1, v1, m2, v2)
+	}
+	if v2 != TailnetStateSpec("default", TailnetStateVolume("https://hs.example.net")) || v2.Path != "default/_platform/tailnetstate-"+TailnetServer("https://hs.example.net") {
+		t.Errorf("the state's spec is %+v", v2)
+	}
+}
+
+func isTailnetState(name string) bool {
+	return strings.HasPrefix(name, "sg-tailnetstate-") && len(name) == len("sg-tailnetstate-")+16
 }

@@ -2,6 +2,8 @@ package ingress
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	objnames "github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
@@ -47,10 +50,6 @@ import (
 const (
 	TailnetName      = "sg-tailnet"
 	CaddyTailnetName = "sg-caddytailnet"
-	// TailnetStateVolume is sg-tailnet's state: the node's identity. Losing
-	// it needs a new auth key (TS_AUTH_ONCE: a spent key is never used
-	// again), so it is kept when the pair is removed.
-	TailnetStateVolume = "sg-tailnetstate"
 	// TailnetRunVolume holds tailscaled.sock; the agent reads it from the host.
 	TailnetRunVolume = "sg-tailnetrun"
 	TailnetSocket    = "tailscaled.sock"
@@ -106,7 +105,7 @@ var tailnetListenerEnv = map[string]string{
 // the served domains in DNS01Zone (the token's zone) by DNS-01; every
 // other domain's comes from Caddy's internal CA.
 //
-// Joined says the device has joined, its state in TailnetStateVolume:
+// Joined says the device has joined, its state in its TailnetStateVolume:
 // sg-tailnet then gets no auth key at all (AuthKey is ignored), so the
 // key is in the container's config only until the first join. TS_AUTH_ONCE
 // and the state keep the device joined.
@@ -123,6 +122,40 @@ type TailnetEntry struct {
 // loopback address that is not 127.0.0.1, which netstack hands to tailnet
 // peers. (127.0.0.3 would be a roll's.)
 var tailnetListen = netip.MustParseAddr("127.0.0.2")
+
+// DefaultControlURL is the control server a device joins without
+// tailnet.control_url: Tailscale's, as tailscaled names it.
+const DefaultControlURL = "https://controlplane.tailscale.com"
+
+// TailnetServer is the hash of the control server controlURL ("" for
+// DefaultControlURL): 16 lowercase hex of the SHA-256 of its URL without a
+// trailing slash, in lower case. The agent reports it of the server its
+// device is on (tailscaled's prefs), and the pair's state volume is named
+// for it (TailnetStateVolume).
+func TailnetServer(controlURL string) string {
+	u := controlURL
+	if u == "" {
+		u = DefaultControlURL
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimRight(u, "/"))))
+	return hex.EncodeToString(sum[:8])
+}
+
+// TailnetStateVolume is the name of sg-tailnet's state for the control
+// server controlURL: the device's identity there (names.TailnetState).
+// Losing it needs a new auth key (TS_AUTH_ONCE: a spent key is never used
+// again), so it is kept when the pair is removed; a new control server has
+// a volume of its own, empty, and the old one is dropped once the device
+// joined the new server (Assignment.DropVolumes).
+func TailnetStateVolume(controlURL string) string {
+	return objnames.TailnetState(TailnetServer(controlURL))
+}
+
+// TailnetStateSpec is org's tailnet state volume name: under its platform
+// app's directory, at tailnetstate-<server hash>.
+func TailnetStateSpec(org, name string) model.VolumeSpec {
+	return model.VolumeSpec{Name: name, Path: org + "/" + PlatformApp + "/" + strings.TrimPrefix(name, "sg-")}
+}
 
 // tailnetSysctls turn forwarding off in sg-tailnet's namespace (on sg-edge
 // and every app network of the tailnet routes, it would otherwise route
@@ -357,7 +390,7 @@ func tailnetListRoutes(r Route, proxy map[string]any, verifier string) []any {
 //   - sg-tailnet: t.Image in userspace mode (TS_USERSPACE), joined once
 //     with t.AuthKey (TS_AUTH_ONCE; the key in its env alone, a secret,
 //     and only until the device joined: t.Joined),
-//     its state in TailnetStateVolume and its LocalAPI socket in
+//     its state in TailnetStateVolume (its control server's) and its LocalAPI socket in
 //     TailnetRunVolume, its Serve config a Reload file (ServeConfig), no
 //     log sent to Tailscale (TS_NO_LOGS_NO_SUPPORT), every listener of
 //     containerboot's off (tailnetListenerEnv), and the control server
@@ -446,6 +479,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 			return fail("sg-tailnet's %s is not printable ASCII", k)
 		}
 	}
+	state := TailnetStateVolume(t.ControlURL)
 	nets := slices.Clone(appNets)
 	slices.Sort(nets)
 	nets = slices.Compact(nets)
@@ -460,7 +494,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 		Sysctls:        maps.Clone(tailnetSysctls),
 		Labels:         labels(resolve.LabelService, "tailnet"),
 		Mounts: []model.Mount{
-			{Volume: TailnetStateVolume, ContainerPath: tailnetStateDir},
+			{Volume: state, ContainerPath: tailnetStateDir},
 			{Volume: TailnetRunVolume, ContainerPath: tailnetRunDir},
 		},
 		Files: []model.File{{Path: TailnetServePath, Content: ServeConfig(tailnetListen), Mode: 0o644, Reload: true}},
@@ -496,7 +530,7 @@ func TailnetPlatform(org, deployment string, t TailnetEntry, routes []Route, app
 	}
 	base := org + "/" + PlatformApp + "/"
 	vols := []model.VolumeSpec{
-		{Name: TailnetStateVolume, Path: base + "tailnetstate"},
+		TailnetStateSpec(org, state),
 		{Name: TailnetRunVolume, Path: base + "tailnetrun"},
 		{Name: CaddyTailnetVolume, Path: base + "tailnetcerts"},
 	}

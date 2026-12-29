@@ -842,6 +842,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			event("removed network %s (not in the assignment)", n.Name)
 		}
 	}
+	d.dropVolumes(ctx, a, event)
 	d.mu.Lock()
 	for name := range refusedVols {
 		// Held back with its apps: as it was.

@@ -5047,8 +5047,10 @@ rm -rf /srv/sheerglass/volumes
 ```
 
 This also deletes the tailnet pair's volumes, under
-`/srv/sheerglass/volumes/<organisation id>/_platform/`: `sg-tailnetstate`
-(`tailnetstate`, the device's identity in the tailnet), `sg-tailnetrun`
+`/srv/sheerglass/volumes/<organisation id>/_platform/`: `sg-tailnetstate-<hash>`
+(`tailnetstate-<hash>`, the device's identity in the tailnet of one control
+server, named for its URL: one for each server the box used until it joined
+another), `sg-tailnetrun`
 (`tailnetrun`) and `sg-tailnetcerts` (`tailnetcerts`, the tailnet edge's
 certificates).
 
