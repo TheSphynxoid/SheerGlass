@@ -2501,6 +2501,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   verifier table's entries for it. A route there that was closed, one of an
   app's `routes:` (to the box's host), or one whose stored config can't be
   read back answers nobody on the tailnet until its next deploy.
+- **The tailnet's state volumes are recorded with the ingress node, not in
+  `objects`.** `objects` is keyed by an app, and the platform has none; the
+  names (`sg-tailnetstate-<hash>`, built by `internal/names`) are kept in
+  `nodes.tailnet_states`, at most eight, for the drop after a server change.
+  Fix: a record of the platform's own objects, if more of them need one.
+- **A key saved since the last join does not let `tailnet.control_url`
+  change without a key.** The older rule that keeps a stored key from going
+  to a server it was not made for refuses it first: a server change always
+  needs a new key in the same save.
 - **The verifier's key is never rotated.** Each ingress node's key is made
   once, in the default organisation's `_platform` vault, and kept. Fix: an
   operator's rotation that makes a new key and redeploys every gated app,
