@@ -242,13 +242,20 @@ func readerSetup(role, verifier string, endLeftovers bool) (string, error) {
 	end := ""
 	if endLeftovers {
 		// A loop, not a WHERE: postgres may evaluate a WHERE's terms in any
-		// order, and would end sessions that are not the role's.
+		// order. And as the role itself, its memberships revoked: postgres
+		// refuses the role to end any session but its own. A session that
+		// ended by itself meanwhile is seen gone on a fresh snapshot.
 		end = `
+  SET LOCAL ROLE ` + r + `;
   FOR x IN SELECT a.pid FROM pg_stat_activity a WHERE a.usesysid = r AND a.pid <> pg_backend_pid() LOOP
-    IF NOT pg_terminate_backend(x.pid, 5000) AND EXISTS (SELECT FROM pg_stat_activity a WHERE a.pid = x.pid AND a.usesysid = r) THEN
-      RAISE EXCEPTION '` + setupOwnsMarker + `';
+    IF NOT pg_terminate_backend(x.pid, 5000) THEN
+      PERFORM pg_stat_clear_snapshot();
+      IF EXISTS (SELECT FROM pg_stat_activity a WHERE a.pid = x.pid AND a.usesysid = r) THEN
+        RAISE EXCEPTION '` + setupOwnsMarker + `';
+      END IF;
     END IF;
-  END LOOP;`
+  END LOOP;
+  RESET ROLE;`
 	}
 	shipped := "'" + strings.Join(shippedExtensions, "', '") + "'"
 	ext := `EXISTS (SELECT FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
@@ -270,11 +277,11 @@ BEGIN
   END;
   ALTER ROLE ` + r + ` WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3
     VALID UNTIL 'infinity' PASSWORD '` + verifier + `';
-  SELECT oid INTO r FROM pg_roles WHERE rolname = '` + role + `';` + end + `
+  SELECT oid INTO r FROM pg_roles WHERE rolname = '` + role + `';
   FOR x IN SELECT g.rolname AS granted, w.rolname AS grantor FROM pg_auth_members m
       JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles w ON w.oid = m.grantor WHERE m.member = r LOOP
     EXECUTE format('REVOKE %I FROM ` + r + ` GRANTED BY %I', x.granted, x.grantor);
-  END LOOP;
+  END LOOP;` + end + `
   FOR x IN SELECT d.datname FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE s.setrole = r LOOP
     EXECUTE format('ALTER ROLE ` + r + ` IN DATABASE %I RESET ALL', x.datname);
   END LOOP;
@@ -293,7 +300,18 @@ BEGIN
         OR COALESCE((pg_identify_object(d.classid, d.objid, 0)).schema, '') !~ '^pg_(toast_)?temp_')) THEN
     RAISE EXCEPTION '` + setupOwnsMarker + `';
   END IF;
-  DROP OWNED BY ` + r + `;
+  IF EXISTS (SELECT FROM pg_shdepend d WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r
+      AND d.dbid IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+      AND NOT (d.deptype = 'a' AND d.objsubid = 0 AND (
+        (d.classid = 'pg_class'::regclass AND EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.oid = d.objid AND ` + user + ` AND c.relkind IN ('r', 'p', 'v', 'm', 'S'))
+          AND NOT EXISTS (SELECT FROM pg_class c, aclexplode(c.relacl) a
+            WHERE c.oid = d.objid AND a.grantee = r AND (a.privilege_type <> 'SELECT' OR a.is_grantable)))
+        OR (d.classid = 'pg_namespace'::regclass AND EXISTS (SELECT FROM pg_namespace n WHERE n.oid = d.objid AND ` + user + `)
+          AND NOT EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
+            WHERE n.oid = d.objid AND a.grantee = r AND (a.privilege_type <> 'USAGE' OR a.is_grantable)))))) THEN
+    DROP OWNED BY ` + r + `;
+  END IF;
   IF has_database_privilege(r, current_database(), 'CREATE')
      OR EXISTS (SELECT FROM pg_namespace n WHERE has_schema_privilege(r, n.oid, 'CREATE')) THEN
     RAISE EXCEPTION '` + setupCreateMarker + `';
@@ -339,7 +357,7 @@ func readerEnd(role string) string {
 	if !plainRole.MatchString(role) {
 		return ""
 	}
-	return "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '" + role +
+	return "SET ROLE \"" + role + "\"; SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '" + role +
 		"' AND pid <> pg_backend_pid() AND client_addr IS NOT DISTINCT FROM inet_client_addr(); " + unlinkLargeObjects(role)
 }
 
@@ -357,7 +375,7 @@ func readerEndAll(role string) string {
 	if !plainRole.MatchString(role) {
 		return ""
 	}
-	return "SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity WHERE usename = '" + role + "' AND pid <> pg_backend_pid(); " + unlinkLargeObjects(role)
+	return "SET ROLE \"" + role + "\"; SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity WHERE usename = '" + role + "' AND pid <> pg_backend_pid(); " + unlinkLargeObjects(role)
 }
 
 // setupTries is how often a read-only query's run tries the setup that
@@ -533,13 +551,14 @@ func (s *Service) sqlFingerprint(ctx context.Context, org, appID, sql string) (s
 // (StartRun's machinery) of the resource's own postgres image, beside a
 // service that uses it, on its networks and with nothing else of it: none
 // of its env, none of its mounts. A query without Write needs db.read on
-// the app. Whoever lacks secrets.read runs it, on postgres 14 and newer
-// only, as the database's read-only role (readerSetup, readerScript), which
-// the owner makes ready first in the same run: the role's password is
+// the app. Whoever lacks secrets.read or deploy runs it, on postgres 14 and
+// newer only, as the database's read-only role (readerSetup, readerScript),
+// which the owner makes ready first in the same run: the role's password is
 // SheerGlass's, kept in the vault's pseudo-app (readerPassword). Whoever
-// holds secrets.read runs it as the owner, read-only by default
+// holds secrets.read and deploy runs it as the owner, read-only by default
 // (readOnlyOptions), which SQL can lift, as in v0.20.5 (queryAsReader). A
-// query with Write needs secrets.read and deploy too and runs as the owner. The passwords come as variables of the run, never in its
+// query with Write needs secrets.read and deploy too and runs as the owner.
+// The passwords come as variables of the run, never in its
 // command or recorded env names; the session logs nothing of its SQL, and
 // its statements end before the run's timeout (queryOptions). From a web
 // session it needs a recent proof of its person (needProof). The SQL waits

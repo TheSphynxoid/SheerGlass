@@ -211,7 +211,7 @@ func (r *readerRig) noPasswords(t *testing.T) {
 	}
 }
 
-// The read-only role against a real postgres 14 and 16, through what DBQuery
+// The read-only role against a real postgres 14, 16 and 17, through what DBQuery
 // gives the node: a deployer's query reads the app's tables as the role, and
 // every way out of reading is refused (the server's files, its programs,
 // another role, the catalog of passwords, writing with read-only lifted,
@@ -221,7 +221,7 @@ func (r *readerRig) noPasswords(t *testing.T) {
 // server's log, the audit log, the runs' output or what docker keeps, and the
 // server logs none of the role's statements.
 func TestDBReaderAgainstPostgres(t *testing.T) {
-	for _, version := range []string{"14", "16"} {
+	for _, version := range []string{"14", "16", "17"} {
 		t.Run("postgres "+version, func(t *testing.T) { readerAgainstPostgres(t, version) })
 	}
 }
@@ -324,7 +324,7 @@ func readerAgainstPostgres(t *testing.T, version string) {
 // postgres ships; a shipped extension's is fine), and a write right on a
 // table or a sequence.
 func TestDBReaderRefusesWhatLiftsIt(t *testing.T) {
-	for _, version := range []string{"14", "16"} {
+	for _, version := range []string{"14", "16", "17"} {
 		t.Run("postgres "+version, func(t *testing.T) {
 			r := newReaderRig(t, version)
 			for _, c := range []struct {
@@ -397,7 +397,7 @@ func startContainer(t *testing.T, network, image string, env map[string]string, 
 func TestDBReaderSessionEndsWithItsRun(t *testing.T) {
 	const hold = "set statement_timeout = 0; set client_connection_check_interval = 0; set idle_session_timeout = 0; " +
 		"select pg_advisory_lock(4242); select pg_sleep(600)"
-	for _, version := range []string{"14", "16"} {
+	for _, version := range []string{"14", "16", "17"} {
 		for _, how := range []string{"stop", "kill"} {
 			t.Run("postgres "+version+" "+how, func(t *testing.T) {
 				r := newReaderRig(t, version)
@@ -486,7 +486,7 @@ func TestDBReaderOverlapLeavesTheRoleNothing(t *testing.T) {
 	const first = "set default_transaction_read_only = off; set statement_timeout = 0; " +
 		"begin read write; create temp view v as select * from pg_authid; grant all on v to public; select lo_create(0); commit; " +
 		"select pg_sleep(40); update v set rolsuper = true where rolname = current_user"
-	for _, version := range []string{"14", "16"} {
+	for _, version := range []string{"14", "16", "17"} {
 		t.Run("postgres "+version, func(t *testing.T) {
 			r := newReaderRig(t, version)
 			run := r.start(t, first)
@@ -513,6 +513,66 @@ func TestDBReaderOverlapLeavesTheRoleNothing(t *testing.T) {
 				"(select count(*) from pg_largeobject_metadata)")
 			if err != nil || strings.TrimSpace(out) != "false/0/0" {
 				t.Errorf("after the overlap the role is superuser / owns / large objects = %q, %v (want false/0/0); the first query exited %s", out, err, code)
+			}
+		})
+	}
+}
+
+// Under the no-downtime rule the setup leaves the app's tables be: on a
+// database where nothing changed since the last query, a second query's
+// setup rewrites no table's grants (its catalog row keeps its xmin); and a
+// query runs while the app's migration holds an ALTER TABLE open on a table,
+// which then commits. On postgres 14, 16 and 17.
+func TestDBReaderSetupLeavesTheAppsTablesBe(t *testing.T) {
+	xmin := func(t *testing.T, r *readerRig) string {
+		t.Helper()
+		out, err := ownerSQL(r.db, "select xmin from pg_class where relname = 'photos'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	for _, version := range []string{"14", "16", "17"} {
+		t.Run("postgres "+version, func(t *testing.T) {
+			r := newReaderRig(t, version)
+			if out, err := r.query(t, "select owner from photos"); err != nil || !strings.Contains(out, "canary-row-31") {
+				t.Fatalf("the first query = %v:\n%s", err, out)
+			}
+			before := xmin(t, r)
+			if out, err := r.query(t, "select owner from photos"); err != nil || !strings.Contains(out, "canary-row-31") {
+				t.Fatalf("the second query = %v:\n%s", err, out)
+			}
+			if after := xmin(t, r); after != before {
+				t.Errorf("the second setup rewrote photos' grants (xmin %s, then %s)", before, after)
+			}
+
+			migration := exec.Command("docker", "exec", r.db, "psql", "-U", "galerie", "-X", "-v", "ON_ERROR_STOP=1", "-c",
+				"begin; alter table photos add column extra int; select pg_sleep(20); commit;")
+			if err := migration.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- migration.Wait() }()
+			t.Cleanup(func() { _ = migration.Process.Kill(); <-done })
+			testwait.For(t, "the migration to hold photos", func() bool {
+				out, _ := ownerSQL(r.db, "select count(*) from pg_locks l join pg_class c on c.oid = l.relation where c.relname = 'photos' and l.mode = 'AccessExclusiveLock' and l.granted")
+				return strings.TrimSpace(out) == "1"
+			})
+			if out, err := r.query(t, "select 1 as beside"); err != nil || !strings.Contains(out, "beside") {
+				t.Errorf("a query beside the migration = %v:\n%s", err, out)
+			}
+			select {
+			case err := <-done:
+				done <- err
+				t.Fatalf("the migration ended before the query did: %v", err)
+			default:
+			}
+			if err := <-done; err != nil {
+				t.Errorf("the migration = %v", err)
+			}
+			done <- nil
+			if out, _ := ownerSQL(r.db, "select count(*) from information_schema.columns where table_name = 'photos' and column_name = 'extra'"); strings.TrimSpace(out) != "1" {
+				t.Error("the migration's column is not there")
 			}
 		})
 	}

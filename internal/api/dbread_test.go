@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -570,6 +571,21 @@ func TestDBReaderSetupBounds(t *testing.T) {
 				t.Errorf("the setup lacks %q", w)
 			}
 		}
+		// The role's sessions are ended as the role itself, so postgres
+		// refuses to end anyone else's, on a fresh view of the sessions;
+		// DROP OWNED, which rewrites every table's grants, runs only when
+		// the role owns something.
+		for _, w := range []string{`SET LOCAL ROLE "sg_read_x"`, "RESET ROLE", "pg_stat_clear_snapshot()"} {
+			if strings.Contains(setup, w) != end {
+				t.Errorf("ending leftovers %v, the setup has %q %v", end, w, !end)
+			}
+		}
+		if i, j := strings.Index(setup, "REVOKE %I FROM"), strings.Index(setup, `SET LOCAL ROLE "sg_read_x"`); end && (i < 0 || j < i) {
+			t.Error("the setup takes the role before its memberships are revoked")
+		}
+		if !regexp.MustCompile(`THEN\s+DROP OWNED BY "sg_read_x";\s+END IF;`).MatchString(setup) {
+			t.Error("the setup drops what the role owns whether or not it owns anything")
+		}
 		// What the role owns is never handed to the owner: a temporary view
 		// of the role's, the owner's, would read and write as a superuser.
 		if strings.Contains(setup, "REASSIGN") {
@@ -589,6 +605,11 @@ func TestDBReaderSetupBounds(t *testing.T) {
 	}
 	if end := readerEnd("sg_read_x"); !strings.Contains(end, "inet_client_addr()") || !strings.Contains(end, "pg_terminate_backend") || !strings.Contains(end, "lo_unlink") {
 		t.Errorf("the run's end %q", end)
+	}
+	for _, end := range []string{readerEnd("sg_read_x"), readerEndAll("sg_read_x")} {
+		if !strings.HasPrefix(end, `SET ROLE "sg_read_x"; `) {
+			t.Errorf("the end %q does not end the sessions as the role", end)
+		}
 	}
 	if end := readerEndAll("sg_read_x"); !strings.Contains(end, "pg_terminate_backend") || !strings.Contains(end, "lo_unlink") {
 		t.Errorf("the end run's SQL %q", end)
