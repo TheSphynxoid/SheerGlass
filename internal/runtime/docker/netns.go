@@ -393,7 +393,17 @@ func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) (why s
 		}
 	}
 	dir := filepath.Join(cmp.Or(d.RouteRoot, d.ProcRoot, "/proc"), strconv.Itoa(pid), "net")
-	v4, err := readBounded(filepath.Join(dir, "route"))
+	read := func(file string) (string, error) {
+		if d.RouteRead == nil {
+			return readBounded(filepath.Join(dir, file))
+		}
+		s, err := d.RouteRead(ctx, c.Name, pid, file)
+		if err == nil && len(s) > maxRouteFile {
+			err = fmt.Errorf("%s holds more than %d bytes", file, maxRouteFile)
+		}
+		return s, err
+	}
+	v4, err := read("route")
 	if err != nil {
 		return "its IPv4 routes could not be read", true
 	}
@@ -401,7 +411,7 @@ func (d *Driver) leavesItsGateway(ctx context.Context, c model.Container) (why s
 	if !ok {
 		return "its IPv4 routes could not be read", true
 	}
-	if v6, err := readBounded(filepath.Join(dir, "ipv6_route")); err != nil {
+	if v6, err := read("ipv6_route"); err != nil {
 		if d.hasIPv6() {
 			return "its IPv6 routes could not be read", true
 		}

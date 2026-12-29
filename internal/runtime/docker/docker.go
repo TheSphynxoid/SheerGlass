@@ -55,6 +55,12 @@ type Driver struct {
 	// ProcRoot).
 	ProcRoot  string
 	RouteRoot string
+	// RouteRead, when set (a test), reads file ("route" or "ipv6_route")
+	// of the network namespace of container name, whose process is pid,
+	// in place of the host's proc filesystem: a daemon that runs its
+	// containers in a pid namespace of its own (Docker Desktop's) has none
+	// of their processes on the host. The agent never sets it.
+	RouteRead func(ctx context.Context, name string, pid int, file string) (string, error)
 	// holders are the containers of the last assignment another shares the
 	// network namespace of (netns.go): a start of one wakes the agent.
 	holders atomic.Pointer[map[string]bool]

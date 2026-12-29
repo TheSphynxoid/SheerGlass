@@ -191,6 +191,16 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A daemon whose containers run in a pid namespace of its own (Docker
+	// Desktop's) has none of their processes here: the tailnet pair's
+	// routes are read through the container then, as a test may.
+	if info, err := cli.Info(context.Background(), client.InfoOptions{}); err == nil && strings.Contains(info.Info.OperatingSystem, "Docker Desktop") {
+		d.RouteRead = func(ctx context.Context, name string, _ int, file string) (string, error) {
+			var sb strings.Builder
+			err := d.Exec(ctx, name, []string{"cat", "/proc/net/" + file}, &sb)
+			return sb.String(), err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	x, _ := rand.Int(rand.Reader, big.NewInt(250))
 	p, _ := rand.Int(rand.Reader, big.NewInt(10000))
