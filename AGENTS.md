@@ -378,7 +378,11 @@ code:
   `TestListOnOffChangedRecreatesNothing` takes them through every change
   to an allow list, a gate token, the verifier key, an access override, a
   route to the ingress host and a direct app domain: each is a reload, and
-  every container keeps its config hash (in Docker: its id and start time).
+  every container keeps its config hash on a simulated node. In Docker
+  (`keptRunning` in `internal/ingress`'s docker tests) a container keeps
+  its id and start time through a list, a route and a direct app domain
+  changed; a token set or deleted and the verifier key replaced are held
+  by their config hashes alone.
   The live prefix rename: `TestRenameNeverRecreates` and
   `TestRenameFailureKeepsOldName` (the Docker driver) rename a running
   container and nothing else, and a failed one keeps its old name

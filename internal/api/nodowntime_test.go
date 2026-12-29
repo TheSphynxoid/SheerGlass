@@ -218,10 +218,20 @@ func listOnOff(t *testing.T, version string) {
 		_, err := b.svc.ClearAccess(ctx, owner, "shop", "web", "")
 		return err
 	}, func(a *model.Assignment, _, _ string) { tableFor(a, shop) })
-	if !direct {
+	{
 		// The route is blog's, an app that runs already: a new app would
-		// start containers of its own (and sg-otel joins its network).
+		// start containers of its own (and sg-otel joins its network). In
+		// direct mode its domain points at the box, so sg-caddypublic
+		// serves it too: another reload of its file.
 		const back = "back.example.test"
+		if direct {
+			r.dns.set(back, boxAddr)
+		}
+		servedDirect := func(public string, on bool) {
+			if direct && strings.Contains(public, `"`+back+`"`) != on {
+				t.Errorf("sg-caddypublic serves %s: %v, want %v:\n%s", back, !on, on, public)
+			}
+		}
 		i := slices.IndexFunc(b.apps, func(a orgApp) bool { return a.app == "blog" })
 		if i < 0 {
 			t.Fatal("fixture: no blog")
@@ -231,22 +241,27 @@ func listOnOff(t *testing.T, version string) {
 			t.Fatalf("fixture: blog's spec %q", blog)
 		}
 		routedBlog := "version: 2\n" + blog + "routes:\n  back:\n    domain: " + back + "\n    port: 9100\n"
-		r.step("a route to the ingress host added", deploy("blog", routedBlog), func(_ *model.Assignment, conf, _ string) {
+		r.step("a route to the ingress host added", deploy("blog", routedBlog), func(_ *model.Assignment, conf, public string) {
 			if !strings.Contains(conf, gateEdge+":9100") {
 				t.Errorf("sg-caddy does not dial the host's port:\n%s", conf)
 			}
+			servedDirect(public, true)
 		})
 		r.step("the route gated", func() error {
 			if _, err := b.svc.SetSecret(ctx, owner, "blog", "GATE", gateValue); err != nil {
 				return err
 			}
 			return deploy("blog", routedBlog+"    allow:\n      - token: GATE\n")()
-		}, func(a *model.Assignment, _, _ string) { tableFor(a, back, shop) })
-		r.step("the route removed", deploy("blog", blog), func(a *model.Assignment, conf, _ string) {
+		}, func(a *model.Assignment, _, public string) {
+			tableFor(a, back, shop)
+			servedDirect(public, true)
+		})
+		r.step("the route removed", deploy("blog", blog), func(a *model.Assignment, conf, public string) {
 			if strings.Contains(conf, back) {
 				t.Errorf("sg-caddy still routes %s", back)
 			}
 			tableFor(a, shop)
+			servedDirect(public, false)
 		})
 	}
 	if direct {
