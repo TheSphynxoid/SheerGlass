@@ -1077,6 +1077,38 @@ func TestGateClosedIsSaid(t *testing.T) {
 		}
 		wantGateClosed(t, f, "gate", domain, GatePortClash)
 	})
+	// The node's report that its verifier can't listen: the word, while the
+	// table stands (closing it would stop the listener being tried); its
+	// report that it listens again takes the word away.
+	t.Run("verifier-not-listening", func(t *testing.T) {
+		f, _ := gateBox(t, nil)
+		deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
+		report := func(down bool) {
+			t.Helper()
+			if err := f.node.Report(context.Background(), f.nodeID, Report{EdgeGateway: gateEdge, VerifierNotListening: down}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		report(true)
+		wantGateWord(t, f, "gate", GateNotListening)
+		if r := ingressRoutes(t, f)[domain]; r.Closed {
+			t.Errorf("the route is %+v, want it served", r)
+		}
+		if _, err := f.srv.Service().recompose(context.Background(), []string{f.nodeID}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if a, _ := nodeAssignment(t, f, f.nodeID); a.Verify == nil {
+			t.Error("the verifier's table went with the word: its listener would not be tried again")
+		}
+		report(false)
+		st, err := f.srv.Service().Status(context.Background(), OwnerActor(org, SourceCLI))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(st.Warnings, func(w Warning) bool { return w.Kind == WarnGateClosed }) {
+			t.Errorf("Status warns %+v once the verifier listens", st.Warnings)
+		}
+	})
 	t.Run("gateway-unknown", func(t *testing.T) {
 		f := newFixtureWith(t, time.Second, func(o *fixtureConf) { o.Cloudflare = newFakeCloudflare() })
 		f.keyNode(t)

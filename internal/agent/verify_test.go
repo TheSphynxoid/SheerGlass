@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
@@ -2002,4 +2004,107 @@ func dialCheck(addr string) int {
 	}
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+// A verifier that can't listen for verifierQuietFor says so in the node's
+// report (the server's gate word verifier-not-listening), and once it
+// listens again it no longer does.
+func TestReportSaysTheVerifierCannotListen(t *testing.T) {
+	rt := &peerRuntime{peers: newPeers(), gateway: "127.0.0.1"}
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	clk := clock.NewFake(vStart)
+	a.verifyClock = clk
+	var listens atomic.Bool
+	var opened atomic.Int32
+	a.verifyListen = func(ctx context.Context, _ netip.AddrPort) (net.Listener, error) {
+		if !listens.Load() {
+			return nil, errors.New("the port is taken")
+		}
+		var lc net.ListenConfig
+		l, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
+		if err == nil {
+			opened.Add(1)
+		}
+		return l, err
+	}
+	reports := func() []api.Report { fs.mu.Lock(); defer fs.mu.Unlock(); return slices.Clone(fs.reports) }
+	said := func() bool {
+		t.Helper()
+		before := len(reports())
+		a.report(context.Background(), nil)
+		reps := reports()
+		if len(reps) != before+1 {
+			t.Fatalf("no report reached the server")
+		}
+		return reps[len(reps)-1].VerifierNotListening
+	}
+	if said() {
+		t.Error("a node with no verifier says it can't listen")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.listenVerifier(ctx, 853)
+	defer a.stopVerifier()
+	clk.BlockUntil(1) // tried, and waits a second to try again
+	if said() {
+		t.Error("said at once: a moment's refusal is no outage")
+	}
+	m := clk.Mark()
+	clk.Advance(verifierQuietFor)
+	clk.BlockUntilNew(m, 1)
+	if !said() {
+		t.Errorf("not said after %s of a verifier that can't listen", verifierQuietFor)
+	}
+	listens.Store(true)
+	clk.Advance(time.Second)
+	testwait.For(t, "the verifier to listen", func() bool { return opened.Load() > 0 })
+	testwait.For(t, "the report to say it listens", func() bool { return !said() })
+}
+
+// A server older than verifier_not_listening (one rolled back below
+// v0.21.0) refuses it: the report still arrives, without it, and it is not
+// sent again.
+func TestAnOlderServerRefusingVerifierNotListeningStillGetsReports(t *testing.T) {
+	var mu sync.Mutex
+	var raw []string
+	refused := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/report") {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(string(b), `"verifier_not_listening"`) {
+			refused++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: `bad request body: json: unknown field "verifier_not_listening"`})
+			return
+		}
+		raw = append(raw, string(b))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestAgent(t, srv.URL, t.TempDir(), &peerRuntime{peers: newPeers(), gateway: "127.0.0.1"})
+	clk := clock.NewFake(vStart)
+	a.verifyClock = clk
+	a.verifyListen = func(context.Context, netip.AddrPort) (net.Listener, error) {
+		return nil, errors.New("the port is taken")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.listenVerifier(ctx, 853)
+	defer a.stopVerifier()
+	clk.BlockUntil(1)
+	clk.Advance(verifierQuietFor)
+	a.report(context.Background(), nil)
+	a.report(context.Background(), nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(raw) != 2 || refused != 1 || !a.verifierRefused {
+		t.Fatalf("%d reports arrived, %d refused, verifierRefused %v; want 2, 1, true", len(raw), refused, a.verifierRefused)
+	}
 }

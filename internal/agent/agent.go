@@ -130,6 +130,9 @@ type Agent struct {
 	// report's tailnet facts: they are not sent again until the agent
 	// restarts.
 	tailnetRefused bool
+	// verifierRefused is set once a server older than the field refused
+	// verifier_not_listening: it is not sent again until the agent restarts.
+	verifierRefused bool
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -835,6 +838,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
+	if !a.verifierRefused {
+		r.VerifierNotListening = a.verifierNotListening()
+	}
 	if !a.tailnetRefused {
 		r.Tailnet = a.tailnetFacts(ctx)
 	}
@@ -988,7 +994,19 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	// A server older than verifier_not_listening (one rolled back below
+	// v0.21.0 while this node's table stands) refuses it the same way.
+	dropUnknownVerifier := func() {
+		if err != nil && r.VerifierNotListening && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "verifier_not_listening"`) {
+			a.verifierRefused = true
+			a.logf("sheerglass-agent: the server is older than verifier_not_listening and refused it; it is not sent again until the agent restarts")
+			r.VerifierNotListening = false
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownVerifier()
 		dropUnknownTailnet()
 		dropUnknownConflicts()
 		dropUnknownImages()

@@ -209,6 +209,7 @@ type Service struct {
 	follow             followers        // agents' versions, and the one asked to follow
 	challenges         keyChallenges    // key-rotation challenges (keyproof.go)
 	edgeGW             reportedGateways // nodes' reported sg-edge gateways (publiclocal.go)
+	verifierQuiet      quietVerifiers   // nodes whose last report said their verifier can't listen (verify.go)
 	tailnet            tailnetSeen      // the ingress node's tailnet device between reports (tailnet.go)
 	publicAct          *PublicActivity  // Options.PublicActivity
 	publicWatch        atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
@@ -656,6 +657,11 @@ const (
 	GatePortClash      = "verify-port-clash"
 	GateGatewayUnknown = "gateway-unknown"
 	GateGatewayRefused = "gateway-refused"
+	// GateNotListening: the node's last report said its verifier, with a
+	// table, has not listened at its port for a while (the port taken,
+	// sg-edge's bridge not found). Only Status says it (gateStatus): the
+	// table stands, so that the verifier keeps trying.
+	GateNotListening = "verifier-not-listening"
 	// The words of one app's gate, which the server closed itself.
 	GateClosedUntilDeploy = "closed-until-deploy"
 	GateTokenNotAdmitted  = "token-not-admitted"
@@ -694,6 +700,48 @@ func (s *Service) gateProblem(ctx context.Context, q *store.Store, nodeID string
 	return "", nil
 }
 
+// gateStatus is the gate word Status and the app's page show of node
+// nodeID: gateProblem's, else verifier-not-listening when the node's last
+// report said so. Composition reads gateProblem alone: a table taken away
+// for want of a listener would end the listener's tries.
+func (s *Service) gateStatus(ctx context.Context, q *store.Store, nodeID string, conf config.IngressConf, keyState string) (string, error) {
+	word, err := s.gateProblem(ctx, q, nodeID, conf, keyState)
+	if err != nil || word != "" {
+		return word, err
+	}
+	if s.verifierQuiet.said(nodeID) {
+		return GateNotListening, nil
+	}
+	return "", nil
+}
+
+// quietVerifiers are the nodes whose last report said their verifier can't
+// listen (Report.VerifierNotListening). Kept in memory: a restarted server
+// hears it again at the node's next report.
+type quietVerifiers struct {
+	mu    sync.Mutex
+	nodes map[string]bool
+}
+
+func (q *quietVerifiers) note(nodeID string, quiet bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !quiet {
+		delete(q.nodes, nodeID)
+		return
+	}
+	if q.nodes == nil {
+		q.nodes = map[string]bool{}
+	}
+	q.nodes[nodeID] = true
+}
+
+func (q *quietVerifiers) said(nodeID string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.nodes[nodeID]
+}
+
 // gateWords are what WarnGateClosed says of each gate word.
 var gateWords = map[string]string{
 	GateAgentTooOld:    "the ingress node's agent is older than v0.21.0 and can't check tokens; upgrade it (see \"Upgrading\" in docs/install.md)",
@@ -702,6 +750,7 @@ var gateWords = map[string]string{
 	GateKeyUnreadable:  "the ingress node's verifier key can't be read; an operator replaces it (`sheerglass platform verifier-key replace <node>`)",
 	GatePortClash:      "ingress.verify_port is also the port of another listener; set it to a free port",
 	GateGatewayUnknown: "the ingress node has not reported sg-edge's gateway yet, where its verifier listens; it does at its next report",
+	GateNotListening:   "the ingress node's verifier has not listened at ingress.verify_port on sg-edge's gateway for a while (another program has the port there, or sg-edge's bridge can't be found), so Caddy's checks of tokens fail; its agent tries again each second and its log says why (sudo journalctl -u sheerglass-agent), and its next report after it listens opens the gate",
 	GateGatewayRefused: "the ingress node reported an address that is none of ingress.edge_subnet's gateway addresses as sg-edge's gateway, where its verifier listens, so it is not dialled; check the node (its next report of the real gateway opens the gate)",
 }
 
@@ -775,7 +824,7 @@ func (s *Service) gateClosed(ctx context.Context, sc *store.Scoped, app string) 
 	if err != nil {
 		return "", nil, err
 	}
-	node, err := s.gateProblem(ctx, s.st, ingID, box.Ingress, keyState)
+	node, err := s.gateStatus(ctx, s.st, ingID, box.Ingress, keyState)
 	if err != nil {
 		return "", nil, err
 	}

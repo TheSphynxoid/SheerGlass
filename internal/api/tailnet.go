@@ -1346,7 +1346,7 @@ func (s *Service) tailnetWord(ctx context.Context, ingID string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return s.gateProblem(ctx, s.st, ingID, snap.Ingress, keyState)
+	return s.gateStatus(ctx, s.st, ingID, snap.Ingress, keyState)
 }
 
 // tailnetWordHook, when set (tests), fails tailnetWord.

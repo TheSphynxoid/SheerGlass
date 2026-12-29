@@ -1068,6 +1068,10 @@ func (a *Agent) theVerifier() *Verifier {
 // it reads the peers' addresses and sg-edge's gateway again.
 type verifierRun struct {
 	port int
+	// quietSince is when the loop last stopped listening (its start, or a
+	// failed listener), in Unix nanoseconds on the verifier's clock; 0
+	// while it listens. Read by the report (verifierNotListening).
+	quietSince atomic.Int64
 	// subnetSaid is when the loop last said it can't read sg-edge's
 	// subnets (zero: not since they were known).
 	subnetSaid time.Time
@@ -1164,8 +1168,27 @@ func (a *Agent) listenVerifier(ctx context.Context, port int) {
 	a.stopVerifier()
 	rctx, cancel := context.WithCancel(ctx)
 	r := &verifierRun{port: port, kick: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
+	r.quietSince.Store(a.theVerifier().clk.Now().UnixNano())
 	a.verifyRun = r
 	go a.verifierLoop(rctx, r)
+}
+
+// verifierQuietFor is how long the verifier, with a table, has not
+// listened before the report says so (Report.VerifierNotListening): the
+// loop tries again each second, and a gateway that moved is listened on
+// again at once, so a moment's refusal is no outage.
+const verifierQuietFor = 10 * time.Second
+
+// verifierNotListening says the verifier has a table and has not listened
+// at its port for verifierQuietFor. It runs in Run's goroutine, as
+// listenVerifier does.
+func (a *Agent) verifierNotListening() bool {
+	r := a.verifyRun
+	if r == nil {
+		return false
+	}
+	since := r.quietSince.Load()
+	return since != 0 && a.theVerifier().clk.Now().Sub(time.Unix(0, since)) >= verifierQuietFor
 }
 
 // stopVerifier closes the verifier's listener and waits until it is: every
@@ -1195,6 +1218,7 @@ func (a *Agent) verifierLoop(ctx context.Context, r *verifierRun) {
 		if ctx.Err() != nil {
 			return
 		}
+		r.quietSince.CompareAndSwap(0, clk.Now().UnixNano())
 		if errors.Is(err, errEdgeMoved) {
 			continue
 		}
@@ -1233,6 +1257,7 @@ func (a *Agent) serveVerifier(ctx context.Context, r *verifierRun) error {
 	if err != nil {
 		return err
 	}
+	r.quietSince.Store(0)
 	// The interface the socket is bound to: sg-edge made again on the same
 	// gateway is another bridge, which the socket would never hear from.
 	dev, _ := bindDevice(gw)

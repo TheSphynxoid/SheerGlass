@@ -1059,7 +1059,7 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   refused (<word>)`), a fixed word:
   the ingress node's (`agent-too-old`, `no-node-key`, `verifier-key-missing`,
   `verifier-key-unreadable`, `verify-port-clash`, `gateway-unknown`,
-  `gateway-refused`) on every service whose list names a token, and its whole
+  `gateway-refused`, `verifier-not-listening`) on every service whose list names a token, and its whole
   host answers the fixed 403; or the app's own, with which only its tokens
   are refused and its entries without one still admit: `closed-until-deploy`
   on every such service, `token-not-admitted` only on a service one of whose
@@ -3532,7 +3532,10 @@ Flags:
   pass it only when they say to roll back all the same ("Rolling back an
   upgrade" in install.md).
   A SIGINT or SIGTERM while it compares ends it, `--accept-open` or not:
-  it says "stopped by hand; nothing was changed" and exits non-zero.
+  it says "stopped by hand; nothing was changed" and exits non-zero. A
+  closed session does not stop it, and `sheerglass rollback --ssh` runs it
+  in `sheerglass-upgrade` on the box, which a Ctrl-C on your side doesn't reach:
+  `sudo systemctl stop sheerglass-upgrade` on the box does.
 - Going back from v0.15.0 to v0.14.0 needs this snapshot: it is the only
   supported way back. Never run an older `sheerglassd` on a v0.15.0
   database, and do not count on reinstalling v0.15.0 to repair it:
@@ -3647,7 +3650,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
 | A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
-| `sheerglass status` warns `gate-closed` | The word in parentheses says why the services with a token in `expose.allow` answer 403: `agent-too-old` (upgrade the ingress node's agent), `no-node-key` (restart its agent), `verifier-key-unreadable` or `verifier-key-missing` (tell an operator: look for the damage first, then `sheerglass platform verifier-key replace <node>`), `verify-port-clash` (set `ingress.verify_port` to a free port), `gateway-unknown` (the node reports it at its next report), `gateway-refused` (the node reported an address that is none of `ingress.edge_subnet`'s gateway addresses as sg-edge's gateway: check the node; its next report of the real gateway opens the gate); for one app, `closed-until-deploy` (SheerGlass closed its gate as a token changed while its record or spec couldn't be read: deploy it again) or `token-not-admitted` (a token its list names was deleted or set to a value that can be no token: set it again) |
+| `sheerglass status` warns `gate-closed` | The word in parentheses says why the services with a token in `expose.allow` answer 403: `agent-too-old` (upgrade the ingress node's agent), `no-node-key` (restart its agent), `verifier-key-unreadable` or `verifier-key-missing` (tell an operator: look for the damage first, then `sheerglass platform verifier-key replace <node>`), `verify-port-clash` (set `ingress.verify_port` to a free port), `gateway-unknown` (the node reports it at its next report), `gateway-refused` (the node reported an address that is none of `ingress.edge_subnet`'s gateway addresses as sg-edge's gateway: check the node; its next report of the real gateway opens the gate), `verifier-not-listening` (the node's verifier has not listened at `ingress.verify_port` on sg-edge's gateway for 10 seconds: another program has the port there, or sg-edge's bridge can't be found; tell an operator to look at the agent's log on that node, `sudo journalctl -u sheerglass-agent`; its next report after it listens opens the gate); for one app, `closed-until-deploy` (SheerGlass closed its gate as a token changed while its record or spec couldn't be read: deploy it again) or `token-not-admitted` (a token its list names was deleted or set to a value that can be no token: set it again) |
 | `sheerglass status` warns `tailnet-off` | The routes with a `tailnet` entry are served on no edge, as the ingress node can't run the tailnet pair; the word in parentheses says why: `tailnet-agent-too-old` (upgrade the ingress node's agent to v0.21.0 or later), `tailnet-no-node-key` (restart its agent), `tailnet-no-auth-key`, `tailnet-auth-key-unreadable` or `tailnet-state-unreadable` (tell an operator: `tailnet.auth_key` needs saving). A gate's word (`verify-port-clash`, `verifier-key-unreadable` and the others of `gate-closed`) means the pair runs but its verifier can't decide them, so they answer 403 on the tailnet: do what `gate-closed` says. The other routes are served as before |
 | `sheerglass status` says `tailnet-server-changed` (in `tailnet-off`) | `tailnet.control_url` names another server than the one the box's tailnet device last joined: the routes with a `tailnet` entry answer 403 until it has joined the new one. It was sent the key saved with the change; if this lasts, tell an operator (the key, or the server's admin) |
 | `sheerglass status` warns `tailnet-unknown` | Whether the tailnet pair serves its routes can't be told now (its state could not be read); the rest of status is as ever. Look again in a minute; if it stays, tell an operator (the server log says why) |

@@ -1816,7 +1816,8 @@ be read, `route-closed` a route that can't be served (each with a word in
 parentheses; see docs/agents.md's table of warnings). When the ingress node
 can't check tokens at all (a gate word of the node's: its agent too old, no
 node key, the verifier's key unreadable, a port clash, sg-edge's gateway
-unknown or refused), every route whose list has a token is
+unknown or refused, or a verifier that has not listened at its port for 10
+seconds, `verifier-not-listening`: its agent's log says why), every route whose list has a token is
 closed: every request to it gets 403, those its `ips` entries would admit
 included. When it is one app's own gate word (`closed-until-deploy`,
 `token-not-admitted`), only that app's token requests are refused, and its
@@ -1892,7 +1893,10 @@ through; a list's `ips` entries are matched in Caddy before the verifier is
 asked, so they still admit. Its socket is bound to `sg-edge`'s bridge (the
 interface that holds the gateway), so a connection that comes in on any
 other interface (another network's container, the host's own processes)
-never reaches it. The verifier answers only the ingress proxies' addresses, and holds
+never reaches it. When it can't listen there (another program has the port
+on that address, or the bridge can't be found) its agent tries again each
+second and logs why, and after 10 seconds `sheerglass status` says
+`verifier-not-listening`. The verifier answers only the ingress proxies' addresses, and holds
 keyed hashes of the tokens, never a token. Its key is made once for each
 ingress node and kept; when `sheerglass status` says
 `verifier-key-unreadable` or `verifier-key-missing`, look for what damaged

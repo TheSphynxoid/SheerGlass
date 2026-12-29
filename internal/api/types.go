@@ -132,7 +132,7 @@ type ServiceAccessRequest struct {
 // why the gate of the tokens its served list names refuses them, a fixed
 // word, never free text: the ingress node's (agent-too-old, no-node-key,
 // verifier-key-missing, verifier-key-unreadable, verify-port-clash,
-// gateway-unknown, gateway-refused), with which the whole host answers the
+// gateway-unknown, gateway-refused, verifier-not-listening), with which the whole host answers the
 // fixed 403; or the app's own, with which only its tokens are refused and
 // its entries without one still admit: closed-until-deploy (every token of
 // it) or token-not-admitted (one of its tokens). AppAccess and the app's
@@ -434,7 +434,7 @@ type NodeStatus struct {
 	// list with a token there, why those lists answer the fixed 403: one of
 	// agent-too-old, no-node-key, verifier-key-missing,
 	// verifier-key-unreadable, verify-port-clash, gateway-unknown,
-	// gateway-refused; or, when
+	// gateway-refused, verifier-not-listening; or, when
 	// the node checks tokens and one of the reader's apps' gates refuses
 	// one, closed-until-deploy or token-not-admitted. Empty otherwise
 	// (WarnGateClosed says what to do).
@@ -818,6 +818,14 @@ type Report struct {
 	// ("" when the network does not exist or the agent cannot tell; absent
 	// from an older agent). The public entry is routed only to it.
 	EdgeGateway string `json:"edge_gateway,omitempty"`
+	// VerifierNotListening says the node's verifier has a table but has not
+	// listened at its port for a while (the port taken, sg-edge's bridge
+	// not found): Caddy's checks of tokens fail, so every route whose list
+	// has one answers 403. The server shows the gate word
+	// verifier-not-listening. Absent from an older agent, and while it
+	// listens. A server older than the field refuses it; the agent then
+	// stops sending it.
+	VerifierNotListening bool `json:"verifier_not_listening,omitempty"`
 	// Disks is the latest measured use of the node's Docker root ("docker")
 	// and data root ("data") filesystems; every report carries the last
 	// figures measured, as each report replaces the stored one. Absent from

@@ -943,6 +943,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		s.edgeGW.heardFrom(p.nodeID)
 	}
 	s.noteEdgeGateway(ctx, p.nodeID, rep.EdgeGateway)
+	s.verifierQuiet.note(p.nodeID, rep.VerifierNotListening)
 	// The box's tailnet device, as the intake took it: a login it needs is
 	// timed, and a new address is written to public DNS for the services
 	// that ask (tailnet.go), outside the report's transaction.

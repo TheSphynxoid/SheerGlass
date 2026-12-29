@@ -35,11 +35,14 @@ release you know. The whole story of a release is in
   closes now, and one where that can't be told. It names each service first;
   `--accept-open` rolls back all the same ("Rolling back an upgrade" in
   install.md). A SIGINT or SIGTERM while it compares ends the rollback,
-  whatever `--accept-open` says.
+  whatever `--accept-open` says; a closed session does not, and the
+  rollback `sheerglass rollback --ssh` starts is stopped on the box
+  (`sudo systemctl stop sheerglass-upgrade`).
 - A refused request gets `403 Forbidden` from Caddy and never reaches the
   service. `sheerglass access show` and `sheerglass app` print why a
   service's tokens are refused, when they are (`! closed (<word>)` or `!
-  tokens refused (<word>)`).
+  tokens refused (<word>)`). `verifier-not-listening` says the ingress
+  node's verifier can't listen at its port: its agent's log says why.
 - New: `sheerglass access show`, `sheerglass access set` and `sheerglass
   access clear` change who may reach an exposed service without a commit,
   as a dashboard override that outlives file deploys (as `domain set`
