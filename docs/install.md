@@ -1447,7 +1447,13 @@ addresses alone (for example, the new name has no AAAA record and the app
 domains do, or it is proxied, or it points at another of the box's
 addresses): the dry run and the preview name those, and the save needs them
 accepted. When the new hostname can't be looked up in full, every served
-domain is named. A new hostname at the box's addresses needs nothing. An agent
+domain is named, and so is a served domain one of whose address families
+(A or AAAA) can't be looked up then. A new hostname at the box's addresses
+needs nothing. The dry run and the save each look the names up first: up to
+5 seconds for the hostname, then up to 5 seconds for each 8 served names,
+so about 25 seconds for an organisation at its 25, more with several
+organisations (the web UI waits so at the preview and again at the save).
+An agent
 can't save either: `public.mode` and `public.hostname` are system settings.
 The default
 certificate challenge is HTTP-01 over port 80. `public.dns01=true` proves the
@@ -1489,7 +1495,8 @@ front of the box.
 | Certificates | Cloudflare's | Let's Encrypt (ACME), obtained and renewed by the box; subject to its rate limits |
 | Behind NAT or a home connection | works | needs port forwards and a reachable public address |
 | DNS | SheerGlass writes the tagged CNAME | you point the name at the box |
-| App domains | through the tunnel, SheerGlass writes each record | a name you point at the box is served by it with a certificate of its own (HTTP-01), at most 25 for each organisation; with Cloudflare on, the others go through the tunnel |
+| App domains | through the tunnel, SheerGlass writes each record | a name you point at the box is served by it with a certificate of its own (HTTP-01), at most 25 for each organisation, with Cloudflare on or off; with Cloudflare on, the others go through the tunnel |
+| The address an `ips` entry is matched against | the one Cloudflare connected from (`CF-Connecting-IP`) | the TCP peer of the box's own Caddy |
 | Needs Cloudflare | yes | no (only for DNS-01) |
 
 Steps, for either mode:
@@ -1558,191 +1565,10 @@ The listener itself answers only the ingress proxies' pinned addresses
 (403 to any other peer on `sg-edge`), and only the public routes. Nothing
 else on the host is opened.
 
-**The verifier's port.** A service whose `expose.allow` list has a token
-entry is checked by the verifier, which the ingress node's agent runs on the
-same gateway at `ingress.verify_port` (`702` by default, always below 1024).
-`sg-caddy` asks it from `sg-edge` in every mode, with or without
-`public_listen`, so a firewall that drops incoming traffic by default needs
-the same rule for that port. Replace `<verify_port>` with yours:
-
-```sh
-# ufw
-ufw allow proto tcp from <edge_subnet> to <gateway> port <verify_port>
-
-# firewalld (only if the connection is still dropped, as above)
-firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<edge_subnet>" destination address="<gateway>" port port="<verify_port>" protocol="tcp" accept'
-firewall-cmd --reload
-
-# nftables
-nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <verify_port> accept
-
-# iptables
-iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <verify_port> -j ACCEPT
-```
-
-Without it every request to a gated service is refused with 403, never let
-through. The verifier answers only the ingress proxies' addresses, and holds
-keyed hashes of the tokens, never a token.
-
-**The tailnet.** A list entry with `tailnet: true` lets in the devices of the
-box's own tailnet (Tailscale's, or a Headscale server's at
-`tailnet.control_url`), and with `tailnet_tags` only those tagged so. Only the
-default organisation's apps may have one. Once one of its routes on the
-ingress node has such an entry, that node runs the tailnet pair: `sg-tailnet`,
-the box's device in the tailnet (named `tailnet.hostname`, by default
-`sheerglass-<node name>`), and `sg-caddytailnet` in its network namespace,
-which serves those routes to the tailnet alone. The verifier asks
-`sg-tailnet`'s tailscaled who each device is, and admits only a member of
-the tailnet (never a shared device or one of another tailnet). The
-questions under way at once are bounded: the bound is shared by the box (16),
-and one organisation's routes have at most 8 of them; as only the default
-organisation has tailnet entries, 8 is the one that binds. On the tailnet
-edge a list's `ips` entry alone admits nobody: a tailnet address is not what
-a public range means. Its tailnet entries hold there (with `ips` beside
-`tailnet: true` in one entry, a device in those ranges), and so do its
-token entries.
-
-It needs an ingress node whose agent is v0.21.0 or later, with its node key,
-and an operator's `tailnet.auth_key`: a tagged, pre-approved, single-use key
-made in your tailnet's admin (or `headscale preauthkeys create --tags
-tag:<name>`), whose tag your tailnet's policy lets your people reach on port
-443 alone. A deploy is refused without them, with the reason. The key is in
-`sg-tailnet`'s container config (`docker inspect`, and Docker's files on the
-node) until the device first joins: once the node reports it joined (a
-report of the device running on the control server `tailnet.control_url`
-names, from an assignment that carried the key), `sg-tailnet` is made again
-without it, which stops the tailnet's routes for a few seconds, once (the
-deploy or the save that sends a key says so). Its state in
-`sg-tailnetstate-<hash>`, a volume of that control server's, keeps it joined
-from then on. Use a single-use key all the same: until that join anyone who
-can read Docker's config could use it. A key saved while the device is
-joined is not sent to it (nothing stops); one saved after the device said it
-needs a login is, and leaves again at the next join.
-
-Changing `tailnet.control_url`, once the device has joined, resets the pair:
-the save needs a new `tailnet.auth_key` with it. `sg-tailnet` starts on an
-empty state volume of the new server's (never the old server's state), and
-from the save until the device has joined the new server the routes on the
-tailnet answer 403, so that the old tailnet's devices keep no access;
-`sheerglass status` says `tailnet-server-changed` meanwhile. Once it has
-joined, the key leaves its config (a few seconds' stop) and the old server's
-state volume is removed from the node. The old device stays in the old
-server's admin: delete it there. If the node
-can't run the pair later (its agent rolled back, the key can't be read),
-those routes are served on no edge, never open, and `sheerglass status`
-warns `tailnet-off` with the reason in parentheses; the other routes go on.
-The verifier decides a tailnet entry as it does a token, so a list with a
-tailnet entry and no token needs it too: a deploy is refused while
-`ingress.verify_port` clashes or the verifier key can't be read, and when
-that happens later the routes answer 403 on the tailnet and `tailnet-off`
-(and `gate-closed`) carry the gate's word. An agent older than v0.21.0 is
-never sent the pair: its polls get the rest of its assignment (its apps,
-the ingress, its runs and backups go on), and `sheerglass status` says
-`tailnet-agent-too-old`. When the record of the pair's state volumes can't
-be read, the pair alone is held (its routes are served on no edge) and
-`sheerglass status` says `tailnet-state-unreadable`: save
-`tailnet.auth_key` again, and the pair starts its record anew (a state
-volume the lost record named stays on the node until it is removed by
-hand). When the tailnet's state can't
-be read, `sheerglass status` says `tailnet-unknown` and the rest as ever.
-A device that has needed a login for five minutes (a used or expired key)
-is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or
-approve the device in the admin. A device that has run for five minutes,
-not joined, on another control server than `tailnet.control_url` names, or
-without saying which (its local API does not answer its prefs), is the
-warning `tailnet-other-server`: its join is not counted, so `sg-tailnet`
-keeps its key. Check that `tailnet.control_url` names the server as the
-device logs in to it (scheme, host and port), and that `tailnet.image` is
-a Tailscale release.
-
-A service whose every entry holds `tailnet` gets no tunnel route and no
-public DNS record. Devices on the tailnet find its name with split DNS:
-in your tailnet's DNS settings, point the domain at the box's tailnet
-address (the deploy names it once the node has reported it). Or give the
-service `tailnet_dns: public`: SheerGlass then writes DNS-only A and AAAA
-records of that address in the domain's managed Cloudflare zone, tagged as
-its own, and removes them when the service no longer asks; the name and the
-tailnet address are then visible to anybody. With `public.dns01` on and its
-token, the tailnet's names in `public.hostname`'s zone get certificates by
-DNS-01; any other is served with a certificate of Caddy's own CA, whose root
-the tailnet's devices must trust.
-
-A save that makes the pair anew while it runs (`tailnet.image`,
-`tailnet.control_url` with its new key, `tailnet.hostname`, `ingress.caddy_image`,
-or `public.dns01` and its token where they cover the tailnet's names) says
-so: the tailnet's routes stop for a few seconds, or a minute when the routes
-of the pair's network namespace can't be read at once, and nothing else
-does.
-When no route needs the tailnet any more, the pair is removed and its
-volumes stay; its device stays in your tailnet until you delete it there.
-
-**A route to the host.** An app's `routes` entry sends a domain to a port of
-the ingress node's host, for something SheerGlass doesn't run, such as a
-backoffice:
-
-```yaml
-version: 2
-name: office
-routes:
-  backoffice:
-    domain: backoffice.example.com
-    port: 9100                        # on the ingress node's host
-    allow:
-      - ips: [203.0.113.10/32]
-```
-
-`sg-caddy` dials sg-edge's gateway (as the ingress node reported it) at that
-port, never loopback, a container or another node, and checks the route's
-`allow` list as it does a service's. Only an operator deploys an app with
-`routes` (an agent's is held for its person's approval, and refused at once
-when that person is no operator), changes its routes or
-takes them away, only in the box's organisation, and such an app is not
-moved to another one. A route never reaches a port of SheerGlass's own
-(`listen`, `public_listen`, `ingress.verify_port`, `ingress.local_port`,
-`telemetry.vm_port`, `telemetry.vl_port`, a port given by its service name
-counting as its number, 80 and 443), Docker's API (2375, 2376), Docker
-swarm's port (2377) or dockerd's metrics port (9323): the deploy is
-refused, naming whose port it is, and so is a settings save that would give
-a route's port to one of them. The deploy is refused until the ingress node
-has reported sg-edge's gateway. The route's domain is an exposed domain as a
-service's is: no other app may have it, with Cloudflare on it must be in a
-managed zone and gets its tunnel route and record, and in direct mode the box
-serves it when it points at the box. Adding, changing or removing a route
-reloads Caddy and recreates nothing.
-
-The program behind the route listens on the gateway's address (or on every
-address), and a firewall that drops incoming traffic by default needs the
-same rule for the route's port. Replace `<route_port>` with yours:
-
-```sh
-# ufw
-ufw allow proto tcp from <edge_subnet> to <gateway> port <route_port>
-
-# nftables
-nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <route_port> accept
-
-# iptables
-iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <route_port> -j ACCEPT
-```
-
-The list stands only in front of `sg-caddy`: a process on the host, or a
-container whose traffic the firewall lets reach the port another way, gets
-to the program without it. Keep the firewall's default to drop, with only
-this rule for the port.
-
-A route that can't be served answers 403 to every request, never lets one
-through, and `sheerglass status` and the app's page warn `route-closed` with
-a word in parentheses: `gateway-unknown` (the ingress node has not reported
-sg-edge's gateway yet: start its agent),
-`gateway-refused` (the ingress node reported as sg-edge's gateway an address
-that is none of `ingress.edge_subnet`'s gateway addresses, so no route dials
-it: check the node; its next report of the real gateway routes it again),
-`port-refused` (a listener of SheerGlass's took the route's port, as a
-changed `listen` would: give the route another port and deploy again),
-`list-unbuildable` (deploy the app again), `spec-unreadable` (the app's
-stored spec can't be read, so its routes can't be checked: deploy it again)
-or `outside-box-org` (routes are the box's organisation's alone: take them
-out of the spec and deploy again).
+**Two more ports, when you use them.** The verifier's port (for a list with
+a token or a tailnet entry) and a route's port (`routes`) need the same kind of
+rule: see "The verifier's port" and "A route to the host" in "Who may reach
+a service" below.
 
 `sheerglass status` warns `public-entry-no-request` when the public entry
 has been on and routed for 10 minutes and no request has reached the
@@ -1828,6 +1654,544 @@ address, so a restart of the service is enough; outside systemd, restart the
 process once the address is usable.
 
 Every setting is listed in the reference at the end of this page.
+
+### Who may reach a service
+
+A service with a domain (`expose.domain`) answers everybody who reaches that
+domain. A list in `expose.allow` narrows that to the requests it lets in.
+Any one entry of the list is enough to let a request in, and an entry lets in
+only a request that meets every condition it holds. SheerGlass's Caddy
+refuses every other request with `403` and the body `Forbidden`, before it
+reaches the service. A service without a list, or with the list taken away,
+lets everybody in again. A route to the box's host (`routes`, "A route to the
+host" below) takes the same list, as its `allow`.
+
+The conditions an entry can hold:
+
+| Condition | Written | Lets in a request that |
+|---|---|---|
+| `ips` | `ips: [203.0.113.0/24, 2001:db8::/48]` | comes from an address in one of the ranges (the visitor's address, see below) |
+| `token` | `token: PARTNER_GATE`, the name of a secret of the app | carries that secret's value as `Authorization: Bearer <value>` |
+| `header` | `header: X-Gate`, beside a `token` | carries the token as the whole value of that header instead |
+| `tailnet` | `tailnet: true` | comes from a device of the box's own tailnet, through the box's tailnet node ("The tailnet" below) |
+| `tailnet_tags` | `tailnet_tags: [tag:ci]`, beside `tailnet` | comes from a tagged device with one of those tags |
+
+The limits: at most 64 ranges and 8 tokens over the whole list, and 16 tags
+in an entry. A range is written without host bits (`10.0.0.0/8`, not
+`10.0.0.1/8`), and `0.0.0.0/0` and `::/0` are refused: leave the list out
+to let everybody in.
+
+What you need before you use one:
+
+- **Every list:** a v0.21.0 server, and `version: 2` at the top of the
+  `sheerglass.yaml` that has it. A server before v0.21.0 refuses such a file
+  and names the version it lacks. Without `version: 2` a v0.21.0 server
+  refuses it too, naming the key that needs it.
+- **A token, or a tailnet entry:** the ingress node's agent at v0.21.0 or
+  later, with its node key (agents follow the server by themselves, see
+  "Agents on other nodes"), and the verifier's port open to the edge network
+  on a box whose firewall drops incoming traffic ("The verifier's port"
+  below). A deploy is refused, with the reason, while the node's agent is
+  older or has no node key. A firewall that drops the port is not seen by
+  SheerGlass: every request that carries a token then gets 403.
+- **A tailnet entry:** also the default organisation (the one `sheerglassd
+  init` made; another organisation's list with one is refused), the
+  operator's tailnet settings, and Docker 28 or later on the ingress node.
+- **`routes`:** an operator, the default organisation, and an ingress node
+  whose agent has reported the edge network's gateway (v0.21.0 or later).
+
+Who may change a list: whoever may deploy the app, from the spec file or, as
+below, without a commit. A token is the name of a secret: naming one the
+list does not name yet needs `secrets.read` on the app. Lists on an app with
+`routes` are an operator's.
+
+**Example: only the office's addresses.** The service `web` of the app
+`shop` answers only the office's two ranges:
+
+```yaml
+version: 2
+name: shop
+services:
+  web:
+    image: nginx:1.27
+    expose:
+      domain: shop.example.com
+      port: 80
+      allow:
+        - ips: [203.0.113.0/24, 2001:db8:42::/48]
+```
+
+```sh
+sheerglass deploy --dir ./shop
+curl -sI https://shop.example.com/    # from the office: the page; from elsewhere: 403
+sheerglass app shop                   # ACCESS lists ips=203.0.113.0/24+2001:db8:42::/48
+```
+
+The deploy says what the list closes before it applies it (a first list on a
+service that is served cuts off everybody else, live users included), and so
+does every later deploy that changes it.
+
+**Which address counts.** The visitor's address as SheerGlass's own proxy
+saw it, never a header the client sends. Through the tunnel it is the
+address Cloudflare connected from (`CF-Connecting-IP`, which Cloudflare
+sets); in direct mode it is the TCP peer of `sg-caddypublic`. A client on
+the box itself never passes an `ips` entry, whatever range the entry names:
+an app's container that connects to `sg-caddy` directly comes from no entry
+proxy, and in direct mode a client address in the edge network
+(`ingress.edge_subnet`, `10.254.254.0/24` by default), Docker's default
+address pools (`172.16.0.0/12`, `192.168.0.0/16`), an app network's range or
+the box's own public addresses counts as the box's. So a wide private range
+lets in nobody on the box: `10.0.0.0/8` covers the default edge subnet, and
+still admits none of SheerGlass's containers. In direct mode the same holds
+for a visitor whose address is in one of those ranges, a LAN's
+`192.168.1.0/24` for instance: list such callers by a token instead.
+Through the tunnel a wide private range rarely
+means what you want: visitors come from public addresses (a VPN or Cloudflare
+WARP shows its exit's). Use the ranges your callers really come from, and
+IPv6 ranges too when they have IPv6: a visitor who reaches the domain over
+IPv6 comes from an IPv6 address. On the tailnet an `ips` entry alone lets in
+nobody (below).
+
+**Example: a token for one caller.** Make a token of at least 32 bytes and
+keep it in a file only you can read, then store it as a secret of the app. The
+value goes in on stdin, never on a command line:
+
+```sh
+umask 077
+openssl rand -base64 32 > partner-gate.txt
+sheerglass secret set shop PARTNER_GATE < partner-gate.txt
+```
+
+Name it in the list (here: the office by address, the partner by token):
+
+```yaml
+      allow:
+        - ips: [203.0.113.0/24]
+        - token: PARTNER_GATE
+```
+
+Deploy, and hand the file to the caller over a channel you trust. The caller
+sends it as a bearer token:
+
+```sh
+curl -H "Authorization: Bearer $(cat partner-gate.txt)" https://shop.example.com/
+```
+
+With `header: X-Gate` beside the token, the caller sends `X-Gate: <value>`
+instead, the value alone with no scheme. `Authorization` itself can't be
+named. One entry may hold several conditions, each of which must hold: an
+entry `{ips: [203.0.113.0/24], token: OFFICE_GATE}` lets in only the office,
+and only with the token. More about tokens:
+
+- **The token never reaches the service.** Caddy removes the token's header
+  before it passes the request on, in every spelling an app server may read
+  as it (each `-` written `-` or `_`). A request that sends the header twice
+  is refused. A service that needs the caller's `Authorization` header for
+  itself takes the token in a header of its own (`header:`).
+- **A new value takes effect at once.** `sheerglass secret set` on the token
+  needs no deploy and recreates no container: the ingress node admits the new
+  value, and refuses the old one, once it has its new table (its agent's
+  next poll). When it can't be told right then, the set still succeeds with a notice that
+  the old value is admitted until it is, and `sheerglass status` warns
+  `gate-pending` until then. Deleting the secret refuses the token at once;
+  the list's other entries stay, and the next deploy is refused until the
+  secret is set again or the entry is taken out.
+- **Adding or taking away an entry is a deploy** (or a change without a
+  commit, below). During the ingress node's apply, a token the list gains is
+  refused until the apply ends; an unchanged one is admitted throughout.
+  When a deploy takes a list's tokens away, a request with a token gets the
+  403 for about a second, until Caddy has reloaded.
+- **A token is refused before anything is stored** when its secret is
+  missing, shorter than 32 bytes, holds a comma, a control character or a
+  space or tab at either end, or when the ingress node can't check tokens.
+  The refusal names the entry by its place and the secret by its name, never
+  its value.
+
+**What a refused request gets.** `403 Forbidden` from Caddy, whatever the
+reason: no entry fits, a wrong or missing token, or a gate that can't decide
+now. Nothing else is said to the client. On the box the reason is in
+`sheerglass status` and on the app's page: `gate-closed` names why the
+ingress node can't check tokens, `access-unreadable` a stored list that can't
+be read, `route-closed` a route that can't be served (each with a word in
+parentheses; see docs/agents.md's table of warnings). A list whose tokens
+the ingress node can't check answers 403 to every request that carries a
+token: it never lets one through. The checks of one service are limited by
+the caller's network, an IPv4 /24 or an IPv6 /48: past about 500 a second
+(in bursts of up to 1000) from one such network, requests that carry a token are
+refused with 403 too. Callers behind a shared exit (carrier-grade NAT, a
+mobile carrier's IPv6 pool, Cloudflare WARP, iCloud Private Relay, Cloudflare
+Workers) share that bound. After the ingress node's agent restarts, while it
+can't read the edge network from Docker, every token route of that node
+answers 403; the agent's journal then says "the verifier cannot read
+sg-edge's subnets" (`journalctl -u sheerglass-agent`).
+
+**Example: change who may reach it without a commit.** The owner (or anyone
+who may deploy the app) can replace the list from the CLI or the web UI. The
+new list is kept as a dashboard override of `web.expose.allow`, the app is
+redeployed with the images it runs, and later deploys from the repo keep the
+override until it is cleared:
+
+```sh
+sheerglass access show shop                    # each exposed service: its entries, the file's or the dashboard's
+sheerglass access set shop web --entry ips=203.0.113.0/24 --entry token=PARTNER_GATE
+                                               # prints the plan (what it closes, then what it opens), then asks
+sheerglass access set shop web --entry ips=203.0.113.0/24+2001:db8:42::/48 --yes
+sheerglass access set shop web --everybody --yes    # anyone, whatever the file says
+sheerglass access clear shop web --yes              # back to the list in sheerglass.yaml
+```
+
+An entry is the conditions joined by commas (`ips=` with ranges joined by
+`+`, `token=`, `header=`, `tailnet`, `tailnet_tags=` with tags joined by
+`+`), one `--entry` each. Without `--yes` and without a terminal to ask on,
+the command prints the plan and changes nothing. A change is made only from
+the list the plan showed: if somebody changed it meanwhile, the command is
+refused (`plan_changed`, exit 5) with the list as it is now. In the web UI,
+open the app's page, its **Domains** section: each exposed service shows its
+list in the column "Who may reach it" (`Everybody`, `Limited` with its
+entries, `Closed` or `Tokens refused` with the reason). The service's
+actions menu (at the end of its row) offers **Change who may reach it…**,
+which takes the entries one per line in the same form; **Preview the
+change** shows the plan, which you then confirm. **Open to everybody…** and
+**Back to the file's list…** are confirmed with their own plans. The menu is
+there only for whoever may deploy the app, and only for a service with a
+domain. An AI agent's change waits for its person's approval. A route's list
+(`routes.*.allow`) changes by its file alone.
+
+**The verifier's port.** A list with a token or a tailnet entry is checked
+by the verifier, which the ingress node's agent runs on the edge network's
+gateway at `ingress.verify_port` (`702` by default, always below 1024, so
+that only root can open it). `sg-caddy` asks it from `sg-edge` in every
+mode, with or without `public_listen`, so a host firewall that drops incoming
+traffic by default (see "Host firewall") needs a rule for that port too.
+Replace `<edge_subnet>`, `<gateway>` and `<verify_port>` with yours (by
+default `10.254.254.0/24`, `10.254.254.1` and `702`):
+
+```sh
+# ufw
+ufw allow proto tcp from <edge_subnet> to <gateway> port <verify_port>
+
+# firewalld (only if the connection is still dropped, as above)
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="<edge_subnet>" destination address="<gateway>" port port="<verify_port>" protocol="tcp" accept'
+firewall-cmd --reload
+
+# nftables
+nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <verify_port> accept
+
+# iptables
+iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <verify_port> -j ACCEPT
+```
+
+Without it every request to a gated service is refused with 403, never let
+through. The verifier answers only the ingress proxies' addresses, and holds
+keyed hashes of the tokens, never a token. Its key is made once for each
+ingress node and kept; when `sheerglass status` says
+`verifier-key-unreadable` or `verifier-key-missing`, look for what damaged
+it, then an operator runs `sheerglass platform verifier-key replace <node>`.
+A settings save that would put `ingress.verify_port` on another listener's
+port is refused.
+
+**A route to the host.** An app's `routes` entry sends a domain to a port of
+the ingress node's host, for something SheerGlass doesn't run, such as a
+backoffice that listens on port 9100 of the box:
+
+```yaml
+version: 2
+name: office
+routes:
+  backoffice:
+    domain: backoffice.example.com
+    port: 9100                        # on the ingress node's host
+    allow:
+      - ips: [203.0.113.10/32]
+```
+
+```sh
+sheerglass deploy --dir ./office      # as an operator, in the default organisation
+curl -sI https://backoffice.example.com/   # from 203.0.113.10: the backoffice; from elsewhere: 403
+```
+
+Write a port in decimal without a leading zero: YAML reads `port: 0702` as
+the octal number 450 (and `0x2BE` as 702), for a route as for
+`expose.port`. The checks below and the connection use the number YAML read.
+
+`sg-caddy` dials sg-edge's gateway (as the ingress node reported it) at that
+port, never loopback, a container or another node, and checks the route's
+`allow` list as it does a service's. Only an operator deploys an app with
+`routes` (an agent's is held for its person's approval, and refused at once
+when that person is no operator), changes its routes or
+takes them away, only in the box's organisation, and such an app is not
+moved to another one. A route never reaches a port of SheerGlass's own
+(`listen`, `public_listen`, `ingress.verify_port`, `ingress.local_port`,
+`telemetry.vm_port`, `telemetry.vl_port`, a port given by its service name
+counting as its number, 80 and 443), Docker's API (2375, 2376), Docker
+swarm's port (2377) or dockerd's metrics port (9323): the deploy is
+refused, naming whose port it is, and so is a settings save that would give
+a route's port to one of them. The deploy is refused until the ingress node
+has reported sg-edge's gateway. The route's domain is an exposed domain as a
+service's is: no other app may have it, with Cloudflare on it must be in a
+managed zone and gets its tunnel route and record, and in direct mode the box
+serves it when it points at the box. Adding, changing or removing a route
+reloads Caddy and recreates nothing.
+
+The program behind the route listens on the gateway's address (or on every
+address), and a firewall that drops incoming traffic by default needs the
+same rule for the route's port. Replace `<route_port>` with yours:
+
+```sh
+# ufw
+ufw allow proto tcp from <edge_subnet> to <gateway> port <route_port>
+
+# nftables
+nft insert rule inet filter input ip saddr <edge_subnet> ip daddr <gateway> tcp dport <route_port> accept
+
+# iptables
+iptables -I INPUT -s <edge_subnet> -d <gateway> -p tcp --dport <route_port> -j ACCEPT
+```
+
+The list stands only in front of `sg-caddy`: a process on the host, or a
+container whose traffic the firewall lets reach the port another way, gets
+to the program without it. Keep the firewall's default to drop, with only
+this rule for the port.
+
+A route that can't be served answers 403 to every request, never lets one
+through, and `sheerglass status` and the app's page warn `route-closed` with
+a word in parentheses: `gateway-unknown` (the ingress node has not reported
+sg-edge's gateway yet: start its agent),
+`gateway-refused` (the ingress node reported as sg-edge's gateway an address
+that is none of `ingress.edge_subnet`'s gateway addresses, so no route dials
+it: check the node; its next report of the real gateway routes it again),
+`port-refused` (a listener of SheerGlass's took the route's port, as a
+changed `listen` would: give the route another port and deploy again),
+`list-unbuildable` (deploy the app again), `spec-unreadable` (the app's
+stored spec can't be read, so its routes can't be checked: deploy it again)
+or `outside-box-org` (routes are the box's organisation's alone: take them
+out of the spec and deploy again).
+
+**The tailnet.** A list entry with `tailnet: true` lets in the devices of the
+box's own tailnet (Tailscale's, or a Headscale server's at
+`tailnet.control_url`), and with `tailnet_tags` only those tagged so. Only the
+default organisation's apps may have one. Once one of its routes on the
+ingress node has such an entry, that node runs the tailnet pair: `sg-tailnet`,
+the box's device in the tailnet (named `tailnet.hostname`, by default
+`sheerglass-<node name>`), and `sg-caddytailnet` in its network namespace,
+which serves those routes to the tailnet alone, on port 443. The verifier asks
+`sg-tailnet`'s tailscaled who each device is, and admits only a member of
+the tailnet: never a device of another tailnet (one the box's device is
+shared to), and a tagged device (a server, not a person's) only when the
+entry names one of its tags. The questions under way at once are bounded:
+the bound is shared by the box (16), and one organisation's routes have at
+most 8 of them; as only the default organisation has tailnet entries, 8 is
+the one that binds. On the tailnet edge a list's `ips` entry alone admits
+nobody: a tailnet address is not what a public range means. Its tailnet
+entries hold there (with `ips` beside `tailnet: true` in one entry, a device
+in those ranges of the tailnet's addresses), and so do its token entries.
+
+What it needs, once:
+
+- the ingress node's agent at v0.21.0 or later, with its node key;
+- Docker 28 or later on the ingress node: on an older engine the pair is not
+  started, and the node says "the tailnet routes need Docker 28 or later on
+  this node". A `DOCKER_API_VERSION` below 1.48 in the agent's environment
+  gets the same sentence on a new engine: remove it;
+- outbound IPv4 from the ingress node to the control server and the DERP
+  relays (HTTPS on 443, and UDP 3478 for STUN). `sg-tailnet` has IPv6 off:
+  an IPv6-only control server, DERP region or host can't be used;
+- a native Docker engine: on Docker Desktop, whose containers run in a pid
+  namespace of its own, the pair stays stopped ("the node could not read the
+  routes of the tailnet's network");
+- a tag for the box's device, a grant that lets your people reach that tag on
+  port 443 alone, and a single-use auth key for the tag, from your tailnet;
+- the operator's settings: `tailnet.auth_key`, and `tailnet.control_url` for
+  a Headscale server (empty is Tailscale's own).
+
+On Tailscale: in the admin console's **Access controls**, add the tag and the
+grant to the policy (merge them into what is there):
+
+```json
+{
+  "groups":    { "group:sheerglass-users": ["alice@example.com", "bob@example.com"] },
+  "tagOwners": { "tag:sheerglass-ingress": ["autogroup:admin"] },
+  "grants": [
+    { "src": ["group:sheerglass-users"], "dst": ["tag:sheerglass-ingress"], "ip": ["tcp:443"] }
+  ]
+}
+```
+
+Keep the grant to port 443. Tailscale's default policy lets every device
+reach every port of every other: with it, every peer also reaches whatever
+listens inside `sg-tailnet`'s namespace, tailscaled's own peer API among
+it. Replace that default with grants that name what each group needs. Then,
+under **Settings > Keys**, generate an auth key: not reusable, not
+ephemeral, pre-approved, with the tag `tag:sheerglass-ingress`. A tagged
+device's key does not expire.
+
+On Headscale (v0.29.9 tried), the policy file (`policy.path` in its
+`config.yaml`) holds the same, in its form:
+
+```json
+{
+  "groups":    { "group:sheerglass-users": ["alice@"] },
+  "tagOwners": { "tag:sheerglass-ingress": ["alice@"] },
+  "acls": [
+    { "action": "accept", "src": ["group:sheerglass-users"], "dst": ["tag:sheerglass-ingress:443"] }
+  ]
+}
+```
+
+and the key is a tags-only one, single use by default:
+
+```sh
+headscale preauthkeys create --tags tag:sheerglass-ingress -e 1h
+```
+
+Give the key to SheerGlass, as an operator, from a file (it is a secret:
+stdin, never the command line). For Headscale, set its address in the same
+save:
+
+```sh
+sheerglass settings set tailnet.auth_key < tailnet-key.txt                          # Tailscale
+sheerglass settings set tailnet.control_url=https://headscale.example.net tailnet.auth_key < tailnet-key.txt
+```
+
+Nothing starts until a deploy has a tailnet entry: a deploy with one is
+refused without the key, the node key or a v0.21.0 agent, with the reason.
+The key is in `sg-tailnet`'s container config (`docker inspect`, and Docker's
+files on the node) until the device first joins, and while it joins (up to a
+minute) it is on `tailscale up`'s command line, which any user of the host
+can read: that is why it must be single use. Once the node reports it joined
+(a report of the device running on the control server `tailnet.control_url`
+names, from an assignment that carried the key), `sg-tailnet` is made again
+without it, which stops the tailnet's routes for a few seconds, once (the
+deploy or the save that sends a key says so). Its state in
+`sg-tailnetstate-<hash>`, a volume of that control server's, keeps it joined
+from then on. A key saved while the device is joined is not sent to it
+(nothing stops); one saved after the device said it needs a login is, and
+leaves again at the next join.
+
+Changing `tailnet.control_url`, once the device has joined, resets the pair:
+the save needs a new `tailnet.auth_key` with it. `sg-tailnet` starts on an
+empty state volume of the new server's (never the old server's state), and
+from the save until the device has joined the new server the routes on the
+tailnet answer 403, so that the old tailnet's devices keep no access;
+`sheerglass status` says `tailnet-server-changed` meanwhile. Once it has
+joined, the key leaves its config (a few seconds' stop) and the old server's
+state volume is removed from the node. The old device stays in the old
+server's admin: delete it there. If the node
+can't run the pair later (its agent rolled back, the key can't be read),
+those routes are served on no edge, never open, and `sheerglass status`
+warns `tailnet-off` with the reason in parentheses; the other routes go on.
+The verifier decides a tailnet entry as it does a token, so a list with a
+tailnet entry and no token needs it too: a deploy is refused while
+`ingress.verify_port` clashes or the verifier key can't be read, and when
+that happens later the routes answer 403 on the tailnet and `tailnet-off`
+(and `gate-closed`) carry the gate's word. An agent older than v0.21.0 is
+never sent the pair: its polls get the rest of its assignment (its apps,
+the ingress, its runs and backups go on), and `sheerglass status` says
+`tailnet-agent-too-old`. When the record of the pair's state volumes can't
+be read, the pair alone is held (its routes are served on no edge) and
+`sheerglass status` says `tailnet-state-unreadable`: save
+`tailnet.auth_key` again, and the pair starts its record anew (a state
+volume the lost record named stays on the node until it is removed by
+hand). When the tailnet's state can't
+be read, `sheerglass status` says `tailnet-unknown` and the rest as ever.
+A device that has needed a login for five minutes (a used or expired key)
+is the warning `tailnet-needs-login`: save a new `tailnet.auth_key`, or
+approve the device in the admin. A device that has run for five minutes,
+not joined, on another control server than `tailnet.control_url` names, or
+without saying which (its local API does not answer its prefs), is the
+warning `tailnet-other-server`: its join is not counted, so `sg-tailnet`
+keeps its key. Check that `tailnet.control_url` names the server as the
+device logs in to it (scheme, host and port), and that `tailnet.image` is
+a Tailscale release.
+
+The pair keeps its traffic off the apps' networks: its default route is the
+edge network's (which is why it needs Docker 28). When the node finds a way
+out of the pair's namespace through an app's network, it stops the pair, and
+tries again when the tailnet's settings or the routes' apps change; when it
+can't read the namespace's routes, it stops the pair and tries again within
+a minute. Tailnet peers see `sg-tailnet`'s addresses on the edge network and
+the app networks among its endpoints (they can't reach those networks).
+
+**Example: a service for the tailnet alone.** Every entry holds `tailnet`:
+
+```yaml
+version: 2
+name: wiki
+services:
+  web:
+    image: ghcr.io/example/wiki:1.4
+    expose:
+      domain: wiki.example.com
+      port: 3000
+      allow:
+        - tailnet: true
+        - tailnet: true
+          tailnet_tags: [tag:ci]          # and the CI servers' tagged devices
+```
+
+```sh
+sheerglass deploy --dir ./wiki         # in the default organisation, after the tailnet's settings
+# from a device of the tailnet, once the name resolves there (below):
+curl --cacert sheerglass-tailnet-root.crt https://wiki.example.com/
+```
+
+Such a service gets no tunnel route, no public DNS record and no direct
+route: it is not on the internet at all. Devices on the tailnet find its name
+with split DNS, pointing the domain at the box's tailnet address: the
+tailnet's admin lists the device (`sheerglass-<node name>`) with its
+addresses, as does `headscale nodes list`. On Headscale, with `magic_dns`
+on, add the name to `dns.extra_records` in its `config.yaml`:
+
+```yaml
+dns:
+  extra_records:
+    - name: wiki.example.com
+      type: A
+      value: 100.64.0.1               # the box's tailnet address
+```
+
+On Tailscale, split DNS sends the domain to a name server you run that
+answers it so. Without one, give the service `tailnet_dns: public` beside
+its `allow`: SheerGlass then writes DNS-only A and AAAA records of the
+tailnet address in the domain's managed Cloudflare zone (it needs Cloudflare
+on and the zone managed), tagged as its own, and removes them when the
+service no longer asks. The name and the tailnet address are then visible to
+anybody, though only the tailnet can reach them. `tailnet_dns: public` is
+refused on a service that has an entry without `tailnet`. A list that mixes
+tailnet and public entries is served both ways: on the internet as before,
+and on the tailnet to devices that resolve the name to the box's tailnet
+address (split DNS; the deploy says so, with the address once the node has
+reported it).
+
+**The tailnet's certificates.** A name on the tailnet gets a certificate by
+DNS-01 only in direct mode, with `public.dns01` on and its token, for a name
+in `public.hostname`'s zone. Any other is served with a certificate of
+Caddy's own CA (the deploy names those), whose root each device must trust:
+
+```sh
+docker cp sg-caddytailnet:/data/caddy/pki/authorities/local/root.crt sheerglass-tailnet-root.crt
+```
+
+That root has no name constraint: a device that trusts it trusts it for
+every name, so whoever reads `sg-tailnetcerts` (the volume it is in) or takes
+over `sg-caddytailnet` can impersonate any site to that device.
+`sg-caddytailnet` shares `sg-tailnet`'s namespace, which is on the app
+networks of the tailnet routes, and with DNS-01 it holds the Cloudflare
+DNS token too. Prefer DNS-01 where you can, and trust the root only on the
+devices that need the tailnet's services.
+
+**Stops and changes.** Every start or recreate of `sg-tailnet` (a new
+`tailnet.image`, a restart by hand or by Docker's policy) makes
+`sg-caddytailnet` again: the tailnet's routes stop for tailscaled's start
+and Caddy's, a few seconds plus Docker's create time; nothing else is
+touched. A save that makes the pair anew while it runs (`tailnet.image`,
+`tailnet.control_url` with its new key, `tailnet.hostname`,
+`ingress.caddy_image`, or `public.dns01` and its token where they cover the
+tailnet's names) says so: the tailnet's routes stop for a few seconds, or a
+minute when the routes of the pair's network namespace can't be read at
+once, and nothing else does. When no route needs the tailnet any more, the
+pair is removed and its volumes stay; its device stays in your tailnet until
+you delete it there. "Removing SheerGlass from a box" names what to remove.
 
 ### Agent access
 
@@ -4202,6 +4566,38 @@ is a minor release with a migration. What to do and expect, in order:
   container, and now goes with the old one: if it matters, copy it out before
   the next deploy and mount a volume of the spec there. Those of containers
   removed before stay on the node until you remove them.
+
+**Upgrading to v0.21.0 (who may reach a service).** v0.21.0 is a minor
+release with migrations. What to know:
+
+- **Nothing is recreated.** The upgrade, and the first deploy after it,
+  start, stop and recreate no container, in tunnel mode and in direct mode.
+  Turning a list on, changing it or taking it away later is a reload of
+  Caddy and of the verifier's table, never a container made again.
+- **Specs stay valid.** A `sheerglass.yaml` without `version` is version 1,
+  as before. Only a file that uses `allow`, `routes` or `tailnet_dns` says
+  `version: 2` ("Who may reach a service").
+- **Agents.** `ips` lists work with any agent. A token or a tailnet entry
+  needs the ingress node's agent at v0.21.0 or later: agents follow the
+  server by themselves ("Agents on other nodes"), and until the ingress
+  node's has, a deploy with one is refused and says why. A tailnet entry
+  also needs Docker 28 or later on the ingress node.
+- **Direct mode serves app domains.** With `public.mode=direct`, the box
+  now also serves each app domain whose records all point at it, with
+  Cloudflare on or off ("Public entry" in step 11 above). Nothing
+  changes for a name that points elsewhere. In direct mode, a client on the
+  box itself passes no `ips` entry.
+- **Newly refused:** a list or `routes` without `version: 2`; a token whose
+  secret is missing or shorter than 32 bytes; a token or tailnet entry while
+  the ingress node can't check it; `routes` by anyone but an operator, or
+  outside the default organisation; a tailnet entry outside the default
+  organisation. See "v0.21.0" in docs/changes.md.
+- **A rollback to v0.20.5** leaves the lists as they are served. v0.20.5
+  can't read a version 2 spec, so its compose of the ingress node fails, and
+  a deploy that needs that node fails with it: the node keeps what it runs,
+  its lists included, until you upgrade again. An ingress node whose agent
+  is back below v0.21.0 has no verifier: its token and tailnet routes answer
+  403, closed, never open.
 
 **Log drivers.** A node passes a container's log driver to Docker only as
 SheerGlass sets it: `local` with a size cap (every app's container),

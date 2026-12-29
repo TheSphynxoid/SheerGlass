@@ -2561,6 +2561,79 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   the node's apply admitting by both keys meanwhile (the agent already
   does during an apply).
 
+- **sg-tailnet's node key is in the clear in its state volume.** tailscaled
+  keeps its machine and node keys in `sg-tailnetstate-<hash>` as files, as
+  every Tailscale node does; root on the box, or whoever reads that
+  directory, can act as the box's device on the tailnet. Fix: keep the state
+  in a sealed store (tailscaled's `--state` to a secret store), or tell the
+  operator to make the device's tag reach nothing but its own port 443.
+- **A route's list changes by its file alone.** `routes.*.allow` has no
+  dashboard override (`access set` is for services), as routes are an
+  operator's and few. Fix, if operators ask: `routes.<name>.allow`
+  overrides, through the same plan and digest as a service's.
+- **No sign-in and no client certificates in front of a service.** A list
+  admits by address, token or tailnet device; a person's sign-in
+  (SheerGlass accounts, Cloudflare Access, OIDC) and mTLS are not offered.
+  Fix: the IAM work, with the verifier as its hook (it already decides each
+  request in one call).
+- **Only a service on the ingress node can be exposed.** A deploy that
+  exposes a service on another node is refused, as before. Fix: an
+  encrypted path between nodes (the multi-server design).
+- **The tailnet is the box's, not an organisation's.** Only the default
+  organisation's apps may have a tailnet entry, through the box's one
+  device. Fix: a tailnet node of an organisation's own, with its own key and
+  control server, once it can't reach another's routes.
+- **A box in direct mode with Cloudflare on keeps its app domains on the
+  tunnel.** An app domain whose record SheerGlass wrote points at the tunnel
+  and stays there; moving such a box's apps off the tunnel, to be served by
+  the box with records pointing at it, is not done for the owner (Decision
+  4). Fix, if wanted: a per-app or per-box choice that repoints the records
+  and waits for the certificate before it moves a name.
+- **The tailnet's policy can't say which people reach which route.** A
+  tailnet entry admits every member the grant lets reach port 443, and
+  `tailnet_tags` only tags. Fix: read Tailscale's application capabilities
+  (a grant's `app`, in WhoIs's `CapMap`), so that the tailnet's policy names
+  a route's people.
+- **A new Caddy image stops the tailnet's routes.** sg-caddytailnet is made
+  anew with sg-tailnet's namespace; the spike showed that a second Caddy and
+  a switch of the Serve file's `TCPForward` would roll it with no failed
+  request (S7). Fix: roll sg-caddytailnet so, as sg-cloudflared rolls.
+- **DNS-01 covers only `public.hostname`'s zone.** A tailnet route or a
+  direct app domain in another managed zone gets Caddy's internal CA (the
+  tailnet) or HTTP-01 (direct), as `public.dns01_token` is meant for the
+  hostname's zone alone. Fix: a token setting per zone, or say which zones
+  the token covers.
+- **The tailnet pair has IPv6 off.** sg-tailnet's egress is IPv4 only, so
+  an IPv6-only DERP region, control server or host can't be used. Fix: an
+  IPv6 egress for the pair that keeps its default route off the apps'
+  networks (sg-edge with IPv6, with the same gateway priority).
+- **A `DOCKER_API_VERSION` below 1.48 reads as an old Docker.** The agent's
+  Docker client takes it from its environment, so the pair is refused as
+  `tailnet-engine-too-old` and the node says to upgrade Docker, though the
+  engine is new enough. Fix: ask the engine its version, and name the
+  variable.
+- **A gate's rate is shared by a whole egress.** The verifier counts a
+  route's checks by the caller's /24 or /48, so callers behind one exit
+  (carrier-grade NAT, WARP, Private Relay, Cloudflare Workers) share 500 a
+  second, and one of them can have the others refused. Fix: count by token
+  as well, once a token's MAC is known to be right.
+- **A port written with a leading zero is octal.** YAML reads `port: 0702`
+  as 450 (and `0x2BE` as 702); the checks and the dial use the same number,
+  so nothing is bypassed, but the deploy says nothing. Fix: refuse a port
+  not written in plain decimal, or say the number read.
+- **A move of `public.hostname` in direct mode waits for its lookups.** The
+  dry run and the save look every served name up first, up to 5 seconds for
+  each 8: about 25 seconds for one organisation at its cap, more with
+  several. Fix: look the names up once for the preview and keep the answer
+  for the save, within a short time.
+- **A route in direct mode and a deploy after a rename are pinned only on a
+  simulated node.** `TestListOnOffChangedRecreatesNothing` runs both modes'
+  route steps by config hash; no Docker test serves a route to the host
+  through sg-caddypublic, and none deploys a renamed gated app (with
+  telemetry it recreates its services: ruling T7-2). Fix: those two steps
+  in `internal/ingress`'s docker rig, with a refused request proving the
+  list in direct mode.
+
 ## First install by an outsider (v0.20.6)
 
 - **install.md assumes LVM:** step 1's `host-setup-plan.sh` refuses a box without a volume group, and nothing says what to do there (a plain folder at `/srv/sheerglass` worked). Fix: a path for a box without LVM.

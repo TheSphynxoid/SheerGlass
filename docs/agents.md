@@ -548,10 +548,12 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   (`this makes a new app`; `"new_app": true` in the API's answer; first in an
   agent's approval). Under another app's former name it is refused, unless
   `--new-app` asks for it: see [An app's former name](#an-apps-former-name).
-- A spec that uses `expose.allow` (who may reach a service) or `routes` (a
-  domain sent to a port of the ingress node's host) must say `version: 2`
-  at its top; without it the deploy is refused. See "Who may reach a
-  service" in [install.md](install.md).
+- A spec that uses `expose.allow` (who may reach a service), `tailnet_dns`
+  or `routes` (a domain sent to a port of the ingress node's host) must say
+  `version: 2` at its top; without it the deploy is refused, naming the key.
+  A server older than v0.21.0 refuses such a file, naming the version it
+  lacks. See "Who may reach a service" in
+  [install.md](install.md#who-may-reach-a-service), and below.
 - A list with a token is checked on the ingress node. Setting the token's
   secret (`secret set`) takes effect at once, and deleting it refuses the
   token at once; neither needs a deploy. When the node can't check tokens
@@ -951,8 +953,28 @@ sheerglass domain reset galerie caddy --yes             # back to the domain in 
 ### Who may reach a service
 
 An exposed service's list of who may reach it comes from `expose.allow` in
-`sheerglass.yaml` (a spec with `version: 2`, see
-[install.md](install.md)); without one, everybody may. The owner can
+`sheerglass.yaml` (a spec with `version: 2`; the entries, worked examples and
+what each needs are in "Who may reach a service" in
+[install.md](install.md#who-may-reach-a-service)); without one, everybody
+may. A refused request gets `403 Forbidden` and never reaches the service.
+What each kind of entry needs, so that you can tell the owner before a
+deploy is refused:
+
+- `ips`: a v0.21.0 server and `version: 2`, on any agent. The address that
+  counts is the visitor's (Cloudflare's `CF-Connecting-IP` through the
+  tunnel, the TCP peer in direct mode); a client on the box itself (another
+  app's container, the box's own address) never passes an `ips` entry.
+- `token`: also the ingress node's agent at v0.21.0 or later, with its node
+  key, and the verifier's port open in the box's firewall; the secret it
+  names set first, 32 bytes or more, by the owner (its value is never
+  yours to see or print).
+- `tailnet`: also the default organisation, an operator's tailnet settings
+  (`tailnet.auth_key`) and Docker 28 or later on the ingress node.
+- `routes` (a domain to a port of the ingress node's host): an operator, in
+  the default organisation. An agent's deploy of an app with routes is held
+  for its person, and refused at once when that person is no operator.
+
+The owner can
 replace it without a commit in the app's repo: the list is stored as a
 dashboard override (at `<service>.expose.allow`) and the app is redeployed
 with its current images. Changing who may reach a service needs the owner's
@@ -1031,7 +1053,9 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   entry and condition kind, its ranges as written and its token's name,
   never a value, followed by the redeploy's `deploy.start`.
 - **Why a service's tokens are refused** is its own `gate` word, in `GET
-  /v1/apps/{app}/access` and the app's `exposed[].access`, a fixed word:
+  /v1/apps/{app}/access` and the app's `exposed[].access` (`access show` and
+  `app` print it on a line of its own, `! closed (<word>)` or `! tokens
+  refused (<word>)`), a fixed word:
   the ingress node's (`agent-too-old`, `no-node-key`, `verifier-key-missing`,
   `verifier-key-unreadable`, `verify-port-clash`, `gateway-unknown`,
   `gateway-refused`) on every service whose list names a token, and its whole
@@ -2220,10 +2244,14 @@ sheerglass apps move galerie --to acme [--name perline]   # shows the plan, asks
 Who may: `apps rename` needs `app.manage` on the organisation. `apps move`
 needs the owner role in the source and in the target organisation, and the
 operator flag, because it assigns hosts and grants nodes. An agent never
-moves an app, and its rename is held for the person's approval.
+moves an app, and its rename is held for the person's approval. An app with
+`routes`, or with a `tailnet` entry in a list (the file's or an override),
+stays in the default organisation: its move is refused until they are taken
+out and the app deployed.
 
 What follows the app: its records (deploys, runs, jobs, imports, domains,
-backup runs), its secrets (re-encrypted into the target; only their names
+backup runs, and who may reach each service: its `expose.allow` and an
+access override), its secrets (re-encrypted into the target; only their names
 are listed), and its logs and metrics, which are found by its recorded
 container names and its runs, not its name. Its audit entries follow its
 id; on a move, those from before it stay in the source organisation's log

@@ -10,6 +10,24 @@ release you know. The whole story of a release is in
 
 ## v0.21.0
 
+- The spec format is version 2. A service's `expose.allow` (who may reach
+  it: `ips`, `token` with `header`, `tailnet` with `tailnet_tags`), its
+  `expose.tailnet_dns` and an app's `routes` need `version: 2` at the top
+  of `sheerglass.yaml`; a file that uses one without it is refused, naming
+  the key. A file without them is read as before. A server older than
+  v0.21.0 refuses a version 2 file, naming the version. See "Who may reach a
+  service" in install.md.
+- Newly refused, before anything is stored: a list, `tailnet_dns` or
+  `routes` without `version: 2`; a token whose secret is missing, shorter
+  than 32 bytes, or a value no header can carry whole; a token or tailnet
+  entry while the ingress node can't check it (its agent older than
+  v0.21.0, no node key, the verifier's port clashing or its key unreadable);
+  `routes` deployed by anyone but an operator, or outside the default
+  organisation.
+- A refused request gets `403 Forbidden` from Caddy and never reaches the
+  service. `sheerglass access show` and `sheerglass app` print why a
+  service's tokens are refused, when they are (`! closed (<word>)` or `!
+  tokens refused (<word>)`).
 - New: `sheerglass access show`, `sheerglass access set` and `sheerglass
   access clear` change who may reach an exposed service without a commit,
   as a dashboard override that outlives file deploys (as `domain set`
