@@ -62,3 +62,69 @@ func TestRollbackDatabasesLookAtCopies(t *testing.T) {
 	}
 	b.noLeftovers(t)
 }
+
+// The look writes nothing in the state folder, which is the running server's
+// (its disk, its user): both copies are made in the working folder, where
+// SQLite's temporary files go too.
+func TestRollbackLookWritesOnlyInTheWorkingFolder(t *testing.T) {
+	b := oldBox(t)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	state := filepath.Dir(b.paths.StateDB)
+	u := b.upgrader(true, false)
+	var tempDir string
+	u.SetTempDir = func(dir string) error { tempDir = dir; return nil }
+	rp, err := u.PlanRollback("", true, false)
+	must(t, err)
+	before := folderState(t, state)
+	var during string
+	must(t, u.RollbackDatabases(context.Background(), rp, func(context.Context, *store.Store, *store.Store) error {
+		during = folderState(t, state)
+		return nil
+	}))
+	if after := folderState(t, state); during != before || after != before {
+		t.Errorf("the state folder changed:\nbefore %s\nduring %s\nafter  %s", before, during, after)
+	}
+	if want := filepath.Join(b.paths.Backups, diskWorkDir); tempDir != want {
+		t.Errorf("SQLite's temporary files go to %q, want %q", tempDir, want)
+	}
+	b.noLeftovers(t)
+}
+
+// Without room for both copies the look refuses, naming what it needs, and
+// writes nothing.
+func TestRollbackLookNeedsRoomForBothCopies(t *testing.T) {
+	b := oldBox(t)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	u := b.upgrader(true, false)
+	rp, err := u.PlanRollback("", true, false)
+	must(t, err)
+	size, err := store.DatabaseSize(b.paths.StateDB)
+	must(t, err)
+	fi, err := os.Stat(filepath.Join(rp.Dir, encryptedDB))
+	must(t, err)
+	need := 2 * (size + fi.Size())
+	u.diskFree = func(string) (int64, bool) { return need - 1, true }
+	err = u.RollbackDatabases(context.Background(), rp, func(context.Context, *store.Store, *store.Store) error {
+		t.Error("looked without room")
+		return nil
+	})
+	var full *store.NoSpaceError
+	if !errors.Is(err, ErrRollbackUnread) || !errors.As(err, &full) || full.Need != need {
+		t.Errorf("no room: %v, want ErrRollbackUnread and the need %d", err, need)
+	}
+	b.noLeftovers(t)
+}
+
+// folderState is dir's entries with their sizes, and its own time.
+func folderState(t *testing.T, dir string) string {
+	t.Helper()
+	fi, err := os.Stat(dir)
+	must(t, err)
+	ents, err := os.ReadDir(dir)
+	must(t, err)
+	s := fi.ModTime().String()
+	for _, e := range ents {
+		s += " " + e.Name()
+	}
+	return s
+}

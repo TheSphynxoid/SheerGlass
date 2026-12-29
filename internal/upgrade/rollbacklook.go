@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
-	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -24,11 +25,13 @@ var ErrRollbackUnread = errors.New("can't be read")
 // RollbackDatabases lets look read, before anything of rp is done, the
 // database as it is now and the one rp would put back, each from a copy in
 // the upgrade's working folder (root's own, in memory when there is room,
-// overwritten and removed when it returns), the one put back brought up to
-// this release's schema there: nothing look does reaches the live database
-// or the backup. A plan that puts no database back calls nothing and returns
-// nil. A copy that can't be made or opened is ErrRollbackUnread, naming
-// which.
+// overwritten and removed when it returns, also on SIGINT or SIGTERM), the
+// one put back brought up to this release's schema there. Nothing is written
+// in the state folder, and nothing look does reaches the live database or
+// the backup. SQLite's temporary files go to the working folder too. A plan
+// that puts no database back calls nothing and returns nil. A copy that
+// can't be made or opened, no room for both or a look past
+// rollbackLookTimeout is ErrRollbackUnread, naming which.
 func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look func(ctx context.Context, now, back *store.Store) error) error {
 	u.defaults()
 	if !rp.Server || rp.Time.IsZero() {
@@ -43,6 +46,9 @@ func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look
 	}
 	ctx, cancel := context.WithTimeout(ctx, rollbackLookTimeout)
 	defer cancel()
+	// A stop by hand ends the look, and the working folder is erased.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	masters, err := BoxMasters(u.Paths.MasterKey)
 	if err != nil {
 		return fmt.Errorf("the master key %w: %w", ErrRollbackUnread, err)
@@ -54,63 +60,90 @@ func (u *Upgrader) RollbackDatabases(ctx context.Context, rp *RollbackPlan, look
 	if err != nil {
 		return fmt.Errorf("the database now %w: %w", ErrRollbackUnread, err)
 	}
-	// SQLite's temporary files stay where they were: it asks only once where
-	// they go, and the rollback after this opens databases too.
-	setTemp := u.SetTempDir
-	u.SetTempDir = nil
-	err = u.openWork(4*size, 0)
-	u.SetTempDir = setTemp
+	backSize, err := backupDBSize(rp.Dir, m)
 	if err != nil {
+		return fmt.Errorf("the database the rollback puts back %w: %w", ErrRollbackUnread, err)
+	}
+	// Each copy, and as much again for its WAL, its migration and SQLite's
+	// temporary files.
+	if err := u.openWork(2*(size+backSize), 0); err != nil {
 		return fmt.Errorf("a folder for the copies %w: %w", ErrRollbackUnread, err)
 	}
 	defer u.leaveWork(nil)
+	ctx, done := u.watchMemory(ctx)
+	return done(u.lookAtCopies(ctx, rp, m, masters[0], look))
+}
+
+func (u *Upgrader) lookAtCopies(ctx context.Context, rp *RollbackPlan, m *manifest, master []byte, look func(ctx context.Context, now, back *store.Store) error) error {
 	nowPath := filepath.Join(u.work, "now.db")
 	if err := u.snapshot(ctx, nowPath); err != nil {
 		return fmt.Errorf("the database now %w: %w", ErrRollbackUnread, err)
 	}
 	backPath := filepath.Join(u.work, "back.db")
-	if err := u.copyBackupDB(rp.Dir, m, backPath); err != nil {
+	if _, err := u.openBackupDBTo(rp.Dir, m, func(write func(io.Writer) error) (string, error) {
+		return backPath, writeNew(backPath, func(w io.Writer) error { return write(ctxWriter{ctx, w}) })
+	}); err != nil {
 		return fmt.Errorf("the database the rollback puts back %w: %w", ErrRollbackUnread, err)
 	}
-	now, err := store.OpenContext(ctx, nowPath, u.DBOptions(masters[0]))
+	now, err := store.OpenContext(ctx, nowPath, u.DBOptions(master))
 	if err != nil {
 		return fmt.Errorf("the database now %w: %w", ErrRollbackUnread, err)
 	}
 	defer now.Close()
-	back, err := store.OpenContext(ctx, backPath, u.DBOptions(masters[0]))
+	back, err := store.OpenContext(ctx, backPath, u.DBOptions(master))
 	if err != nil {
 		return fmt.Errorf("the database the rollback puts back %w: %w", ErrRollbackUnread, err)
 	}
 	defer back.Close()
-	return look(ctx, now, back)
+	if err := look(ctx, now, back); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("the look %w: %w", ErrRollbackUnread, context.Cause(ctx))
+		}
+		return err
+	}
+	return nil
 }
 
-// copyBackupDB writes to dst, in the working folder, the database of the
-// backup in dir as the rollback would put it back (openBackupDB), and removes
-// what openBackupDB wrote beside the database.
-func (u *Upgrader) copyBackupDB(dir string, m *manifest, dst string) error {
-	p, err := u.openBackupDB(dir, m)
+// backupDBSize is the size of the backup's database file in dir: as large as
+// the database it holds, give or take its encryption.
+func backupDBSize(dir string, m *manifest) (int64, error) {
+	name := encryptedDB
+	if m.Format != formatV2 {
+		name = plainDB
+	}
+	fi, err := os.Stat(filepath.Join(dir, name))
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
+}
+
+// writeNew makes path, in root's own working folder, with write; it is
+// removed when that fails.
+func writeNew(path string, write func(io.Writer) error) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer safefile.Remove(p)
-	state, err := safefile.OpenDir(filepath.Dir(p))
+	err = write(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
-		return err
+		os.Remove(path)
 	}
-	defer state.Close()
-	in, err := state.Open(filepath.Base(p))
-	if err != nil {
-		return err
+	return err
+}
+
+// ctxWriter stops a write once ctx is done.
+type ctxWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c ctxWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+	return c.w.Write(p)
 }

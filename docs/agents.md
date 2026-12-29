@@ -3525,7 +3525,8 @@ Flags:
 - It is refused when the database it puts back would serve to everybody, or
   more widely, a service or route an access list closes now (a rollback
   past v0.21.0 opens every list), and when that can't be told. It names each
-  as `<organisation>/<app> <service> (<domain>)` first. Don't add
+  first, as `app "<app>" of organisation "<org>": service "<service>" on
+  "<domain>"`, and exits non-zero even without `--yes`. Don't add
   `--accept-open` on your own: show the person the services it names, and
   pass it only when they say to roll back all the same ("Rolling back an
   upgrade" in install.md).

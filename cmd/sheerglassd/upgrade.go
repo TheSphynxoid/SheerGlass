@@ -253,8 +253,10 @@ func runRollback(args []string, out io.Writer) error {
 	opensErr := rollbackOpensCheck(out, rp, *acceptOpen, rollbackOpens(u, rp))
 	if !*yes {
 		if opensErr != nil {
-			fmt.Fprintln(out, "Nothing was changed; run again with --yes --accept-open to roll back all the same.")
-			return nil
+			// An error, so that sheerglass rollback asks no question it
+			// would refuse after.
+			fmt.Fprintln(out, "Nothing was changed.")
+			return opensErr
 		}
 		fmt.Fprintln(out, "Nothing was changed; run again with --yes to roll back.")
 		return nil

@@ -17,15 +17,18 @@ type Opening struct {
 	Org, App string // the organisation's slug and the app's name, as they are now
 	Service  string // the service's name, or "routes.<name>" for a route
 	Domain   string // the domain it answers on now
+	// What serves it after the rollback, as the database put back has it.
+	ThenOrg, ThenApp, ThenService, ThenDomain string
 }
 
-// servedKey is one exposed service or route of an app, by the app's id, so
-// that a rename since the backup still compares.
-type servedKey struct{ org, appID, service, route string }
+// servedKey is one exposed service or route of an app, by the app's id
+// alone (apps.id, kept by a rename and a move), so that an app renamed or
+// moved since the backup still compares.
+type servedKey struct{ appID, service, route string }
 
 type served struct {
-	org, app, domain string
-	list             []spec.AllowEntry // nil: everybody
+	org, app, service, domain string
+	list                      []spec.AllowEntry // nil: everybody
 }
 
 // errRollbackUndecided is a database whose lists can't all be told.
@@ -34,18 +37,26 @@ var errRollbackUndecided = errors.New("who may reach some service can't be told"
 // RollbackOpens compares now, the database as it is, with back, the one a
 // rollback would put back (both copies the caller opened for this alone):
 // every service and route with a list in now that back would serve to
-// everybody, or with a list that admits more, sorted as read. A service or
-// route back doesn't have is not served after the rollback, and is not an
-// opening. An app whose stored spec or overrides can't be read or applied, in
-// either, is an error naming the app (never what was read).
+// everybody, or with a list that admits more, sorted as read. It is compared
+// with what back has of the same app (by its id: renamed or moved since, it
+// is still found) and with what back serves on the same domain (another
+// app, or one made again on a freed name); a service or route back has
+// neither of is not served after the rollback, and is not an opening. An app
+// whose stored spec or overrides can't be read or applied, in either, is an
+// error naming the app (never what was read).
 func RollbackOpens(ctx context.Context, now, back *store.Store) ([]Opening, error) {
 	nowServed, order, err := servedLists(ctx, now)
 	if err != nil {
 		return nil, fmt.Errorf("the database now: %w", err)
 	}
-	backServed, _, err := servedLists(ctx, back)
+	backServed, backOrder, err := servedLists(ctx, back)
 	if err != nil {
 		return nil, fmt.Errorf("the database the rollback puts back: %w", err)
+	}
+	onDomain := map[string][]servedKey{}
+	for _, k := range backOrder {
+		d := backServed[k].domain
+		onDomain[d] = append(onDomain[d], k)
 	}
 	var out []Opening
 	for _, k := range order {
@@ -53,18 +64,24 @@ func RollbackOpens(ctx context.Context, now, back *store.Store) ([]Opening, erro
 		if n.list == nil {
 			continue
 		}
-		b, ok := backServed[k]
-		if !ok {
-			continue
+		var then []servedKey
+		if _, ok := backServed[k]; ok {
+			then = append(then, k)
 		}
-		if opens, _ := spec.AllowDiff(n.list, b.list); len(opens) == 0 {
-			continue
+		for _, o := range onDomain[n.domain] {
+			if o != k {
+				then = append(then, o)
+			}
 		}
-		name := k.service
-		if k.route != "" {
-			name = "routes." + k.route
+		for _, tk := range then {
+			b := backServed[tk]
+			if opens, _ := spec.AllowDiff(n.list, b.list); len(opens) == 0 {
+				continue
+			}
+			out = append(out, Opening{Org: n.org, App: n.app, Service: n.service, Domain: n.domain,
+				ThenOrg: b.org, ThenApp: b.app, ThenService: b.service, ThenDomain: b.domain})
+			break
 		}
-		out = append(out, Opening{Org: n.org, App: n.app, Service: name, Domain: n.domain})
 	}
 	return out, nil
 }
@@ -84,7 +101,7 @@ func servedLists(ctx context.Context, st *store.Store) (map[servedKey]served, []
 		sc := st.For(store.NewScope(o.ID, store.AppSet{All: true}))
 		apps, err := sc.Apps(ctx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the apps of organisation %s: %w", o.Slug, err)
+			return nil, nil, fmt.Errorf("the apps of organisation %q: %w", o.Slug, err)
 		}
 		for _, a := range apps {
 			raw, _, err := sc.LatestSpec(ctx, a.Name)
@@ -98,14 +115,18 @@ func servedLists(ctx context.Context, st *store.Store) (map[servedKey]served, []
 			if err != nil {
 				// Its spec or an override can't be opened or applied: what it
 				// says is not repeated, as it may hold anything.
-				return nil, nil, fmt.Errorf("app %s of organisation %s: %w: its stored spec or an override can't be read", a.Name, o.Slug, errRollbackUndecided)
+				return nil, nil, fmt.Errorf("app %q of organisation %q: %w: its stored spec or an override can't be read", a.Name, o.Slug, errRollbackUndecided)
 			}
 			for _, e := range ingress.ExposedDomains(sp) {
-				k := servedKey{org: o.ID, appID: a.ID, service: e.Service, route: e.HostRoute}
+				k := servedKey{appID: a.ID, service: e.Service, route: e.HostRoute}
 				if _, seen := out[k]; !seen {
 					order = append(order, k)
 				}
-				out[k] = served{org: o.Slug, app: a.Name, domain: e.Route.Domain, list: e.List(sp)}
+				name := e.Service
+				if e.HostRoute != "" {
+					name = "routes." + e.HostRoute
+				}
+				out[k] = served{org: o.Slug, app: a.Name, service: name, domain: e.Route.Domain, list: e.List(sp)}
 			}
 		}
 	}

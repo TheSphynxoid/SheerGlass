@@ -293,6 +293,14 @@ var errNotOpened = errors.New("the backup's database can't be opened")
 // ready to take its place, and returns that file. A database from before a
 // rotation of the master key is made to open with the present one.
 func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
+	return u.openBackupDBTo(dir, m, func(write func(io.Writer) error) (string, error) {
+		return writeBesideDB(u.Paths.StateDB, write)
+	})
+}
+
+// openBackupDBTo is openBackupDB with the file made by to, which writes it
+// with write and returns its path.
+func (u *Upgrader) openBackupDBTo(dir string, m *manifest, to func(write func(io.Writer) error) (string, error)) (string, error) {
 	ctx := context.Background()
 	if m.Format != formatV2 {
 		in, err := os.Open(filepath.Join(dir, plainDB))
@@ -300,7 +308,7 @@ func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
 			return "", err
 		}
 		defer in.Close()
-		p, err := writeBesideDB(u.Paths.StateDB, func(w io.Writer) error { _, err := io.Copy(w, in); return err })
+		p, err := to(func(w io.Writer) error { _, err := io.Copy(w, in); return err })
 		if err != nil {
 			return "", err
 		}
@@ -349,7 +357,7 @@ func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
 		return fail(err)
 	}
 	defer in.Close()
-	p, err := writeBesideDB(u.Paths.StateDB, func(w io.Writer) error {
+	p, err := to(func(w io.Writer) error {
 		return atrest.DecryptFile(w, in, file, m.Label+"/"+encryptedDB)
 	})
 	if err != nil {

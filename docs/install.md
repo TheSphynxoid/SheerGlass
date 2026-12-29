@@ -1815,7 +1815,8 @@ ingress node can't check tokens, `access-unreadable` a stored list that can't
 be read, `route-closed` a route that can't be served (each with a word in
 parentheses; see docs/agents.md's table of warnings). When the ingress node
 can't check tokens at all (a gate word of the node's: its agent too old, no
-node key, the verifier's key or port), every route whose list has a token is
+node key, the verifier's key unreadable, a port clash, sg-edge's gateway
+unknown or refused), every route whose list has a token is
 closed: every request to it gets 403, those its `ips` entries would admit
 included. When it is one app's own gate word (`closed-until-deploy`,
 `token-not-admitted`), only that app's token requests are refused, and its
@@ -3293,27 +3294,56 @@ database back, the rollback compares copies of the database now and of the
 one it would put back (it changes neither). Each exposed service and route
 to the host that has an access list now (from `sheerglass.yaml` or `access
 set`) and that the database put back serves to everybody, or with a list
-that admits more, is named, as `<organisation>/<app> <service> (<domain>)`
-(a route as `routes.<name>`; names only, never an entry or a token), and the
-rollback is refused:
+that admits more, is named and the rollback is refused. It is compared with
+what the database put back has of the same app, found by its id (so an app
+renamed or moved since is still found), and of whatever app serves the same
+domain there (one that had the domain before, or an app of that name made
+again). Names only, quoted, never an entry or a token; a route shows as
+`routes.<name>`:
 
 ```
+The database it puts back has no such list: the rollback serves to everybody, or more widely, 1 service that a list closes now, once the ingress node takes an assignment from the rolled-back server:
+  app "perline" of organisation "acme": service "caddy" on "galerie.example.net", served after the rollback as app "galerie" of organisation "default", service "caddy" on "galerie.example.net"
 refused: the rollback would open 1 service that a list closes now (named above); put a sign-in of the app's own in front of each, or run it again with --accept-open to roll back all the same
 ```
 
 A rollback past v0.21.0 opens every list, as the release before has none: a
 service on the tailnet alone counts too. A service or route the database put
-back doesn't have is not counted: it stops being served. When either copy
-can't be made or read (a key that doesn't fit, a damaged backup, no room
-for the copies, an app whose spec can't be read), it is refused too,
-saying which and why. `--accept-open` (`sheerglass rollback --ssh ...
---accept-open`, or `sudo sheerglassd rollback --yes --accept-open`) rolls
-back all the same, after naming them. Nothing found says nothing, and a
-rollback of the agent alone, or one that puts no database back, checks
-nothing. The copies are made in the upgrade's working folder, in memory when
-there is room and otherwise in `/root/sheerglass-backups`, which needs room
-for about four times `state.db` then; they are overwritten and removed
-within 5 minutes.
+back doesn't have, by app or by domain, is not counted: it stops being
+served. When either copy can't be made or read (a key that doesn't fit, a
+damaged backup, no room for the copies, an app whose spec can't be read,
+the 5 minutes below run out), it is refused too, saying which and why.
+`--accept-open` (`sheerglass rollback --ssh ... --accept-open`, or `sudo
+sheerglassd rollback --yes --accept-open`) rolls back all the same, after
+naming them. Without `--yes`, `sheerglassd rollback` names them and exits
+with the refusal, so `sheerglass rollback` asks nothing. Nothing found says
+nothing.
+
+What it does not check:
+- a rollback of the agent alone, or one that puts no database back: neither
+  changes a list;
+- the rollback an upgrade does by itself when the new server fails its
+  health check (see "When a step fails, it rolls back on its own" above):
+  its copy of the database was taken as the upgrade switched over, so only
+  a list made in the moments the new server ran is lost, and nobody is at a
+  prompt to accept anything;
+- a list changed while the copies are compared (the server keeps running):
+  it is lost with the rest of what was done since the upgrade;
+- a token whose value changed since the upgrade: the list is the same, but
+  the old value comes back with the database put back, so a value replaced
+  because it leaked admits again. Replace it again after the rollback;
+- "Rolling back by hand" below.
+
+The copies and SQLite's temporary files are made in the upgrade's working
+folder: in memory (a ramfs) when the free memory holds twice the sizes of
+`state.db` and of the backup's database, plus 256 MiB, and the look stops
+if the free memory runs low; otherwise in `/root/sheerglass-backups`, which
+then needs twice those sizes free, or the rollback is refused, saying how
+much it needs. Nothing is written beside `state.db`. The copies are
+overwritten and removed when the look ends, also when it is refused or
+stopped with Ctrl-C; after a `kill -9` the next `sheerglassd upgrade` or
+`rollback` removes them. The look takes at most 5 minutes, the copying and
+the migration of the database put back included.
 
 Apps keep running. But containers that changed since the upgrade are made again
 at the next deploy on their node, because the database that comes back doesn't
@@ -4804,7 +4834,9 @@ of another tool on the node, is listed there too.
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
 
-**Rolling back by hand.** Only if `sheerglassd rollback` itself cannot run:
+**Rolling back by hand.** Only if `sheerglassd rollback` itself cannot run.
+It checks nothing of who may reach a service: what a list closes now may
+be opened by it (see "A rollback that would open a service is refused"). 
 `manifest.v2.json` in the backup directory (`manifest.json` in one of an upgrade
 to a release before v0.20.0) names the release directory that the upgrade
 installed (`release`), and the one each binary linked to before (`links`). The

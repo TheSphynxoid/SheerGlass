@@ -2630,6 +2630,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   node.** `TestListOnOffChangedRecreatesNothing` runs the route steps in
   both modes by config hash; no Docker test serves a route to the host
   through sg-caddypublic. Fix: that step in `internal/ingress`'s docker rig.
+- **A rollback doesn't name a token whose value changed since the
+  upgrade.** `sheerglassd rollback` names what a rollback would open by its
+  lists alone; the vault it puts back holds each secret's value from before
+  the upgrade, so a token replaced since (after a leak, say) admits again,
+  and the list looks the same. Fix: compare each listed token's secret
+  (its version or its time of change, never its value) in the two copies,
+  and name the service.
 - **After a server change, a joined device on the wrong server is not
   named.** When `tailnet.control_url` changed on a joined device, `status`
   says `tailnet-server-changed` alone: `tailnet-other-server` is never said,

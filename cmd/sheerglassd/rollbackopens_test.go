@@ -18,7 +18,10 @@ import (
 // refuses, saying why, unless --accept-open.
 func TestRollbackRefusesToOpenWhatAListCloses(t *testing.T) {
 	withDB := &upgrade.RollbackPlan{Server: true, Time: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
-	opening := []api.Opening{{Org: "acme", App: "shop", Service: "web", Domain: "shop.example.test"}, {Org: "acme", App: "shop", Service: "routes.metrics", Domain: "m.example.test"}}
+	opening := []api.Opening{
+		{Org: "acme", App: "shop", Service: "web", Domain: "shop.example.test", ThenOrg: "acme", ThenApp: "shop", ThenService: "web", ThenDomain: "shop.example.test"},
+		{Org: "acme", App: "shop\x1b[2J", Service: "routes.metrics", Domain: "m.example.test", ThenOrg: "default", ThenApp: "galerie", ThenService: "routes.metrics", ThenDomain: "m.example.test"},
+	}
 	unread := fmt.Errorf("the database the rollback puts back %w: decrypt: bad tag", upgrade.ErrRollbackUnread)
 	for _, c := range []struct {
 		name     string
@@ -32,9 +35,12 @@ func TestRollbackRefusesToOpenWhatAListCloses(t *testing.T) {
 		noLookup bool
 	}{
 		{name: "a list added since", rp: withDB, opens: opening, refused: true,
-			says: []string{"2 services that a list closes now", "acme/shop web (shop.example.test)", "acme/shop routes.metrics (m.example.test)"}},
+			says: []string{"2 services that a list closes now",
+				"  app \"shop\" of organisation \"acme\": service \"web\" on \"shop.example.test\"\n",
+				"  app \"shop\\x1b[2J\" of organisation \"acme\": service \"routes.metrics\" on \"m.example.test\", " +
+					"served after the rollback as app \"galerie\" of organisation \"default\", service \"routes.metrics\" on \"m.example.test\"\n"}},
 		{name: "accept-open", rp: withDB, accept: true, opens: opening,
-			says: []string{"acme/shop web (shop.example.test)", "--accept-open: the rollback goes on"}},
+			says: []string{"service \"web\" on \"shop.example.test\"", "--accept-open: the rollback goes on"}},
 		{name: "no list", rp: withDB, silent: true},
 		{name: "unreadable", rp: withDB, err: unread, refused: true, says: []string{"can't be told", "decrypt: bad tag"}},
 		{name: "unreadable, accept-open", rp: withDB, accept: true, err: unread, says: []string{"can't be told", "goes on all the same"}},
@@ -64,6 +70,9 @@ func TestRollbackRefusesToOpenWhatAListCloses(t *testing.T) {
 				if !strings.Contains(out.String(), s) {
 					t.Errorf("output lacks %q:\n%s", s, out.String())
 				}
+			}
+			if strings.Contains(out.String(), "\x1b") {
+				t.Errorf("a control character reached the terminal:\n%q", out.String())
 			}
 			if c.silent && out.Len() != 0 {
 				t.Errorf("said:\n%s", out.String())

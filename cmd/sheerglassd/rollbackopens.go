@@ -36,7 +36,7 @@ func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, op
 	fmt.Fprintf(out, "The database it puts back has no such list: the rollback serves to everybody, or more widely, %d %s that a list closes now, once the ingress node takes an assignment from the rolled-back server:\n",
 		len(opens), plural(len(opens), "service", "services"))
 	for _, o := range opens {
-		fmt.Fprintf(out, "  %s/%s %s (%s)\n", o.Org, o.App, o.Service, o.Domain)
+		fmt.Fprintln(out, openingLine(o))
 	}
 	if accept {
 		fmt.Fprintln(out, "--accept-open: the rollback goes on all the same.")
@@ -59,6 +59,17 @@ func rollbackOpens(u *upgrade.Upgrader, rp *upgrade.RollbackPlan) func() ([]api.
 		})
 		return opens, err
 	}
+}
+
+// openingLine names o, every name quoted (they come from the database, which
+// root doesn't trust to hold no control character), and what serves it after
+// the rollback when that is another app, service or domain.
+func openingLine(o api.Opening) string {
+	line := fmt.Sprintf("  app %q of organisation %q: service %q on %q", o.App, o.Org, o.Service, o.Domain)
+	if o.ThenOrg != o.Org || o.ThenApp != o.App || o.ThenService != o.Service || o.ThenDomain != o.Domain {
+		line += fmt.Sprintf(", served after the rollback as app %q of organisation %q, service %q on %q", o.ThenApp, o.ThenOrg, o.ThenService, o.ThenDomain)
+	}
+	return line
 }
 
 func plural(n int, one, many string) string {

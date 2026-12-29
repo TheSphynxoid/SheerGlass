@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // A rollback to the database from before the upgrade serves to everybody
@@ -89,7 +91,60 @@ func TestRollbackOpensNamesWhatAListClosesNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := RollbackOpens(ctx, b.st, back)
-	if !errors.Is(err, errRollbackUndecided) || !strings.Contains(err.Error(), "app shop") || !strings.Contains(err.Error(), "puts back") {
+	if !errors.Is(err, errRollbackUndecided) || !strings.Contains(err.Error(), `app "shop"`) || !strings.Contains(err.Error(), "puts back") {
 		t.Errorf("an app the old database can't apply: %v, want undecided, naming shop and the old database", err)
+	}
+}
+
+// An app moved since the upgrade keeps its id, not its organisation: its
+// list is named, with the app as it is now and as the database put back has
+// it. A domain another app serves openly in the database put back is named
+// too, with that app.
+func TestRollbackOpensFollowsAMovedAppAndADomain(t *testing.T) {
+	ctx := context.Background()
+	r := newMoveRig(t, nil)
+	backPath := filepath.Join(t.TempDir(), "back.db")
+	if err := r.st.Backup(ctx, backPath); err != nil {
+		t.Fatal(err)
+	}
+	back, err := store.Open(backPath, store.Options{Master: storetest.Master})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { back.Close() })
+	r.move(t, "perline")
+	listed := accessValue{allow: []spec.AllowEntry{{IPs: []string{"203.0.113.0/24"}}}}.encode()
+	if err := allApps(r.st, r.acme.ID).PutOverride(ctx, "perline", accessPath("caddy"), listed, "test"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RollbackOpens(ctx, r.st, back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Org != "acme" || got[0].App != "perline" || got[0].Service != "caddy" ||
+		got[0].ThenOrg == "acme" || got[0].ThenApp != "galerie" || got[0].ThenDomain != "galerie.example.net" {
+		t.Fatalf("a moved app: opens %+v, want acme's perline, galerie of the default organisation then", got)
+	}
+
+	// The same domain, served by another app now: the one the database put
+	// back serves it openly.
+	if err := allApps(r.st, r.acme.ID).PutOverride(ctx, "perline", "caddy.expose.domain", "moved.example.net", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Deploy(ctx, OwnerActor(r.acme.ID, SourceCLI), "shop", DeployRequest{Spec: ipsSpec("shop", "galerie.example.net")}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = RollbackOpens(ctx, r.st, back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shop *Opening
+	for i := range got {
+		if got[i].App == "shop" {
+			shop = &got[i]
+		}
+	}
+	if shop == nil || shop.ThenApp != "galerie" || shop.ThenDomain != "galerie.example.net" {
+		t.Errorf("a domain galerie served before: opens %+v, want shop's web, galerie's then", got)
 	}
 }
