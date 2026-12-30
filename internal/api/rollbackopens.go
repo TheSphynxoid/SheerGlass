@@ -21,10 +21,10 @@ type Opening struct {
 	ThenOrg, ThenApp, ThenService, ThenDomain string
 }
 
-// Stopping is a service, or a route to the ingress host, served now that
-// the database a rollback puts back serves nowhere: its app is not there
-// (made since the upgrade) and nothing there answers on its domain. Names
-// alone.
+// Stopping is a service, or a route to the ingress host, served now on a
+// domain that the database a rollback puts back serves nothing on: the app,
+// the service, the route or the domain was made or changed since the upgrade.
+// Names alone.
 type Stopping struct {
 	Org, App, Service, Domain string // as Opening's
 }
@@ -67,8 +67,7 @@ func RollbackOpens(ctx context.Context, now, back *store.Store) ([]Opening, erro
 
 // RollbackCompare is RollbackOpens's openings, and what the database put
 // back serves nowhere (Stops): every service and route served now, with a
-// list or not, of which back has neither the app's (by its id) nor anything
-// on its domain, sorted as read.
+// list or not, on whose domain back serves nothing, sorted as read.
 func RollbackCompare(ctx context.Context, now, back *store.Store) (RollbackLook, error) {
 	var look RollbackLook
 	nowServed, order, err := servedLists(ctx, now)
@@ -87,8 +86,7 @@ func RollbackCompare(ctx context.Context, now, back *store.Store) (RollbackLook,
 	var out []Opening
 	for _, k := range order {
 		n := nowServed[k]
-		_, kept := backServed[k]
-		if !kept && len(onDomain[n.domain]) == 0 {
+		if len(onDomain[n.domain]) == 0 {
 			look.Stops = append(look.Stops, Stopping{Org: n.org, App: n.app, Service: n.service, Domain: n.domain})
 		}
 		if n.list == nil {

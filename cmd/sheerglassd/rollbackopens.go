@@ -22,9 +22,9 @@ import (
 // plan that puts no database back, says nothing and refuses nothing.
 //
 // Before that, for information: a server rolled back below v0.21.0 no
-// longer serves app domains itself in direct mode; and what the database it
-// puts back serves nowhere (an app, a route or a domain made since), which
-// stops being served.
+// longer serves app domains itself in direct mode; and the domains served now
+// that the database it puts back serves nothing on (made or changed since),
+// which stop being served.
 func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, lookOf func() (api.RollbackLook, error)) error {
 	if rp.Server && semver.IsValid(rp.From) && semver.Compare(rp.From, "v0.21.0") < 0 {
 		fmt.Fprintf(out, "Below v0.21.0 a box in direct mode no longer serves app domains itself: once the ingress node takes an assignment from the rolled-back server, each app domain is reached through the tunnel alone, as %s does it.\n", rp.From)
@@ -49,8 +49,8 @@ func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, lo
 			"run it again with --accept-open to roll back all the same", err)
 	}
 	if len(look.Stops) > 0 {
-		fmt.Fprintf(out, "It stops serving %d %s, once the ingress node takes an assignment from the rolled-back server: the database it puts back has no such app and serves nothing on the domain (they were made since the upgrade, and are lost with it):\n",
-			len(look.Stops), plural(len(look.Stops), "service or route", "services and routes"))
+		fmt.Fprintf(out, "It stops serving %d %s, once the ingress node takes an assignment from the rolled-back server: the database it puts back serves nothing on %s (what was made or changed since the upgrade is lost with it):\n",
+			len(look.Stops), plural(len(look.Stops), "domain", "domains"), plural(len(look.Stops), "it", "them"))
 		for _, st := range look.Stops {
 			fmt.Fprintf(out, "  app %q of organisation %q: service %q on %q\n", st.App, st.Org, st.Service, st.Domain)
 		}

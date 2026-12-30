@@ -180,3 +180,34 @@ func TestRollbackStopsNamesWhatIsNoLongerServed(t *testing.T) {
 		t.Errorf("with a list: %+v, %v", look, err)
 	}
 }
+
+// A domain changed since the upgrade stops being served, though the database
+// put back has its service: the old domain is served instead.
+func TestRollbackStopsNamesAMovedDomain(t *testing.T) {
+	ctx := context.Background()
+	r := newMoveRig(t, nil)
+	backPath := filepath.Join(t.TempDir(), "back.db")
+	if err := r.st.Backup(ctx, backPath); err != nil {
+		t.Fatal(err)
+	}
+	back, err := store.Open(backPath, store.Options{Master: storetest.Master})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { back.Close() })
+	before, err := RollbackCompare(ctx, r.st, back)
+	if err != nil || len(before.Stops) != 0 {
+		t.Fatalf("nothing changed: %+v, %v", before.Stops, err)
+	}
+	r.move(t, "perline")
+	if err := allApps(r.st, r.acme.ID).PutOverride(ctx, "perline", "caddy.expose.domain", "moved.example.net", "test"); err != nil {
+		t.Fatal(err)
+	}
+	look, err := RollbackCompare(ctx, r.st, back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(look.Stops) != 1 || look.Stops[0].App != "perline" || look.Stops[0].Service != "caddy" || look.Stops[0].Domain != "moved.example.net" {
+		t.Errorf("a moved domain: stops %+v, want perline's caddy on moved.example.net", look.Stops)
+	}
+}
