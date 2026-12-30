@@ -23,7 +23,23 @@ release you know. The whole story of a release is in
   entry while the ingress node can't check it (its agent older than
   v0.21.0, no node key, the verifier's port clashing or its key unreadable);
   `routes` deployed by anyone but an operator, or outside the default
-  organisation.
+  organisation; `secret set` of a secret a deployed list names as a token,
+  to such a value (exit 2, the deploy's words; the token keeps its value).
+- A range with host bits (`203.0.113.10/24`) is refused offering both its
+  one address (`/32`, IPv6 `/128`) and the whole range: ask which was meant,
+  never take the wider.
+- A deploy's warnings say what a changed list closes and opens as
+  `` app <app>: `<service>` closes: ... `` and `` ... opens: ... ``, the
+  words of `access set`'s plan. The deploy doesn't ask.
+- `access show` and `sheerglass app` list an app's routes after its
+  services (`route <name> ...`, in JSON the app's `routes`); `access set`
+  on a route's name is refused: its list changes by the file alone.
+- `sheerglassd rollback` also names, for information, what the database it
+  puts back serves nowhere (`It stops serving ...`), and below v0.21.0 that
+  direct mode no longer serves app domains; on a box no upgrade ran on it
+  says `nothing to roll back`.
+- `sheerglass docs example-spec` is a version 2 example with lists; the
+  larger Galerie spec is `sheerglass docs example-takeover`.
 - A rollback below v0.21.0 (to v0.20.6, or v0.20.5) opens what the lists
   closed: it puts back the
   database from before the upgrade, which has none, so once the ingress node
