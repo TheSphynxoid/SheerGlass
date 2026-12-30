@@ -389,14 +389,13 @@ func TestParseAllowEntryRoundTrips(t *testing.T) {
 // that form is refused, never matched against either form.
 func TestMappedIPv6Refused(t *testing.T) {
 	for p, v4 := range map[string]string{
-		"::ffff:10.0.0.0/104":      "10.0.0.0/8",
-		"::ffff:a00:0/104":         "10.0.0.0/8",
-		"::ffff:0.0.0.0/96":        "",
-		"::ffff:203.0.113.10/128":  "203.0.113.10/32",
-		"::ffff:0:0/80":            "",
-		"::ffff:198.51.100.0/120":  "198.51.100.0/24",
-		"::FFFF:198.51.100.0/120":  "198.51.100.0/24",
-		"::ffff:198.51.100.10/120": "198.51.100.0/24",
+		"::ffff:10.0.0.0/104":     "10.0.0.0/8",
+		"::ffff:a00:0/104":        "10.0.0.0/8",
+		"::ffff:0.0.0.0/96":       "",
+		"::ffff:203.0.113.10/128": "203.0.113.10/32",
+		"::ffff:0:0/80":           "",
+		"::ffff:198.51.100.0/120": "198.51.100.0/24",
+		"::FFFF:198.51.100.0/120": "198.51.100.0/24",
 	} {
 		want := "is an IPv4 range written as IPv6: write the IPv4 range"
 		if v4 != "" {
@@ -406,6 +405,13 @@ func TestMappedIPv6Refused(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", p, err, want)
 		}
+	}
+	// With host bits, as for plain IPv4: the one address as well as the
+	// range, never the wider one alone.
+	want := "write 198.51.100.10/32 for that one address, or 198.51.100.0/24 for the whole range"
+	if _, err := ParseAllowEntry("ips=::ffff:198.51.100.10/120"); err == nil ||
+		!strings.Contains(err.Error(), "is an IPv4 range written as IPv6") || !strings.Contains(err.Error(), want) {
+		t.Errorf("a mapped range with host bits: %v, want %q", err, want)
 	}
 	for _, p := range []string{"2001:db8::/32", "fd7a:115c:a1e0::/48", "64:ff9b::/96"} {
 		if _, err := ParseAllowEntry("ips=" + p); err != nil {

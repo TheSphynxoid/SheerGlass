@@ -61,9 +61,11 @@ func (c *CLI) accessShow(ctx context.Context, args []string) error {
 		return err
 	}
 	// The routes are on the app's page (its JSON's routes): with --json,
-	// only the services, as the API's access answer has them.
+	// only the services, as the API's access answer has them, unless the
+	// name given is no service's.
 	var routes []api.RouteAccess
-	if !*jsonOut {
+	unnamed := len(pos) == 2 && !slices.ContainsFunc(all, func(a api.ServiceAccess) bool { return a.Service == pos[1] })
+	if !*jsonOut || unnamed {
 		d, err := cl.App(ctx, pos[0])
 		var ae *api.Error
 		switch {
@@ -75,8 +77,11 @@ func (c *CLI) accessShow(ctx context.Context, args []string) error {
 	}
 	if len(pos) == 2 {
 		i := slices.IndexFunc(all, func(a api.ServiceAccess) bool { return a.Service == pos[1] })
-		if i < 0 && !*jsonOut {
+		if i < 0 {
 			if j := slices.IndexFunc(routes, func(r api.RouteAccess) bool { return r.Route == pos[1] }); j >= 0 {
+				if *jsonOut {
+					return printJSON(c.Stdout, routes[j])
+				}
 				c.printRouteAccess(routes[j])
 				return nil
 			}

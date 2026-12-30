@@ -607,3 +607,26 @@ func TestAccessShowListsRoutes(t *testing.T) {
 		}
 	}
 }
+
+// access show <app> <route> --json finds the route, and prints it; without
+// a name, --json is the services alone, as the API's answer.
+func TestAccessShowRouteJSON(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/apps/office/access", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []api.ServiceAccess{})
+	})
+	h.mux.HandleFunc("GET /v1/apps/office", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AppDetail{Routes: []api.RouteAccess{{Route: "back", Domain: "back.example.com", Port: 9100}}})
+	})
+	if code := h.run("access", "show", "office", "back", "--json", "--server", h.url); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	var got api.RouteAccess
+	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil || got.Route != "back" || got.Port != 9100 {
+		t.Errorf("%v: %s", err, h.stdout)
+	}
+	h.reset()
+	if code := h.run("access", "show", "office", "nope", "--json", "--server", h.url); code != exitNotFound {
+		t.Errorf("an unknown name: exit %d: %s", code, h.stderr)
+	}
+}

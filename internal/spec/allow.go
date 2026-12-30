@@ -360,7 +360,13 @@ func prefixRefused(s string) string {
 	case p.Addr().Is4In6():
 		v4 := ""
 		if p.Bits() > 96 {
-			v4 = ", " + netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked().String()
+			u := netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			if u != u.Masked() {
+				// Host bits too: never only the wider range, as below.
+				return fmt.Sprintf("%s is an IPv4 range written as IPv6, with host bits set: write %s for that one address, or %s for the whole range (SheerGlass doesn't guess which)",
+					s, netip.PrefixFrom(u.Addr(), u.Addr().BitLen()), u.Masked())
+			}
+			v4 = ", " + u.String()
 		}
 		return fmt.Sprintf("%s is an IPv4 range written as IPv6: write the IPv4 range%s", s, v4)
 	case p.Bits() == 0:
