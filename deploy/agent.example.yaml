@@ -9,7 +9,7 @@ node_name: "<node-name>"
 
 # The control plane, at the private address you chose for it (such as your
 # Tailscale IP). Required.
-server: "http://<tailscale-ip>:7700"
+server: "https://<tailscale-ip>:7700"
 
 # The control plane's key pins (`sheerglassd tls fingerprint` on the box).
 # With an https:// server the agent trusts exactly these keys, never the

@@ -1,0 +1,36 @@
+# An example sheerglass.yaml (version 2): a shop whose storefront is open to
+# everybody, whose admin answers the office alone, and whose partner API
+# needs a token. `sheerglass docs example-spec` prints it; see "Who may reach
+# a service" in docs/install.md for every kind of entry.
+version: 2
+name: shop
+
+services:
+  web:
+    image: nginx:1.27-alpine
+    expose:
+      port: 80
+      domain: shop.example.com          # no allow: everybody
+  admin:
+    image: traefik/whoami:v1.10
+    expose:
+      port: 80
+      domain: admin.shop.example.com
+      allow:
+        - ips: [203.0.113.0/24]         # the office's range
+        - ips: [198.51.100.7/32]        # one address is /32 (IPv6: /128)
+  api:
+    image: traefik/whoami:v1.10
+    expose:
+      port: 80
+      domain: api.shop.example.com
+      allow:
+        # The name of a secret of the app (32 bytes or more), never its
+        # value: sheerglass secret set shop PARTNER_GATE < partner-gate.txt
+        # The caller sends Authorization: Bearer <value>.
+        - token: PARTNER_GATE
+        # Or the office, without a token.
+        - ips: [203.0.113.0/24]
+        # A device of the box's own tailnet (the default organisation's,
+        # once tailnet.auth_key is set):
+        # - tailnet: true

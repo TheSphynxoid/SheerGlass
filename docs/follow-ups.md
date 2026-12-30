@@ -2693,6 +2693,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   node's report names the box's own containers that failed to apply, in
   SheerGlass's words, and `status` and `platform status` warn with the
   container's name and the reason's word.
+- **`registry` is required for apps that build nothing.** A deploy is
+  refused until `registry` is set, even when every service names an
+  `image:` and nothing is pushed (install.md's settings reference says so).
+  Fix: ask for it only when the spec has a service with `build:`.
 - **A verifier that listens but that Caddy can't reach has no word.** A host
   firewall without the rule for `ingress.verify_port` (install.md's own
   case): every request with a token waits out Caddy's tries and gets 403,

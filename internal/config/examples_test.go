@@ -82,6 +82,10 @@ func TestExampleConfigs(t *testing.T) {
 	if a.DataRoot != "/srv/sheerglass" || a.Location != "datacenter" || a.Availability != "always-on" {
 		t.Errorf("agent example: data_root %q, location %q, availability %q", a.DataRoot, a.Location, a.Availability)
 	}
+	// As install.md's step 6: an agent on another machine speaks https.
+	if !strings.HasPrefix(a.Server, "https://") {
+		t.Errorf("agent example: server %q, want https://", a.Server)
+	}
 	s, err := LoadServer("../../deploy/sheerglassd.example.yaml")
 	if err != nil {
 		t.Fatal(err)

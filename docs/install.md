@@ -8,7 +8,8 @@ your laptop at it. It assumes:
 - the box runs systemd and Docker 25 or newer, has a private address you
   choose for `listen` (Tailscale is the usual choice, not a requirement), and
   you have root on it;
-- the box has an LVM volume group with free space for SheerGlass's data;
+- the box has an LVM volume group with free space for SheerGlass's data
+  (or see "Without LVM" in step 1);
 - you build the binaries on your laptop with `sh build.sh` (they land in
   `bin/linux-amd64/` or `bin/linux-arm64/`). `sh build.sh` first runs
   `gen`, which regenerates the web UI. On a cold cache, `gen` downloads the
@@ -49,6 +50,14 @@ findmnt /srv/sheerglass
 The fstab entry uses `nofail`, so the box still boots without the volume;
 the agent unit has `RequiresMountsFor=/srv/sheerglass`, so the agent never
 runs on an unmounted data root.
+
+**Without LVM.** The script needs a volume group. On a box without one, give
+`/srv/sheerglass` a filesystem of its own another way (a disk or partition,
+`mkfs.ext4`, an fstab entry with `nofail`, then `mount /srv/sheerglass`), so
+that a full data root can't fill the root filesystem. For a trial box, a
+directory on the root filesystem works too: `mkdir -p /srv/sheerglass`
+(`RequiresMountsFor=` is then met by `/` itself). Every later step is the
+same.
 
 ## 2. restic, rsync and registry login
 
@@ -1486,6 +1495,17 @@ addresses, and everything on it needs sign-in. Keep the image current.
 Both modes put the same routes on the internet; they differ in who stands in
 front of the box.
 
+**A private setup, without Cloudflare.** Neither mode is private: both put
+the box's routes on the internet. Without one, nothing off the box reaches an
+app (its domains are served by `sg-caddy` on the box alone, which is what step
+11's warning that routes and DNS were not set means). For services only your
+own people reach, with no Cloudflare and nothing open to the internet, use
+the box's tailnet ("The tailnet", under "Who may reach a service"): a list of
+`tailnet: true` entries serves a service on the tailnet alone, with no
+public mode at all. Direct mode, with Cloudflare off, is public: the names
+you point at the box are served to everybody, and a list (`ips` or a token)
+is what keeps a service closed there.
+
 | | Tunnel | Direct |
 |---|---|---|
 | Open ports | none inbound (cloudflared dials out) | 80 and 443 |
@@ -1655,7 +1675,58 @@ process once the address is usable.
 
 Every setting is listed in the reference at the end of this page.
 
-### Who may reach a service
+### Agent access
+
+An AI agent can ask the box for access of its own, with the person's role at
+most. This needs the public entry above: the agent registers and signs in at
+`https://<public.hostname>`, and the box refuses the OAuth paths on the
+private listener. The `agents.max_grant_days` and `agents.extra_risky`
+settings (reference below) bound how long a grant may last and add actions
+that wait for approval.
+
+Connecting an agent, from your side:
+
+1. The agent runs `sheerglass login --agent` with its server set to the
+   public address. It needs no SheerGlass login of its own. It prints
+   `https://<public.hostname>/device` and a code like `ABCD-EFGH` (valid for
+   10 minutes).
+2. Open that address. If your browser is not signed in there (a session
+   ends after 12 hours idle), sign in with your password and authenticator
+   code; you come back to the same page.
+3. Type the code the agent printed, check the agent's name and what it asks
+   for, then choose the organisation, the scopes (you can only narrow what
+   it asked for), the apps when it asked for some (untick any you do not
+   want it to reach) and how long it lasts (8 hours, 24 hours, 7 days or
+   `agents.max_grant_days`), and approve with a fresh authenticator code.
+   Approve only a code you saw the agent start just now. If your roles are
+   on apps alone, the agent must name them with `login --agent --app <app>`.
+4. The agent's access is now yours, limited to what you chose and never more
+   than your roles. It renews itself hourly until it ends; your browser
+   session ending does not end it. It ends at once if you revoke it
+   (Tokens page, "Agent access", or `sheerglass grants revoke <id>`), or if
+   you are removed, your roles are lowered, you replace your authenticator
+   or end your tokens, or change your password (unless you keep it then).
+5. Each risky request the agent makes (revealing a secret, deleting,
+   changing domains or members, and so on) waits on the Approvals page for
+   your approval, again with a fresh authenticator code.
+
+Do not hand an agent a token from `sheerglass tokens create`: that token
+acts with no approvals at all. Those tokens are for CI and integrations.
+
+Changes to an app's environment (`SetEnv`, `ResetEnv`, or a deploy that
+changes a service's env) are held when the app holds secrets, since an env
+value can point the app's own hosts (a database, SMTP or storage endpoint)
+elsewhere and the app would send its credentials there. An agent's env
+change is checked again when it is written, and the approval of a deploy
+names the variables it carries into a service with secrets. A variable an
+agent set without approval (before this release too) is marked on the Env
+page until you set it or confirm it there (or `sheerglass env confirm`),
+with the value you saw. For an app with no
+secrets they run without approval; to hold those too, add `SetEnv` and
+`ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
+approve their own requests or reach the platform routes.
+
+## Who may reach a service
 
 A service with a domain (`expose.domain`) answers everybody who reaches that
 domain. A list in `expose.allow` narrows that to the requests it lets in.
@@ -2317,57 +2388,6 @@ minute when the routes of the pair's network namespace can't be read at
 once, and nothing else does. When no route needs the tailnet any more, the
 pair is removed and its volumes stay; its device stays in your tailnet until
 you delete it there. "Removing SheerGlass from a box" names what to remove.
-
-### Agent access
-
-An AI agent can ask the box for access of its own, with the person's role at
-most. This needs the public entry above: the agent registers and signs in at
-`https://<public.hostname>`, and the box refuses the OAuth paths on the
-private listener. The `agents.max_grant_days` and `agents.extra_risky`
-settings (reference below) bound how long a grant may last and add actions
-that wait for approval.
-
-Connecting an agent, from your side:
-
-1. The agent runs `sheerglass login --agent` with its server set to the
-   public address. It needs no SheerGlass login of its own. It prints
-   `https://<public.hostname>/device` and a code like `ABCD-EFGH` (valid for
-   10 minutes).
-2. Open that address. If your browser is not signed in there (a session
-   ends after 12 hours idle), sign in with your password and authenticator
-   code; you come back to the same page.
-3. Type the code the agent printed, check the agent's name and what it asks
-   for, then choose the organisation, the scopes (you can only narrow what
-   it asked for), the apps when it asked for some (untick any you do not
-   want it to reach) and how long it lasts (8 hours, 24 hours, 7 days or
-   `agents.max_grant_days`), and approve with a fresh authenticator code.
-   Approve only a code you saw the agent start just now. If your roles are
-   on apps alone, the agent must name them with `login --agent --app <app>`.
-4. The agent's access is now yours, limited to what you chose and never more
-   than your roles. It renews itself hourly until it ends; your browser
-   session ending does not end it. It ends at once if you revoke it
-   (Tokens page, "Agent access", or `sheerglass grants revoke <id>`), or if
-   you are removed, your roles are lowered, you replace your authenticator
-   or end your tokens, or change your password (unless you keep it then).
-5. Each risky request the agent makes (revealing a secret, deleting,
-   changing domains or members, and so on) waits on the Approvals page for
-   your approval, again with a fresh authenticator code.
-
-Do not hand an agent a token from `sheerglass tokens create`: that token
-acts with no approvals at all. Those tokens are for CI and integrations.
-
-Changes to an app's environment (`SetEnv`, `ResetEnv`, or a deploy that
-changes a service's env) are held when the app holds secrets, since an env
-value can point the app's own hosts (a database, SMTP or storage endpoint)
-elsewhere and the app would send its credentials there. An agent's env
-change is checked again when it is written, and the approval of a deploy
-names the variables it carries into a service with secrets. A variable an
-agent set without approval (before this release too) is marked on the Env
-page until you set it or confirm it there (or `sheerglass env confirm`),
-with the value you saw. For an app with no
-secrets they run without approval; to hold those too, add `SetEnv` and
-`ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
-approve their own requests or reach the platform routes.
 
 ## Notifications and cleanup
 
@@ -5886,7 +5906,7 @@ Example: `example.com`
 
 Image registry. Type: string. Default: required. Scope: org. Applies: live.
 
-Where `sheerglass deploy` pushes the images it builds, as host/namespace; each service's image is <registry>/<app>-<service>. Deploys are refused until it is set.
+Where `sheerglass deploy` pushes the images it builds, as host/namespace; each service's image is <registry>/<app>-<service>. Deploys are refused until it is set, also those of an app whose every service names an `image:` and builds nothing: set it to where you would push.
 
 Example: `ghcr.io/example`
 

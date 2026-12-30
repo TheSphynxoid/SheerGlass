@@ -181,7 +181,8 @@ var topics = []Doc{
 	{"follow-ups", "docs/follow-ups.md", "known gaps"},
 	{"readme", "README.md", "overview and repository layout"},
 	{"developing", "AGENTS.md", "build, test and repository rules for agents that change the code"},
-	{"example-spec", "internal/spec/testdata/galerie.yaml", "an example sheerglass.yaml"},
+	{"example-spec", "docs/example.sheerglass.yaml", "an example sheerglass.yaml (version 2, with lists)"},
+	{"example-takeover", "internal/spec/testdata/galerie.yaml", "a larger sheerglass.yaml: builds, a database, a volume and pinned networks"},
 	{"spec-schema", "docs/sheerglass.schema.json", "a JSON Schema of sheerglass.yaml, with each key's explanation"},
 }
 

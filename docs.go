@@ -11,7 +11,7 @@ import "embed"
 //go:embed docs/agents.md docs/api.md docs/changes.md docs/openapi.json docs/sheerglass.schema.json docs/install.md docs/releasing.md docs/follow-ups.md
 //go:embed docs/runbooks/*.md
 //go:embed docs/brand/banner.svg
-//go:embed internal/spec/testdata/galerie.yaml
+//go:embed internal/spec/testdata/galerie.yaml docs/example.sheerglass.yaml
 var Docs embed.FS
 
 // SecurityNotice is the list of security fixes this build was made with

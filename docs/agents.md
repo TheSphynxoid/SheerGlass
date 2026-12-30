@@ -226,6 +226,9 @@ These come before everything else in this guide.
 
   `sheerglass app <app>` explains every field of a deployed app's spec. An
   example is `sheerglass docs example-spec`
+  ([`docs/example.sheerglass.yaml`](example.sheerglass.yaml): version 2,
+  with lists), and a larger one, with builds, a database, a volume and
+  pinned networks, `sheerglass docs example-takeover`
   ([`internal/spec/testdata/galerie.yaml`](../internal/spec/testdata/galerie.yaml)).
   [`docs/sheerglass.schema.json`](sheerglass.schema.json) (`sheerglass docs
   spec-schema`) is a JSON Schema of the file, with each key's explanation:
