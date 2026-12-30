@@ -246,7 +246,7 @@ var registry = []Entry{
 		Key: "registry", Title: "Image registry", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
 		Type: "string", Required: true, Example: "ghcr.io/example",
 		Explain: "Where `sheerglass deploy` pushes the images it builds, as host/namespace; " +
-			"each service's image is <registry>/<app>-<service>. Deploys are refused until it is set, "+
+			"each service's image is <registry>/<app>-<service>. Deploys are refused until it is set, " +
 			"also those of an app whose every service names an `image:` and builds nothing: set it to where you would push.",
 	}, "", validRegistry, func(s *Snapshot, v string) { s.Registry = v }),
 	def(Entry{
