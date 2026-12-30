@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -820,6 +821,16 @@ func TestStrangerClosedAtAccept(t *testing.T) {
 	testwait.For(t, "the peer at its new address answered", func() bool { return rawCheck(t, addr, checkText("")) == 200 })
 }
 
+// resetAtDial reports whether a dial failed because the other end reset the
+// connection. The door closes what it does not let in with a reset (shut),
+// which can arrive before the dial returns: closed at once, as a reset seen
+// at the first read is. Where the connection had to be let in, the status
+// checked is then 0, and the test fails as it would have.
+func resetAtDial(err error) bool {
+	// 10054 is Windows' own WSAECONNRESET, which syscall.ECONNRESET is not.
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.Errno(10054))
+}
+
 // The connections the door lets in are capped: past the cap, a peer's new
 // connection is closed at once, and once one closes a new one is served.
 func TestConnectionsCapped(t *testing.T) {
@@ -828,6 +839,9 @@ func TestConnectionsCapped(t *testing.T) {
 	addr := serveVerifier(t, v)
 	keep := func() (net.Conn, *bufio.Reader, int) {
 		c, err := net.Dial("tcp", addr)
+		if resetAtDial(err) {
+			return nil, nil, 0
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -850,7 +864,9 @@ func TestConnectionsCapped(t *testing.T) {
 		open = append(open, c)
 	}
 	c, _, code := keep()
-	c.Close()
+	if c != nil {
+		c.Close()
+	}
 	if code != 0 {
 		t.Errorf("a connection past the cap was answered %d", code)
 	}
@@ -883,6 +899,9 @@ func TestOnePeerCantTakeEveryConnection(t *testing.T) {
 		t.Helper()
 		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: from.AsSlice()}}
 		c, err := d.Dial("tcp", addr)
+		if resetAtDial(err) {
+			return nil, 0
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
