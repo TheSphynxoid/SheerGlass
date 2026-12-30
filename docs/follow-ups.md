@@ -2661,6 +2661,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   token whose secret is newer in the running copy than in the one put back,
   or absent from the running copy (by its time of change, never its value);
   names only.
+- **A file deploy that closes a list goes on without asking (for
+  v0.22.0).** `sheerglass deploy` says what a changed list closes and opens
+  (`closes:` and `opens:`) as it starts, and goes on; only `access set`
+  shows a plan to confirm first, and `deploy` has no `--dry-run`. Ruling:
+  this belongs to the no-downtime design's "every plan names its stops", so
+  a person's deploy shows its plan (what it stops, closes and opens) and
+  asks before it changes anything.
 - **A verifier that listens but that Caddy can't reach has no word.** A host
   firewall without the rule for `ingress.verify_port` (install.md's own
   case): every request with a token waits out Caddy's tries and gets 403,

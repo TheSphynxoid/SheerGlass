@@ -390,20 +390,20 @@ func TestDeployWarnsWhatOpensAndCloses(t *testing.T) {
 		}
 		return slices.DeleteFunc(resp.Warnings, func(w string) bool { return !strings.HasPrefix(w, "app gate: `web`") })
 	}
-	if got, want := warns(ipsSpec("gate", domain)), []string{"app gate: `web`: " + cutOff}; !slices.Equal(got, want) {
+	if got, want := warns(ipsSpec("gate", domain)), []string{"app gate: `web` closes: " + cutOff}; !slices.Equal(got, want) {
 		t.Errorf("a first list warns %q, want %q", got, want)
 	}
 	wider := strings.Replace(ipsSpec("gate", domain), "[203.0.113.0/24]", "[203.0.113.0/24, 198.51.100.0/24]", 1)
-	if got, want := warns(wider), []string{"app gate: `web`: admits requests from `198.51.100.0/24`"}; !slices.Equal(got, want) {
+	if got, want := warns(wider), []string{"app gate: `web` opens: admits requests from `198.51.100.0/24`"}; !slices.Equal(got, want) {
 		t.Errorf("a wider list warns %q, want %q", got, want)
 	}
-	if got, want := warns(ipsSpec("gate", domain)), []string{"app gate: `web`: no longer admits requests from `198.51.100.0/24`"}; !slices.Equal(got, want) {
+	if got, want := warns(ipsSpec("gate", domain)), []string{"app gate: `web` closes: no longer admits requests from `198.51.100.0/24`"}; !slices.Equal(got, want) {
 		t.Errorf("a narrower list warns %q, want %q", got, want)
 	}
 	if got := warns(ipsSpec("gate", domain)); len(got) != 0 {
 		t.Errorf("the same list warns %q", got)
 	}
-	if got, want := warns(exposedSpec("gate", domain)), []string{"app gate: `web`: opens it to everybody: anyone may reach it, not only requests from `203.0.113.0/24`"}; !slices.Equal(got, want) {
+	if got, want := warns(exposedSpec("gate", domain)), []string{"app gate: `web` opens: opens it to everybody: anyone may reach it, not only requests from `203.0.113.0/24`"}; !slices.Equal(got, want) {
 		t.Errorf("no list warns %q, want %q", got, want)
 	}
 

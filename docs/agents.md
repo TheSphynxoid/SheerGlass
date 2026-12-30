@@ -571,14 +571,18 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   `gate_pending`) until it is done. Don't set or delete it again: it is
   done.
 - A deploy that changes who may reach a service or a route says so in its
-  warnings, what it closes first, then what it opens, as
-  ``app shop: `web`: everybody not in this list is cut off, live users
+  warnings, what it closes first, then what it opens, in the words of
+  `access set`'s plan, as
+  ``app shop: `web` closes: everybody not in this list is cut off, live users
   included: it admits only requests from `203.0.113.0/24` `` (a first list
-  on a service that is served), `` `web`: no longer admits ... ``,
-  `` `web`: admits ... `` or `` `web`: opens it to everybody ... ``, and
+  on a service that is served), `` `web` closes: no longer admits ... ``,
+  `` `web` opens: admits ... `` or `` `web` opens: opens it to everybody ... ``, and
   each route added, moved, served on another domain or taken away, with
   its domain, the port of the ingress host and who reaches it (its list,
-  or everybody). An agent's deploy that
+  or everybody). A person's deploy is not stopped for them: the lines come
+  as it starts, and it goes on. Before a deploy that adds or narrows a
+  list, show the person what it closes (compare the file's `allow` with
+  `sheerglass access show <app>`) and deploy once they agree. An agent's deploy that
   changes a list or a route is held, and its approval says the same lines,
   what is lost first. `deploy.start` in the audit log keeps them: `access`
   (per service, or per `route`: `opens`, `closes`, and `allow`, the list

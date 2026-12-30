@@ -155,13 +155,28 @@ func accessLines(access []listChange, routes []routeChange) (lost, added, opened
 	return lost, added, opened
 }
 
-// accessWarnings are a deploy's warnings of app's access and routes: the
-// lines an agent's approval says (accessLines), each of app.
+// accessWarnings are a deploy's warnings of app's access and routes, each
+// of app: the lines an agent's approval says (accessLines), and what a list
+// closes and opens labelled "closes:" and "opens:", as access set's plan
+// says them.
 func accessWarnings(app string, access []listChange, routes []routeChange) []string {
-	lost, added, opened := accessLines(access, routes)
 	var out []string
-	for _, l := range slices.Concat(lost, added, opened) {
+	for _, c := range access {
+		if c.unknown {
+			out = append(out, fmt.Sprintf("app %s: %s: who could reach it before can't be read; it is served to %s", app, c.who(), spec.DescribeAllow(c.list)))
+		}
+		for _, l := range c.closes {
+			out = append(out, "app "+app+": "+c.who()+" closes: "+l)
+		}
+	}
+	lost, added, _ := accessLines(nil, routes)
+	for _, l := range slices.Concat(lost, added) {
 		out = append(out, "app "+app+": "+l)
+	}
+	for _, c := range access {
+		for _, l := range c.opens {
+			out = append(out, "app "+app+": "+c.who()+" opens: "+l)
+		}
 	}
 	return out
 }

@@ -1731,9 +1731,13 @@ curl -sI https://shop.example.com/    # from the office: the page; from elsewher
 sheerglass app shop                   # ACCESS lists ips=203.0.113.0/24+2001:db8:42::/48
 ```
 
-The deploy says what the list closes before it applies it (a first list on a
-service that is served cuts off everybody else, live users included), and so
-does every later deploy that changes it.
+The deploy says what the list closes and what it opens, in warning lines
+(`closes:` and `opens:`, the words of `sheerglass access set`'s plan), as it
+starts: a first list on a service that is served cuts off everybody else,
+live users included. It doesn't ask first, and goes on: read the list
+against `sheerglass access show <app>` before you deploy it. `sheerglass
+access set` (from the CLI or the app's Domains page) is the way to see a
+change's plan first and confirm it.
 
 **Which address counts.** The visitor's address as SheerGlass's own proxy
 saw it, never a header the client sends. Through the tunnel it is the
