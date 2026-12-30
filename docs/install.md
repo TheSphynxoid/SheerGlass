@@ -1821,7 +1821,20 @@ now. Nothing else is said to the client. On the box the reason is in
 `sheerglass status` and on the app's page: `gate-closed` names why the
 ingress node can't check tokens, `access-unreadable` a stored list that can't
 be read, `route-closed` a route that can't be served (each with a word in
-parentheses; see docs/agents.md's table of warnings). When the ingress node
+parentheses; see docs/agents.md's table of warnings). None of them names a
+caller. The address SheerGlass saw for a refused request is in the edge's
+access log, the output of `sg-caddy` on the ingress node, which an operator
+reads there (it is no app's log, so `sheerglass logs` doesn't show it):
+
+```sh
+sudo docker logs --since 15m sg-caddy 2>&1 | grep '"status":403' | grep '"host":"admin.example.com"'
+```
+
+Each line's `client_ip` is the address the list was matched against (the
+visitor's, as "Which address counts" above says), beside its `host`,
+`method` and time; no header and, unless `expose.log_paths` is set, no
+path. An office whose requests get 403 compares that address with its
+`ips` entries. When the ingress node
 can't check tokens at all (a gate word of the node's: `agent-too-old`,
 `no-node-key`, `verifier-key-missing`, `verifier-key-unreadable`,
 `verify-port-clash`, `gateway-unknown` or `gateway-refused`), every route
