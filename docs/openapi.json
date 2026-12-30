@@ -3266,7 +3266,7 @@
             "description": "Upgrade is the outcome of the node's last self-upgrade (an agent following its server), sent once: completed, rolled_back or failed. It is audited as upgrade.<event> with the node as target."
           },
           "verifier_not_listening": {
-            "description": "VerifierNotListening says the node's verifier has a table but has not listened at its port for a while (the port taken, sg-edge's bridge not found): Caddy's checks of tokens fail, so every route whose list has one answers 403. The server shows the gate word verifier-not-listening. Absent from an older agent, and while it listens. A server older than the field refuses it; the agent then stops sending it.",
+            "description": "VerifierNotListening says the node's verifier has a table but has not listened at its port for a while (the port taken, sg-edge's bridge not found): Caddy's checks of tokens fail, so a list's token and tailnet entries are refused with 403, while its ips entries still admit (Caddy matches them first). The server shows the gate word verifier-not-listening. Absent from an older agent, and while it listens. A server older than the field refuses it; the agent then stops sending it.",
             "type": "boolean"
           },
           "volumes": {

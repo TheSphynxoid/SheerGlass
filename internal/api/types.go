@@ -651,9 +651,12 @@ const (
 	// another organisation's.
 	WarnSharedName = "shared-name"
 	// WarnGateClosed: an app's services whose expose.allow has a token
-	// answer 403 to every request, as the ingress node can't check tokens.
-	// Key is the app; Message names the gate word (NodeStatus.Gate) in
-	// parentheses and what to do.
+	// refuse what it admits: with one of the ingress node's words they
+	// answer 403 to every request, as it can't check tokens; with
+	// verifier-not-listening their token and tailnet entries are refused
+	// and their ips entries still admit; with one of the app's own words
+	// only its tokens are refused. Key is the app; Message names the gate
+	// word (NodeStatus.Gate) in parentheses and what to do.
 	WarnGateClosed = "gate-closed"
 	// WarnGatePending: the gate table of a node where the organisation's
 	// apps have a list with a token is waiting for an update (a change to
@@ -824,8 +827,9 @@ type Report struct {
 	EdgeGateway string `json:"edge_gateway,omitempty"`
 	// VerifierNotListening says the node's verifier has a table but has not
 	// listened at its port for a while (the port taken, sg-edge's bridge
-	// not found): Caddy's checks of tokens fail, so every route whose list
-	// has one answers 403. The server shows the gate word
+	// not found): Caddy's checks of tokens fail, so a list's token and
+	// tailnet entries are refused with 403, while its ips entries still
+	// admit (Caddy matches them first). The server shows the gate word
 	// verifier-not-listening. Absent from an older agent, and while it
 	// listens. A server older than the field refuses it; the agent then
 	// stops sending it.
