@@ -168,7 +168,7 @@ jobs:
   # what they labelled.
   docker:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -204,6 +204,20 @@ jobs:
           cd internal/runtime/docker
           sudo "$RUNNER_TEMP/docker.test" -test.run '^TestExecEndsInItsContainerWhenItsCallerGoes$' -test.v | tee "$RUNNER_TEMP/execend.out"
           grep -q -- '--- PASS: TestExecEndsInItsContainerWhenItsCallerGoes' "$RUNNER_TEMP/execend.out"
+      # The tailnet pair's tests: the agent reads the pair's routes from the
+      # host's /proc, which only root may do, so they skip as the runner's
+      # user and run here as root. They are those that call newTailnetRig,
+      # and each must pass, not skip.
+      - shell: bash
+        run: |
+          names=$(awk '/^func /{n=""} /^func Test/{split($2,a,"("); n=a[1]} /newTailnetRig\(t\)/ && n {print n}' internal/ingress/*_docker_test.go)
+          test -n "$names"
+          go test -c -tags docker -o "$RUNNER_TEMP/ingress.test" ./internal/ingress/
+          cd internal/ingress
+          sudo "$RUNNER_TEMP/ingress.test" -test.run "^($(echo "$names" | paste -sd'|' -))\$" -test.timeout=15m -test.v | tee "$RUNNER_TEMP/tailnet.out"
+          for n in $names; do
+            grep -q -- "^--- PASS: $n " "$RUNNER_TEMP/tailnet.out" || { echo "$n did not pass"; exit 1; }
+          done
 
   # The tests tagged browser (internal/ui) run the UI in a real browser: the
   # runner's own Chrome, against a server on the runner. Nothing is

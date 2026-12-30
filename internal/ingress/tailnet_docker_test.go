@@ -360,6 +360,21 @@ func (r *rig) tailnetAssignment(app2 bool) *model.Assignment {
 	return a
 }
 
+// newTailnetRig is newRig for a test that runs sg-tailnet and
+// sg-caddytailnet. The driver reads their routes from the host's
+// /proc/<pid>, which for a root process in another network namespace only
+// root may read, as the agent is: for another user it keeps the pair off
+// (tailnet-route-unread), and the test skips. CI's docker job runs, as root,
+// every test that calls this, and each must pass there.
+func newTailnetRig(t *testing.T) *rig {
+	t.Helper()
+	r := newRig(t)
+	if r.d.RouteRead == nil && os.Geteuid() != 0 {
+		t.Skip("reading the routes of a container's network namespace needs root, as the agent has")
+	}
+	return r
+}
+
 // startTailnet applies the rig with its tailnet routes and waits until
 // both edges serve.
 func (r *rig) startTailnet() {
@@ -578,7 +593,7 @@ var dockerDNS = netip.MustParseAddr("127.0.0.11")
 // which is no tailnet device's: refused. A header from any other address of
 // the namespace's loopback closes the connection.
 func TestCaddyTailnetRefusesWithoutProxyHeader(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	r.control("/reset")
 	before := r.count()
@@ -614,7 +629,7 @@ func TestCaddyTailnetRefusesWithoutProxyHeader(t *testing.T) {
 // sg-tailnet, route_localnet, a tailnet address of its own as the source)
 // reach nothing: the kernel drops a loopback destination from a wire.
 func TestCaddyTailnetOnlyFromItsNamespace(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	r.control("/reset")
 	before := r.count()
@@ -675,7 +690,7 @@ func TestCaddyTailnetOnlyFromItsNamespace(t *testing.T) {
 // though the same datagram through another container on both networks,
 // forwarding as Docker leaves it, arrives.
 func TestTailnetForwardsNothing(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	for f, want := range map[string]string{"/proc/sys/net/ipv4/ip_forward": "0", "/proc/sys/net/ipv6/conf/all/forwarding": "0"} {
 		var out strings.Builder
@@ -683,12 +698,25 @@ func TestTailnetForwardsNothing(t *testing.T) {
 			t.Errorf("sg-tailnet's %s = %q (%v), want %s", f, out.String(), err, want)
 		}
 	}
-	if err := r.d.Exec(r.ctx, r.clientName, []string{"sh", "-c", binDir + "/ingress.test " + udpRecvArg + " 9999 > /tmp/got 2>&1 &"}, io.Discard); err != nil {
-		t.Fatal(err)
+	// The datagrams go to an address of sg-edge that Docker gave no
+	// container: from Docker 28 the host itself drops what comes in on
+	// another network's bridge for a container's own address, whoever
+	// routes it, and neither datagram could then arrive.
+	sink := r.outsider("sink", []string{r.edgeNet}, nil, "NET_ADMIN")
+	a4 := r.addrOn(sink, r.edgeNet).As4()
+	a4[3] = 250
+	to := netip.AddrPortFrom(netip.AddrFrom4(a4), 9999)
+	if code, out := r.rawExec(sink, "sh", "-c", fmt.Sprintf("ip addr add %s/32 dev eth0 && { %s/ingress.test %s %d > /tmp/got 2>&1 & }",
+		to.Addr(), binDir, udpRecvArg, to.Port())); code != 0 {
+		t.Fatalf("the receiver: %d %q", code, out)
 	}
+	// Bound before anything is sent: a datagram is not sent again.
+	testwait.For(t, "the receiver to listen", func() bool {
+		_, out := r.rawExec(sink, "cat", "/proc/net/udp")
+		return strings.Contains(out, fmt.Sprintf(":%04X ", to.Port()))
+	})
 	router := r.outsider("router", []string{r.appNet, r.edgeNet}, nil)
 	atk := r.outsider("fwd", []string{r.appNet}, nil, "NET_ADMIN")
-	to := netip.AddrPortFrom(r.addrOn(r.clientName, r.edgeNet), 9999)
 	send := func(via netip.Addr, payload string) {
 		t.Helper()
 		if code, out := r.rawExec(atk, "sh", "-c", fmt.Sprintf("ip route replace %s/32 via %s dev eth0 && %s/ingress.test %s %s %s",
@@ -697,9 +725,8 @@ func TestTailnetForwardsNothing(t *testing.T) {
 		}
 	}
 	got := func() string {
-		var out strings.Builder
-		r.d.Exec(r.ctx, r.clientName, []string{"cat", "/tmp/got"}, &out)
-		return out.String()
+		_, out := r.rawExec(sink, "cat", "/tmp/got")
+		return out
 	}
 	send(r.addrOn(r.tailHolder(), r.appNet), "through-sg-tailnet")
 	send(r.addrOn(router, r.appNet), "through-the-router")
@@ -744,7 +771,7 @@ func (r *rig) defaultRoutes(name string, raw bool) (v4, v6 []string) {
 // without a restart of either container of the pair. A container of the
 // test's own, joined the same way without either, shows both would move.
 func TestTailnetKeepsItsGatewayOnSgEdge(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	edgeGW := "default via " + r.gatewayOf(r.edgeNet).String() + " "
 	onEdge := func(v4 []string) bool { return len(v4) == 1 && strings.HasPrefix(v4[0]+" ", edgeGW) }
@@ -798,7 +825,7 @@ func (r *rig) applyHeld(a *model.Assignment) runtime.Report {
 // it, stops the pair and says so; the next apply does not start it again;
 // nothing else is touched. Once its networks change it serves again.
 func TestTailnetStoppedWhenItsRouteLeaves(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.d.ProcRoot = t.TempDir()
 	r.d.RouteRoot = "/proc" // the routes, as the kernel has them
 	if err := os.MkdirAll(filepath.Join(r.d.ProcRoot, "sys", "net", "ipv4"), 0o755); err != nil {
@@ -851,7 +878,7 @@ func (r *rig) withHolder(a *model.Assignment, hash string, change func(c *model.
 // after it, in the same apply, and the tailnet routes serve again.
 // Nothing else is touched.
 func TestCaddyTailnetFollowsItsHolderMadeAnew(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	others := r.running(r.caddy, r.upstream, r.verifierName())
 	pair := r.running(r.tailHolder(), r.tailCaddy())
@@ -872,7 +899,7 @@ func TestCaddyTailnetFollowsItsHolderMadeAnew(t *testing.T) {
 // back and started, in a namespace of its own again. Its start wakes the
 // agent, and the tailnet routes serve again, the update not tried again.
 func TestCaddyTailnetBackAfterItsHolderIsPutBack(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	others := r.running(r.caddy, r.upstream, r.verifierName())
 	oldID := strings.Fields(r.running(r.tailHolder())[r.tailHolder()])[0]
@@ -907,7 +934,7 @@ func TestCaddyTailnetBackAfterItsHolderIsPutBack(t *testing.T) {
 // sg-caddytailnet anew: they serve again, and nothing else is touched. An
 // apply with nothing changed redoes nothing.
 func TestCaddyTailnetBackAfterTailnetRestart(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.startTailnet()
 	a := r.tailnetAssignment(false)
 	all := r.running(r.caddy, r.upstream, r.verifierName(), r.tailHolder(), r.tailCaddy())

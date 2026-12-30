@@ -293,7 +293,7 @@ func (r *rig) fromPeer(in string, box netip.Addr, host string, headers ...[2]str
 // sg-tailnet. After sg-tailnet starts again, the wake and the apply bring
 // the routes back.
 func TestTailnetPeerEndToEnd(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.pulled(settings.DefaultTailnetImage)
 	// The rig's networks first: Headscale is on its sg-edge.
 	r.apply(r.allowAssignment([]ingress.Route{r.route("open.example.test")}))
@@ -541,7 +541,7 @@ func (r *rig) udpProbe(in string, to []string) map[string]bool {
 // after the pair was taken away and brought back; the state of a control
 // server the box left is dropped, never the current one.
 func TestTailnetKeyGoneOnceJoined(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.pulled(settings.DefaultTailnetImage)
 	r.apply(r.allowAssignment([]ingress.Route{r.route("open.example.test")}))
 	keys := r.startHeadscale("box")

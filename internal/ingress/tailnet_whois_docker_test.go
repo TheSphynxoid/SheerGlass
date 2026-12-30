@@ -38,7 +38,7 @@ func (e edgeAt) EdgeAddress(_ context.Context, name string) (netip.Addr, error) 
 // own device and an address no device has are not. The test runs as root,
 // so the verifier asks as its uid for tailscaled (no root).
 func TestVerifierAsksTheRealTailnet(t *testing.T) {
-	r := newRig(t)
+	r := newTailnetRig(t)
 	r.pulled(settings.DefaultTailnetImage)
 	r.apply(r.allowAssignment([]ingress.Route{r.route("open.example.test")}))
 	keys := r.startHeadscale("box", "alice")
