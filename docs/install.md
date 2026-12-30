@@ -1954,9 +1954,25 @@ managed zone and gets its tunnel route and record, and in direct mode the box
 serves it when it points at the box. Adding, changing or removing a route
 reloads Caddy and recreates nothing.
 
-The program behind the route listens on the gateway's address (or on every
-address), and a firewall that drops incoming traffic by default needs the
-same rule for the route's port. Replace `<route_port>` with yours:
+Bind the program behind the route to sg-edge's gateway address, not to
+every address: one that listens on every address (`0.0.0.0`, or a port
+published the same way) is reachable on the box's own addresses with no list
+in front of it. The gateway is the IPv4 address this prints on the ingress
+node, and the subnet beside it is `<edge_subnet>` below:
+
+```sh
+sudo docker network inspect sg-edge --format '{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{"\n"}}{{end}}'
+```
+
+For example, with the default `10.254.254.1`, `python3 -m http.server 9100
+--bind 10.254.254.1`, or `listen 10.254.254.1:9100` in nginx. The address
+exists once sg-edge does, so start the program after SheerGlass (for a
+systemd unit, `After=docker.service`, and `Restart=on-failure` for the
+moments before sg-edge is made). Binding is not the whole guard: Linux
+answers for a local address on any interface, so a machine on the box's own
+network that routes `<edge_subnet>` through the box still reaches it. Keep a
+firewall that drops incoming traffic by default, with the same rule for the
+route's port as for the verifier's. Replace `<route_port>` with yours:
 
 ```sh
 # ufw
@@ -1977,6 +1993,16 @@ The list stands only in front of `sg-caddy`: a process on the host, or a
 container whose traffic the firewall lets reach the port another way, gets
 to the program without it. Keep the firewall's default to drop, with only
 this rule for the port.
+
+To check, from a machine off the box (not through the route's domain), try
+the port on each of the box's addresses; each must time out or be refused,
+and the domain must still answer as its list says:
+
+```sh
+nc -vz -w 5 <box address> <route_port>        # want: timed out, or refused
+curl -m 5 http://<box address>:<route_port>/  # want: no answer
+curl -sI https://backoffice.example.com/      # want: the list's answer (200 from an admitted address, else 403)
+```
 
 A route that can't be served answers 403 to every request, never lets one
 through, and `sheerglass status` and the app's page warn `route-closed` with
