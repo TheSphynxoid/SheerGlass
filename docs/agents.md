@@ -990,7 +990,7 @@ explicit yes (rule 4): a narrower list cuts off live users.
 ```sh
 sheerglass access show galerie                 # each exposed service: its entries, and whether they are the file's or the dashboard's; then each route
 sheerglass access show office backoffice       # one route: its domain, the host's port, its entries (the file's alone)
-sheerglass access show galerie web --json      # one service, as the API answers
+sheerglass access show galerie web --json      # one service, as the API answers (a route: as the app's `routes` entry)
 sheerglass access set galerie web --entry ips=203.0.113.0/24+2001:db8::/48 --entry token=PARTNER_GATE,header=X-Gate
                                                # shows the plan; asks, or changes nothing without a terminal
 sheerglass access set galerie web --entry ips=203.0.113.0/24 --yes
@@ -3557,9 +3557,9 @@ Flags:
   upgrade" in install.md).
   A SIGINT or SIGTERM while it compares ends it, `--accept-open` or not:
   it says "stopped by hand; nothing was changed" and exits non-zero.
-  Before that it names, for information (it refuses nothing), each service
-  or route the database put back serves nowhere (`It stops serving ...`:
-  apps, routes and domains made since the upgrade), and, below v0.21.0,
+  Before that it names, for information (it refuses nothing), each domain
+  served now that the database put back serves nothing on (`It stops serving
+  ...`: made or changed since the upgrade), and, below v0.21.0,
   that a box in direct mode no longer serves app domains itself; show the
   person those lines too. On a box no upgrade ran on it says `nothing to
   roll back`. A

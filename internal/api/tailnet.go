@@ -78,7 +78,7 @@ const tailnetLoginGrace = 5 * time.Minute
 
 // tailnetStopNote is what a save or a deploy that makes the pair anew says:
 // its one announced stop, of the tailnet routes alone.
-const tailnetStopNote = "the box's tailnet pair (sg-tailnet and sg-caddytailnet) is made anew: the routes served on the tailnet stop for about 10 seconds, while the new tailscaled starts (a minute when the routes of its network namespace can't be read at once); nothing else stops"
+const tailnetStopNote = "the box's tailnet pair (sg-tailnet and sg-caddytailnet) is made anew: a short stop for the routes served on the tailnet only, while the new tailscaled starts (longer when the routes of its network namespace can't be read at once), during which they refuse (403); this stop doesn't affect SheerGlass's public routes or apps"
 
 // tailnetGoneNote is what a deploy that takes the pair away says.
 func tailnetGoneNote(host string) string {
@@ -950,7 +950,7 @@ func pairChangeNotes(before, after string, withKey bool, snap *settings.Snapshot
 // tailnetJoinNote is what the deploy that brings the pair with its key
 // says: the key leaves sg-tailnet's config once the device has joined,
 // which is one more stop, of the tailnet routes alone.
-const tailnetJoinNote = "once the box's device has joined the tailnet, sg-tailnet is made again without its auth key, so that the key stays in its config no longer than needed: the routes served on the tailnet stop for about 10 seconds then, once; nothing else stops"
+const tailnetJoinNote = "once the box's device has joined the tailnet, sg-tailnet is made again without its auth key, so that the key stays in its config no longer than needed: a short stop then, once, for the routes served on the tailnet only, during which they refuse (403); SheerGlass's public routes and apps aren't affected"
 
 // tailnetKeptNote is what saving a key says while the device is joined.
 const tailnetKeptNote = "the box's tailnet device has joined, so the new key is not sent to it and nothing stops: a key is used only once the device must log in again, and only one saved after it said so (tailnet-needs-login)"

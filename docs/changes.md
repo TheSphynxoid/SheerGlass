@@ -15,16 +15,23 @@ release you know. The whole story of a release is in
   `expose.tailnet_dns` and an app's `routes` need `version: 2` at the top
   of `sheerglass.yaml`; a file that uses one without it is refused, naming
   the key. A file without them is read as before. A server older than
-  v0.21.0 refuses a version 2 file, naming the version. See "Who may reach a
-  service" in install.md.
+  v0.21.0 refuses a version 2 file, naming the version rather than a key it
+  does not know. See "Who may reach a service" in install.md.
+- Six migrations, 0035 to 0040, so a minor release: every upgrade copies the
+  database first, and a rollback puts that copy back.
+- Tokens and tailnet entries need the ingress node's agent at v0.21.0
+  (agents follow the server by themselves), and a tailnet entry Docker 28 or
+  later on that node. `ips` lists work with any agent.
 - Newly refused, before anything is stored: a list, `tailnet_dns` or
   `routes` without `version: 2`; a token whose secret is missing, shorter
   than 32 bytes, or a value no header can carry whole; a token or tailnet
   entry while the ingress node can't check it (its agent older than
   v0.21.0, no node key, the verifier's port clashing or its key unreadable);
   `routes` deployed by anyone but an operator, or outside the default
-  organisation; `secret set` of a secret a deployed list names as a token,
-  to such a value (exit 2, the deploy's words; the token keeps its value).
+  organisation; a tailnet entry while the box has no `tailnet.auth_key`, or
+  with `tailnet_dns: public` on a host in no managed Cloudflare zone; `secret
+  set` of a secret a deployed list names as a token, to such a value (exit 2,
+  the deploy's words; the token keeps its value).
 - A range with host bits (`203.0.113.10/24`) is refused offering both its
   one address (`/32`, IPv6 `/128`) and the whole range: ask which was meant,
   never take the wider.
@@ -34,10 +41,10 @@ release you know. The whole story of a release is in
 - `access show` and `sheerglass app` list an app's routes after its
   services (`route <name> ...`, in JSON the app's `routes`); `access set`
   on a route's name is refused: its list changes by the file alone.
-- `sheerglassd rollback` also names, for information, what the database it
-  puts back serves nowhere (`It stops serving ...`), and below v0.21.0 that
-  direct mode no longer serves app domains; on a box no upgrade ran on it
-  says `nothing to roll back`.
+- `sheerglassd rollback` also names, for information, the domains that the
+  database it puts back serves nothing on (`It stops serving ...`), and
+  below v0.21.0 that direct mode no longer serves app domains; on a box no
+  upgrade ran on it says `nothing to roll back`.
 - `sheerglass docs example-spec` is a version 2 example with lists; the
   larger Galerie spec is `sheerglass docs example-takeover`.
 - A rollback below v0.21.0 (to v0.20.6, or v0.20.5) opens what the lists
@@ -142,8 +149,9 @@ release you know. The whole story of a release is in
   pair has no network of its own: it is on sg-edge and the routes' app
   networks, so no app's pin is refused for it. The key is in sg-tailnet's
   config until the device first joins; then sg-tailnet is made again
-  without it (the tailnet's routes stop for about 10 seconds, once, as the
-  deploy that brings the pair says). A key saved while the device is joined
+  without it (a short stop for the tailnet's routes only, once, during
+  which they refuse (403), as the deploy that brings the pair says; public
+  routes and apps aren't affected). A key saved while the device is joined
   is not sent: save one after `tailnet-needs-login`. The pair's state is a
   volume of its control server's (`sg-tailnetstate-<hash>`): changing
   `tailnet.control_url` once the device joined needs a new key in the same

@@ -1896,11 +1896,16 @@ ingress node can't check tokens, `access-unreadable` a stored list that can't
 be read, `route-closed` a route that can't be served (each with a word in
 parentheses; see docs/agents.md's table of warnings). None of them names a
 caller. The address SheerGlass saw for a refused request is in the edge's
-access log, the output of `sg-caddy` on the ingress node, which an operator
-reads there (it is no app's log, so `sheerglass logs` doesn't show it):
+access log of the edge that refused it, on the ingress node: the output of
+`sg-caddy` for a request on the public side (the tunnel or direct mode),
+and of `sg-caddytailnet` for one that came over the tailnet. An operator
+reads it there (it is no app's log, so `sheerglass logs` doesn't show it):
 
 ```sh
+# the public side: the tunnel, or direct mode
 sudo docker logs --since 15m sg-caddy 2>&1 | grep '"status":403' | grep '"host":"admin.example.com"'
+# the tailnet
+sudo docker logs --since 15m sg-caddytailnet 2>&1 | grep '"status":403' | grep '"host":"admin.example.com"'
 ```
 
 Each line's `client_ip` is the address the list was matched against (the
@@ -2209,7 +2214,8 @@ minute) it is on `tailscale up`'s command line, which any user of the host
 can read: that is why it must be single use. Once the node reports it joined
 (a report of the device running on the control server `tailnet.control_url`
 names, from an assignment that carried the key), `sg-tailnet` is made again
-without it, which stops the tailnet's routes for about 10 seconds, once (the
+without it: a short stop for the tailnet's routes only, once, during which they
+refuse (403); SheerGlass's public routes and apps aren't affected (the
 deploy or the save that sends a key says so). Until then the server asks the
 node for a report at each of its polls, so that happens within about 30
 seconds (one poll) of the device running.
@@ -2232,7 +2238,7 @@ empty state volume of the new server's (never the old server's state), and
 from the save until the device has joined the new server the routes on the
 tailnet answer 403, so that the old tailnet's devices keep no access;
 `sheerglass status` says `tailnet-server-changed` meanwhile. Once it has
-joined, the key leaves its config (a stop of about 10 seconds) and the old server's
+joined, the key leaves its config (a short stop, as above) and the old server's
 state volume is removed from the node. The old device stays in the old
 server's admin: delete it there. If the node
 can't run the pair later (its agent rolled back, the key can't be read),
@@ -2377,15 +2383,15 @@ devices that need the tailnet's services.
 
 **Stops and changes.** Every start or recreate of `sg-tailnet` (a new
 `tailnet.image`, a restart by hand or by Docker's policy) makes
-`sg-caddytailnet` again: the tailnet's routes stop for tailscaled's start
-(from its saved state) and Caddy's, about 10 seconds plus Docker's create
-time (a trial with Headscale measured 7 to 10), and answer 403 meanwhile;
-nothing else is touched. A save that makes the pair anew while it runs (`tailnet.image`,
-`tailnet.control_url` with its new key, `tailnet.hostname`,
-`ingress.caddy_image`, or `public.dns01` and its token where they cover the
-tailnet's names) says so: the tailnet's routes stop for about 10 seconds, or a
-minute when the routes of the pair's network namespace can't be read at
-once, and nothing else does. When no route needs the tailnet any more, the
+`sg-caddytailnet` again: a short stop for the tailnet's routes only, while
+tailscaled (from its saved state) and Caddy start, during which they refuse
+(403). SheerGlass's public routes and apps aren't affected. A save that
+makes the pair anew while it runs (`tailnet.image`, `tailnet.control_url`
+with its new key, `tailnet.hostname`, `ingress.caddy_image`, or
+`public.dns01` and its token where they cover the tailnet's names) says so:
+the same short stop, longer when the routes of the pair's network namespace
+can't be read at once. A new `ingress.caddy_image` also restarts the other
+Caddies, the public routes' among them. When no route needs the tailnet any more, the
 pair is removed and its volumes stay; its device stays in your tailnet until
 you delete it there. "Removing SheerGlass from a box" names what to remove.
 
@@ -3409,11 +3415,11 @@ refused: the rollback would open 1 service that a list closes now (named above);
 ```
 
 A rollback past v0.21.0 opens every list, as the release before has none: a
-service on the tailnet alone counts too. A service or route the database put
-back doesn't have, by app or by domain, is not counted: it stops being
-served, and the look names each such one under its own line, `It stops
-serving N services and routes ...` (an app, a route or a domain made since
-the upgrade), for information: that alone refuses nothing. A rollback below
+service on the tailnet alone counts too. A domain that the database put back
+serves nothing on is no opening: it stops being served, and the look names
+each such one, with the service or route on it now, under its own line, `It
+stops serving N domains ...` (an app, a service, a route or a domain made or
+changed since the upgrade), for information: that alone refuses nothing. A rollback below
 v0.21.0 also says that a box in direct mode no longer serves app domains
 itself. When either copy can't be made or read (a key that doesn't fit, a
 damaged backup, no room for the copies, an app whose spec can't be read,
@@ -4789,7 +4795,8 @@ release with migrations. What to know:
   Caddy and of the verifier's table, never a container made again, with one
   exception: the first tailnet entry starts the tailnet pair, whose
   `sg-tailnet` is made again once without its key after it joined (the
-  tailnet's routes stop for about 10 seconds, as the deploy says), and the last
+  short stop for the tailnet's routes only, during which they refuse (403),
+  as the deploy says; public routes and apps aren't affected), and the last
   one removes the pair ("The tailnet").
 - **Specs stay valid.** A `sheerglass.yaml` without `version` is version 1,
   as before. Only a file that uses `allow`, `routes` or `tailnet_dns` says
@@ -4831,8 +4838,8 @@ release with migrations. What to know:
   service that must stay closed, or don't roll back.
   `sheerglassd rollback` checks this before it changes anything (see
   "Rolling back an upgrade"): it names each service it would open and
-  refuses without `--accept-open`, and names, for information, what it
-  stops serving (apps, routes and domains made since) and that direct mode
+  refuses without `--accept-open`, and names, for information, the domains
+  it stops serving (made or changed since the upgrade) and that direct mode
   no longer serves app domains.
 - **An agent rolled back below v0.21.0 keeps the tailnet pair as it runs.**
   It starts from the assignment it kept, pair included, and does not know
@@ -6144,7 +6151,7 @@ Example: `https://headscale.example.net`
 
 Tailnet image. Type: string. Default: `"tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"`. Scope: server. Applies: recompose.
 
-The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. Changing it restarts that node, which stops the tailnet's routes for about 10 seconds.
+The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. Changing it restarts that node: a short stop for the tailnet's routes only, during which they refuse (403); SheerGlass's public routes and apps aren't affected.
 
 System setting: an operator saves it.
 

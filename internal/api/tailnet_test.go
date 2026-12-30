@@ -287,14 +287,14 @@ func TestTailnetPairRemovedKeepsState(t *testing.T) {
 }
 
 // A change of what the pair is made from, while it runs, says its one
-// stop: the tailnet's routes, for about 10 seconds; nothing else is made anew.
+// stop: the tailnet's routes, for a short while; nothing else is made anew.
 // While it does not run, the same save says nothing of it.
 func TestTailnetImageChangeSaysItStops(t *testing.T) {
 	ctx := context.Background()
 	f, _, _ := tailnetBox(t)
 	svc := f.srv.Service()
 	res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.image": "tailscale/tailscale:v1.90.1"}), false)
-	if err != nil || saysPart(res.Warnings, "about 10 seconds") {
+	if err != nil || saysPart(res.Warnings, "short stop") {
 		t.Fatalf("no pair: %+v, %v", res.Warnings, err)
 	}
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
@@ -694,7 +694,7 @@ func TestTailnetKeyOnlyUntilTheFirstJoin(t *testing.T) {
 	if has, h := pairHasKey(t, f); has || h != joinedHash {
 		t.Error("a new key, the device joined, made sg-tailnet again")
 	}
-	if saysPart(r2.Warnings, "about 10 seconds") || !saysPart(r2.Warnings, "a key is used only once the device must log in again") {
+	if saysPart(r2.Warnings, "short stop") || !saysPart(r2.Warnings, "a key is used only once the device must log in again") {
 		t.Errorf("the save says %q", r2.Warnings)
 	}
 	// The device lost its state: still no key, until a person saves one.
@@ -735,7 +735,7 @@ func TestTailnetSaveSaysWhatItDoes(t *testing.T) {
 		t.Fatal("joined, the key stays")
 	}
 	res := deployAs(t, f, org, "wiki", tailnetOnly("wiki", "wiki.example.net", ""), nil)
-	if saysPart(res.Warnings, "about 10 seconds") {
+	if saysPart(res.Warnings, "short stop") {
 		t.Errorf("a second app on the tailnet says the pair stops: %q", res.Warnings)
 	}
 	type step struct {
@@ -1220,8 +1220,14 @@ func TestTailnetOtherServerIsSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saysPart(res.Warnings, "403") || !saysPart(res.Warnings, "starts anew on the new control server") {
+	if !saysPart(res.Warnings, "starts anew on the new control server") {
 		t.Errorf("the change before any join says %q", res.Warnings)
+	}
+	for _, w := range res.Warnings {
+		// The pair's own stops say 403; nothing else may claim it.
+		if w != tailnetStopNote && w != tailnetJoinNote && strings.Contains(w, "403") {
+			t.Errorf("the change before any join claims 403: %q", w)
+		}
 	}
 	for _, server := range []string{ingress.TailnetServer(""), ""} {
 		g := tailnetReportAt(t, f)

@@ -2668,10 +2668,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   this belongs to the no-downtime design's "every plan names its stops", so
   a person's deploy shows its plan (what it stops, closes and opens) and
   asks before it changes anything.
-- **Refused callers are seen only in `sg-caddy`'s output.** A person who
+- **Refused callers are seen only in the edge's output.** A person who
   is told "we get 403" can't learn from the CLI or the UI what address
   SheerGlass saw: `sheerglass logs` reads apps only, and the edge's access
-  log is on the ingress node (`sudo docker logs sg-caddy`, install.md's
+  log is on the ingress node (`sudo docker logs sg-caddy`, or
+  `sg-caddytailnet` for requests over the tailnet, install.md's
   "What a refused request gets"). Fix: a view of an app's refused requests
   (time, host, the address matched, which kind of entry was missing),
   reachable by whoever may read the app's access, in the CLI and on the

@@ -441,7 +441,8 @@ var registry = []Entry{
 		Key: "tailnet.image", Title: "Tailnet image", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "string", Default: DefaultTailnetImage, Example: DefaultTailnetImage,
 		Explain: "The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. " +
-			"Changing it restarts that node, which stops the tailnet's routes for about 10 seconds.",
+			"Changing it restarts that node: a short stop for the tailnet's routes only, during which they refuse (403); " +
+			"SheerGlass's public routes and apps aren't affected.",
 	}, "", validImage, func(s *Snapshot, v string) { s.Tailnet.Image = v }),
 	def(Entry{
 		Key: "tailnet.hostname", Title: "Tailnet host name", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
