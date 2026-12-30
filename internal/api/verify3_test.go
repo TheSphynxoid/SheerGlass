@@ -56,16 +56,14 @@ func TestClosedGateStaysClosedOnceItsRecordOpens(t *testing.T) {
 	wantGateWord(t, f, "gate", GateClosedUntilDeploy)
 }
 
-// A token the deployed list names and the gate no longer admits (a value
-// that can be no token) is said in status, on the app and the node.
+// A token the deployed list names and the gate no longer admits (its
+// secret deleted) is said in status, on the app and the node.
 func TestTokenNotAdmittedIsSaid(t *testing.T) {
 	f, _ := gateBox(t, nil)
 	ctx := context.Background()
 	const domain = "gate.example.test"
 	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
-	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", "sh0rt"); err != nil {
-		t.Fatal(err)
-	}
+	deleteSecretNow(t, f, "gate", "GATE")
 	st, err := f.srv.Service().Status(ctx, OwnerActor(org, SourceCLI))
 	if err != nil {
 		t.Fatal(err)

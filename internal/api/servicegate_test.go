@@ -78,9 +78,7 @@ func TestServiceGateWordsArePerService(t *testing.T) {
 	if got := gatesOf(t, f); len(got) != 0 {
 		t.Fatalf("gate words with every token admitted: %v", got)
 	}
-	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", "sh0rt"); err != nil {
-		t.Fatal(err)
-	}
+	deleteSecretNow(t, f, "gate", "GATE")
 	if got := gatesOf(t, f); len(got) != 1 || got["admin"] != GateTokenNotAdmitted {
 		t.Errorf("GATE not admitted: gate words %v, want admin alone with %s", got, GateTokenNotAdmitted)
 	}

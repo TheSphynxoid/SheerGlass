@@ -1008,7 +1008,10 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   by commas, one `--entry` each; any one entry
   admits a request, and an entry admits only a request that meets all its
   conditions. `token=` names a secret of the app, never its value: set the
-  value with `sheerglass secret set` first (at least 32 bytes). The client
+  value with `sheerglass secret set` first (at least 32 bytes; once a
+  deployed list names it, a shorter value, or one with a comma, a control
+  character or a space or tab at an end, is refused (exit 2), as a deploy
+  refuses it, and the old value stays). The client
   sends it as `Authorization: Bearer <value>`, or as the whole value of the
   header `header=` names. `tailnet` (a bare word) admits only devices of
   the box's own tailnet, its `ips=` then matched against the device's

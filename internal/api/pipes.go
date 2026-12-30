@@ -325,6 +325,9 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		if gate, err = s.regate(ctx, tx, in, app, name, &value); err != nil {
 			return err
 		}
+		if err := gate.valueRefused(name, value); err != nil {
+			return err
+		}
 		if err := in.FinishHold(ctx, id); err != nil {
 			return err
 		}

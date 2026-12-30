@@ -1813,7 +1813,9 @@ and only with the token. More about tokens:
   missing, shorter than 32 bytes, holds a comma, a control character or a
   space or tab at either end, or when the ingress node can't check tokens.
   The refusal names the entry by its place and the secret by its name, never
-  its value.
+  its value. `sheerglass secret set` (and a filled request) on a secret a
+  deployed list names as a token refuses such a value the same way, in the
+  same words: nothing is stored, and the token keeps the value it had.
 
 **What a refused request gets.** `403 Forbidden` from Caddy, whatever the
 reason: no entry fits, a wrong or missing token, or a gate that can't decide

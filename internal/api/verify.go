@@ -1117,6 +1117,21 @@ type gateOutcome struct {
 	damaged, specUnread bool
 	nodes               []string
 	paths               []string
+	places              []string // the lists' places, as a deploy names them
+}
+
+// valueRefused is the refusal of a set of name to value when a list of the
+// app names it and value can be no gate token, in a deploy's words
+// (tokenValueRefusal); nil otherwise. Returned inside the set's
+// transaction, it stores nothing: the token keeps its value.
+func (o gateOutcome) valueRefused(name, value string) error {
+	if len(o.places) == 0 {
+		return nil
+	}
+	if msg := tokenValueRefusal(o.places[0], name, value); msg != "" {
+		return serviceErr(KindInvalid, "%s; nothing was stored, so %s keeps its value", msg, name)
+	}
+	return nil
 }
 
 // notice is what a set of the secret name of app says of o: what
@@ -1205,6 +1220,7 @@ func (s *Service) regate(ctx context.Context, tx *store.Store, in *store.Scoped,
 	if sp != nil {
 		for _, g := range gateUses(sp, name) {
 			o.paths = append(o.paths, g.path())
+			o.places = append(o.places, g.place())
 		}
 	}
 	rows, err := appFragmentRows(ctx, in, app)

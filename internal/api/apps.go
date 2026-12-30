@@ -1799,8 +1799,10 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 		if err := s.vault.Set(ctx, txs, app, name, value, a.Name); err != nil {
 			return err
 		}
-		gate, err = s.regate(ctx, tx, txs, app, name, &value)
-		return err
+		if gate, err = s.regate(ctx, tx, txs, app, name, &value); err != nil {
+			return err
+		}
+		return gate.valueRefused(name, value)
 	})
 	if err != nil {
 		return "", err

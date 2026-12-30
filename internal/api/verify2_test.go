@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -62,9 +64,9 @@ func TestTokenSetRacingTheFirstGatingDeploy(t *testing.T) {
 	}
 }
 
-// What the set says is what it did: a value that can be no token is not
-// admitted, saying why; a set after a delete admits the token again, as
-// the deployed list names it.
+// What the set says is what it did: a value that can be no token is
+// refused, as a deploy refuses it, and the token keeps its value; a set
+// after a delete admits the token again, as the deployed list names it.
 func TestTokenSetSaysWhatItDid(t *testing.T) {
 	f, k := gateBox(t, nil)
 	ctx := context.Background()
@@ -72,16 +74,26 @@ func TestTokenSetSaysWhatItDid(t *testing.T) {
 	deployAs(t, f, org, "gate", gatedSpec("gate", domain), nil)
 	svc := f.srv.Service()
 	own := OwnerActor(org, SourceCLI)
-	notice, err := svc.SetSecret(ctx, own, "gate", "GATE", "sh0rt")
-	if err != nil {
-		t.Fatal(err)
+	before := bearerEntries(t, f, domain)
+	for _, v := range []string{"sh0rt", strings.Repeat("a", 40) + ",b"} {
+		_, err := svc.SetSecret(ctx, own, "gate", "GATE", v)
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Kind != KindInvalid || !strings.Contains(se.Message, `service "web": expose.allow names the secret GATE`) ||
+			strings.Contains(se.Message, v) {
+			t.Errorf("a value that can be no token: %v", err)
+		}
+		if got, err := f.vault.Resolve(ctx, allApps(f.st, org), "gate", "GATE"); err != nil || got != gateValue {
+			t.Errorf("the token's value after a refused set: %v", err)
+		}
+		if es := bearerEntries(t, f, domain); fmt.Sprint(es) != fmt.Sprint(before) {
+			t.Errorf("a refused set changed the entries: %+v, were %+v", es, before)
+		}
 	}
-	if !strings.Contains(notice, "does not admit it") || !strings.Contains(notice, "too short") || strings.Contains(notice, "admits the new value") {
-		t.Errorf("a short value's notice %q", notice)
+	if _, err := svc.SetSecret(ctx, own, "gate", "GATE", "sh0rt"); err == nil || !strings.Contains(err.Error(), "which is 5 bytes; a gate token needs 32 or more") {
+		t.Errorf("a short value: %v", err)
 	}
-	if es := bearerEntries(t, f, domain); len(es) != 0 {
-		t.Errorf("a short value left entries %+v", es)
-	}
+	var notice string
+	var err error
 	p, err := svc.PlanDeleteSecret(ctx, own, "gate", "GATE")
 	if err != nil {
 		t.Fatal(err)

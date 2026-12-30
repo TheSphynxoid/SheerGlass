@@ -659,13 +659,27 @@ func TestTokenSetReplacesTheOldAtOnce(t *testing.T) {
 	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
 		t.Error("a compose for another reason took the old MAC back")
 	}
-	// A value that can't be a token leaves the entry out: refused.
-	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", "sh0rt"); err != nil {
+	// A value that can't be a token is refused, and the entry keeps the
+	// value it had.
+	if _, err := f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "gate", "GATE", "sh0rt"); kindOf(err) != KindInvalid {
+		t.Errorf("a value too short to be a token: %v", err)
+	}
+	if got := gateMAC(t, f, domain); got != macOf(key, routeKey(t, f, org, "gate", domain), "Authorization", next) {
+		t.Error("a refused set changed the token's MAC")
+	}
+}
+
+// deleteSecretNow deletes app's secret name as its owner, by its plan.
+func deleteSecretNow(t *testing.T, f *fixture, app, name string) {
+	t.Helper()
+	ctx := context.Background()
+	svc := f.srv.Service()
+	p, err := svc.PlanDeleteSecret(ctx, OwnerActor(org, SourceCLI), app, name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ = nodeAssignment(t, f, f.nodeID)
-	if slices.ContainsFunc(onNode(a.Verify, domain), func(e model.VerifyEntry) bool { return e.Header == "Authorization" }) {
-		t.Error("a token too short to be one is still admitted by some MAC")
+	if _, err := svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), app, name, p.Digest); err != nil {
+		t.Fatal(err)
 	}
 }
 
