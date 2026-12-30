@@ -3380,7 +3380,11 @@ refused: the rollback would open 1 service that a list closes now (named above);
 A rollback past v0.21.0 opens every list, as the release before has none: a
 service on the tailnet alone counts too. A service or route the database put
 back doesn't have, by app or by domain, is not counted: it stops being
-served. When either copy can't be made or read (a key that doesn't fit, a
+served, and the look names each such one under its own line, `It stops
+serving N services and routes ...` (an app, a route or a domain made since
+the upgrade), for information: that alone refuses nothing. A rollback below
+v0.21.0 also says that a box in direct mode no longer serves app domains
+itself. When either copy can't be made or read (a key that doesn't fit, a
 damaged backup, no room for the copies, an app whose spec can't be read,
 the 5 minutes below run out), it is refused too, saying which and why.
 `--accept-open` (`sheerglass rollback --ssh ... --accept-open`, or `sudo
@@ -3393,7 +3397,7 @@ and goes on. `sheerglass rollback --ssh ... --yes` runs it in the unit
 reach; to call it off while the copies are compared, run `sudo systemctl
 stop sheerglass-upgrade` on the box (a SIGTERM). Without `--yes`, `sheerglassd rollback` names them and exits
 with the refusal, so `sheerglass rollback` asks nothing. Nothing found says
-nothing. The copies are made in root's working folder; SQLite's temporary
+nothing. On a box no upgrade ran on, it says `nothing to roll back`. The copies are made in root's working folder; SQLite's temporary
 files, for the copies and the rollback after them, go to the state folder,
 deleted as they are opened.
 
@@ -4784,7 +4788,11 @@ release with migrations. What to know:
   or a save that recomposes it). From then on each service is served as
   that database says: one that got a list since the upgrade is open to
   everybody, a route to the host is gone, and a service on the tailnet
-  alone is gone, or public again if it was public before the upgrade. While
+  alone is gone, or public again if it was public before the upgrade. In
+  direct mode the box stops serving app domains itself (`sg-caddypublic`
+  answers them no more): each is reached through the tunnel alone, as before
+  v0.21.0, so a domain that points at the box gets no answer until it points
+  at the tunnel again. While
   the ingress node's agent is back below v0.21.0 before that, a request
   with a token gets 403 (there is no verifier), and `ips` entries still
   admit. Only what the app checks itself (its own sign-in) holds through a
@@ -4792,7 +4800,9 @@ release with migrations. What to know:
   service that must stay closed, or don't roll back.
   `sheerglassd rollback` checks this before it changes anything (see
   "Rolling back an upgrade"): it names each service it would open and
-  refuses without `--accept-open`.
+  refuses without `--accept-open`, and names, for information, what it
+  stops serving (apps, routes and domains made since) and that direct mode
+  no longer serves app domains.
 - **An agent rolled back below v0.21.0 keeps the tailnet pair as it runs.**
   It starts from the assignment it kept, pair included, and does not know
   the pair's `network_of`, `sysctls`, `gateway_network` and `cap_drop_all`.

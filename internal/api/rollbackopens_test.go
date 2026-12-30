@@ -148,3 +148,35 @@ func TestRollbackOpensFollowsAMovedAppAndADomain(t *testing.T) {
 		t.Errorf("a domain galerie served before: opens %+v, want shop's web, galerie's then", got)
 	}
 }
+
+// What the database put back serves nowhere: a service (or route) served
+// now whose app the old database lacks, and whose domain it serves nothing
+// on, is named as stopped, with or without a list; one it serves is not.
+func TestRollbackStopsNamesWhatIsNoLongerServed(t *testing.T) {
+	ctx := context.Background()
+	b := newReleaseBox(t, "v0_20_5")
+	back, _, _ := openRelease(t, "v0_20_5", nil)
+	b.start(t)
+	owner := OwnerActor(org, SourceCLI)
+	if _, err := b.svc.Deploy(ctx, owner, "office", DeployRequest{Spec: exposedSpec("office", "office.example.test")}); err != nil {
+		t.Fatal(err)
+	}
+	look, err := RollbackCompare(ctx, b.st, back)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(look.Stops) != 1 || look.Stops[0].App != "office" || look.Stops[0].Service != "web" || look.Stops[0].Domain != "office.example.test" || look.Stops[0].Org == "" {
+		t.Fatalf("an app made since the upgrade: stops %+v, want office's web", look.Stops)
+	}
+	if len(look.Opens) != 0 {
+		t.Errorf("an app with no list opens %+v", look.Opens)
+	}
+	// A list on it is no opening (nothing serves it after), and it is still
+	// stopped.
+	if _, err := b.svc.Deploy(ctx, owner, "office", DeployRequest{Spec: ipsSpec("office", "office.example.test")}); err != nil {
+		t.Fatal(err)
+	}
+	if look, err = RollbackCompare(ctx, b.st, back); err != nil || len(look.Opens) != 0 || len(look.Stops) != 1 {
+		t.Errorf("with a list: %+v, %v", look, err)
+	}
+}

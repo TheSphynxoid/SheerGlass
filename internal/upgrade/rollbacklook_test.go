@@ -195,3 +195,16 @@ func TestRollbackLookStoppedByHand(t *testing.T) {
 		t.Errorf("a look that could not decide: %v", err)
 	}
 }
+
+// A box that was never upgraded has no backups folder: a rollback says
+// there is nothing to roll back, not the system's file error.
+func TestRollbackOnAFreshBoxSaysNothingToRollBack(t *testing.T) {
+	b := newBox(t)
+	_, err := b.upgrader(true, true).PlanRollback("", true, true)
+	if err == nil || !errors.Is(err, ErrNothingToRollBack) || strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "cannot find") {
+		t.Fatalf("a fresh box: %v", err)
+	}
+	if !strings.Contains(err.Error(), "nothing to roll back") {
+		t.Errorf("a fresh box: %v", err)
+	}
+}

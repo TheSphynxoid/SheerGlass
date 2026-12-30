@@ -21,6 +21,22 @@ type Opening struct {
 	ThenOrg, ThenApp, ThenService, ThenDomain string
 }
 
+// Stopping is a service, or a route to the ingress host, served now that
+// the database a rollback puts back serves nowhere: its app is not there
+// (made since the upgrade) and nothing there answers on its domain. Names
+// alone.
+type Stopping struct {
+	Org, App, Service, Domain string // as Opening's
+}
+
+// RollbackLook is what a rollback changes of who is served: what it opens
+// (Opens, which refuse it without --accept-open) and what it stops serving
+// (Stops, said for information).
+type RollbackLook struct {
+	Opens []Opening
+	Stops []Stopping
+}
+
 // servedKey is one exposed service or route of an app, by the app's id
 // alone (apps.id, kept by a rename and a move), so that an app renamed or
 // moved since the backup still compares.
@@ -45,13 +61,23 @@ var errRollbackUndecided = errors.New("who may reach some service can't be told"
 // whose stored spec or overrides can't be read or applied, in either, is an
 // error naming the app (never what was read).
 func RollbackOpens(ctx context.Context, now, back *store.Store) ([]Opening, error) {
+	look, err := RollbackCompare(ctx, now, back)
+	return look.Opens, err
+}
+
+// RollbackCompare is RollbackOpens's openings, and what the database put
+// back serves nowhere (Stops): every service and route served now, with a
+// list or not, of which back has neither the app's (by its id) nor anything
+// on its domain, sorted as read.
+func RollbackCompare(ctx context.Context, now, back *store.Store) (RollbackLook, error) {
+	var look RollbackLook
 	nowServed, order, err := servedLists(ctx, now)
 	if err != nil {
-		return nil, fmt.Errorf("the database now: %w", err)
+		return look, fmt.Errorf("the database now: %w", err)
 	}
 	backServed, backOrder, err := servedLists(ctx, back)
 	if err != nil {
-		return nil, fmt.Errorf("the database the rollback puts back: %w", err)
+		return look, fmt.Errorf("the database the rollback puts back: %w", err)
 	}
 	onDomain := map[string][]servedKey{}
 	for _, k := range backOrder {
@@ -61,6 +87,10 @@ func RollbackOpens(ctx context.Context, now, back *store.Store) ([]Opening, erro
 	var out []Opening
 	for _, k := range order {
 		n := nowServed[k]
+		_, kept := backServed[k]
+		if !kept && len(onDomain[n.domain]) == 0 {
+			look.Stops = append(look.Stops, Stopping{Org: n.org, App: n.app, Service: n.service, Domain: n.domain})
+		}
 		if n.list == nil {
 			continue
 		}
@@ -83,7 +113,8 @@ func RollbackOpens(ctx context.Context, now, back *store.Store) ([]Opening, erro
 			break
 		}
 	}
-	return out, nil
+	look.Opens = out
+	return look, nil
 }
 
 // servedLists is who may reach each exposed service and route of every app

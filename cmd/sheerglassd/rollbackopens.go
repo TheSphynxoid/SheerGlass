@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -18,11 +20,20 @@ import (
 // it can't be told, and accept (--accept-open) is false; and always when
 // the look was stopped by hand (upgrade.ErrRollbackStopped). Nothing found, or a
 // plan that puts no database back, says nothing and refuses nothing.
-func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, opensOf func() ([]api.Opening, error)) error {
+//
+// Before that, for information: a server rolled back below v0.21.0 no
+// longer serves app domains itself in direct mode; and what the database it
+// puts back serves nowhere (an app, a route or a domain made since), which
+// stops being served.
+func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, lookOf func() (api.RollbackLook, error)) error {
+	if rp.Server && semver.IsValid(rp.From) && semver.Compare(rp.From, "v0.21.0") < 0 {
+		fmt.Fprintf(out, "Below v0.21.0 a box in direct mode no longer serves app domains itself: once the ingress node takes an assignment from the rolled-back server, each app domain is reached through the tunnel alone, as %s does it.\n", rp.From)
+	}
 	if !rp.Server || rp.Time.IsZero() {
 		return nil
 	}
-	opens, err := opensOf()
+	look, err := lookOf()
+	opens := look.Opens
 	if errors.Is(err, upgrade.ErrRollbackStopped) {
 		// The person called it off: no flag goes past that.
 		fmt.Fprintln(out, "The look was stopped by hand. Nothing was changed.")
@@ -36,6 +47,13 @@ func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, op
 		}
 		return fmt.Errorf("refused: which services the rollback would open can't be told (%v); "+
 			"run it again with --accept-open to roll back all the same", err)
+	}
+	if len(look.Stops) > 0 {
+		fmt.Fprintf(out, "It stops serving %d %s, once the ingress node takes an assignment from the rolled-back server: the database it puts back has no such app and serves nothing on the domain (they were made since the upgrade, and are lost with it):\n",
+			len(look.Stops), plural(len(look.Stops), "service or route", "services and routes"))
+		for _, st := range look.Stops {
+			fmt.Fprintf(out, "  app %q of organisation %q: service %q on %q\n", st.App, st.Org, st.Service, st.Domain)
+		}
 	}
 	if len(opens) == 0 {
 		return nil
@@ -54,17 +72,18 @@ func rollbackOpensCheck(out io.Writer, rp *upgrade.RollbackPlan, accept bool, op
 		len(opens), plural(len(opens), "service", "services"))
 }
 
-// rollbackOpens is what rp's rollback opens: api.RollbackOpens over copies
-// of the database now and of the one it puts back.
-func rollbackOpens(u *upgrade.Upgrader, rp *upgrade.RollbackPlan) func() ([]api.Opening, error) {
-	return func() ([]api.Opening, error) {
-		var opens []api.Opening
+// rollbackOpens is what rp's rollback opens and stops serving:
+// api.RollbackCompare over copies of the database now and of the one it
+// puts back.
+func rollbackOpens(u *upgrade.Upgrader, rp *upgrade.RollbackPlan) func() (api.RollbackLook, error) {
+	return func() (api.RollbackLook, error) {
+		var look api.RollbackLook
 		err := u.RollbackDatabases(context.Background(), rp, func(ctx context.Context, now, back *store.Store) error {
 			var err error
-			opens, err = api.RollbackOpens(ctx, now, back)
+			look, err = api.RollbackCompare(ctx, now, back)
 			return err
 		})
-		return opens, err
+		return look, err
 	}
 }
 

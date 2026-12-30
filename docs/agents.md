@@ -3553,7 +3553,13 @@ Flags:
   pass it only when they say to roll back all the same ("Rolling back an
   upgrade" in install.md).
   A SIGINT or SIGTERM while it compares ends it, `--accept-open` or not:
-  it says "stopped by hand; nothing was changed" and exits non-zero. A
+  it says "stopped by hand; nothing was changed" and exits non-zero.
+  Before that it names, for information (it refuses nothing), each service
+  or route the database put back serves nowhere (`It stops serving ...`:
+  apps, routes and domains made since the upgrade), and, below v0.21.0,
+  that a box in direct mode no longer serves app domains itself; show the
+  person those lines too. On a box no upgrade ran on it says `nothing to
+  roll back`. A
   closed session does not stop it, and `sheerglass rollback --ssh` runs it
   in `sheerglass-upgrade` on the box, which a Ctrl-C on your side doesn't reach:
   `sudo systemctl stop sheerglass-upgrade` on the box does.

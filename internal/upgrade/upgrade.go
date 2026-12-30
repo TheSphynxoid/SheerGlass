@@ -45,6 +45,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1727,6 +1728,10 @@ func (u *Upgrader) swapAgent(ctx context.Context, p *plan, m *manifest) error {
 }
 
 // RollbackPlan describes what Rollback would do.
+// ErrNothingToRollBack is a box with no upgrade to roll back: none ran, or
+// every one was rolled back.
+var ErrNothingToRollBack = errors.New("nothing to roll back")
+
 type RollbackPlan struct {
 	Dir           string    // the backup directory
 	Time          time.Time // the database's snapshot time: later writes are lost (zero: no database restore)
@@ -1755,6 +1760,10 @@ func (u *Upgrader) PlanRollback(dir string, server, agent bool) (*RollbackPlan, 
 	}
 	if dir == "" {
 		ents, err := os.ReadDir(u.Paths.Backups)
+		if errors.Is(err, fs.ErrNotExist) {
+			// No upgrade ever ran here: it made the folder.
+			return nil, fmt.Errorf("%w: no upgrade ran on this box, so %s holds no backup", ErrNothingToRollBack, u.Paths.Backups)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1777,7 +1786,7 @@ func (u *Upgrader) PlanRollback(dir string, server, agent bool) (*RollbackPlan, 
 			dir = newest(func(m *manifest) bool { return needsRollback(m.Agent) })
 		}
 		if dir == "" {
-			return nil, fmt.Errorf("no backup in %s has an upgrade to roll back", u.Paths.Backups)
+			return nil, fmt.Errorf("%w: no backup in %s has an upgrade to roll back", ErrNothingToRollBack, u.Paths.Backups)
 		}
 	}
 	m, err := readManifest(dir)
