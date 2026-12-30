@@ -65,6 +65,20 @@ func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.
 	if len(p.Domains) > 0 {
 		p.DomainForm.Service = p.Domains[0].Service
 	}
+	p.Routes = routeRows(d.Routes)
+}
+
+// routeRows are the app's routes as the Domains page lists them: each one's
+// list in accessCell's form, its gate's word with it.
+func routeRows(rs []api.RouteAccess) []pages.RouteRow {
+	var out []pages.RouteRow
+	for _, r := range rs {
+		row := accessRow(api.ExposedDomain{Service: r.Route, Domain: r.Domain, FileDomain: r.Domain,
+			Access: api.ServiceAccess{Service: r.Route, Domain: r.Domain, Everybody: r.Everybody, Allow: r.Allow,
+				FileEverybody: r.Everybody, FileAllow: r.Allow, Gate: r.Gate}})
+		out = append(out, pages.RouteRow{Route: r.Route, Host: r.Domain, Port: r.Port, Access: row})
+	}
+	return out
 }
 
 // managedZones are the names of the managed zones (cloudflare.zones) and

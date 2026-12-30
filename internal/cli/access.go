@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,20 +60,39 @@ func (c *CLI) accessShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The routes are on the app's page (its JSON's routes): with --json,
+	// only the services, as the API's access answer has them.
+	var routes []api.RouteAccess
+	if !*jsonOut {
+		d, err := cl.App(ctx, pos[0])
+		var ae *api.Error
+		switch {
+		case err == nil:
+			routes = d.Routes
+		case !errors.As(err, &ae) || ae.Status != http.StatusNotFound:
+			return err
+		}
+	}
 	if len(pos) == 2 {
 		i := slices.IndexFunc(all, func(a api.ServiceAccess) bool { return a.Service == pos[1] })
+		if i < 0 && !*jsonOut {
+			if j := slices.IndexFunc(routes, func(r api.RouteAccess) bool { return r.Route == pos[1] }); j >= 0 {
+				c.printRouteAccess(routes[j])
+				return nil
+			}
+		}
 		if i < 0 {
-			return codedErr{exitNotFound, fmt.Sprintf("app %s has no exposed service %q: `sheerglass access show %s` lists them", pos[0], pos[1], pos[0])}
+			return codedErr{exitNotFound, fmt.Sprintf("app %s has no exposed service %q, nor a route of that name: `sheerglass access show %s` lists them", pos[0], pos[1], pos[0])}
 		}
 		if *jsonOut {
 			return printJSON(c.Stdout, all[i])
 		}
-		all = all[i : i+1]
+		all, routes = all[i:i+1], nil
 	} else if *jsonOut {
 		return printJSON(c.Stdout, all)
 	}
-	if len(all) == 0 {
-		fmt.Fprintf(c.Stdout, "app %s exposes no service\n", termLine(pos[0]))
+	if len(all)+len(routes) == 0 {
+		fmt.Fprintf(c.Stdout, "app %s exposes no service and has no route\n", termLine(pos[0]))
 		return nil
 	}
 	for i, a := range all {
@@ -81,7 +101,27 @@ func (c *CLI) accessShow(ctx context.Context, args []string) error {
 		}
 		c.printAccess(pos[0], a)
 	}
+	for i, r := range routes {
+		if i > 0 || len(all) > 0 {
+			fmt.Fprintln(c.Stdout)
+		}
+		c.printRouteAccess(r)
+	}
 	return nil
+}
+
+// printRouteAccess prints who may reach one route to the ingress node's
+// host: its entries, one a line, and that its list changes by its file
+// alone.
+func (c *CLI) printRouteAccess(r api.RouteAccess) {
+	fmt.Fprintf(c.Stdout, "route %s (%s, port %d of the ingress host)\n", termLine(r.Route), termLine(orDash(r.Domain)), r.Port)
+	for _, l := range entryLines(r.Everybody, r.Allow) {
+		fmt.Fprintf(c.Stdout, "  %s\n", termLine(l))
+	}
+	if g := gateLine(r.Gate); g != "" {
+		fmt.Fprintf(c.Stdout, "  ! %s\n", termLine(g))
+	}
+	fmt.Fprintf(c.Stdout, "  the spec file's (routes.%s.allow): it changes by the file alone\n", termLine(r.Route))
 }
 
 // printAccess prints who may reach one service: its entries, one a line in
@@ -274,8 +314,8 @@ func (c *CLI) printPlanSide(label string, a api.ServiceAccess) {
 // printAppAccess prints, for app's page, who may reach each exposed service:
 // one line per entry, in the form access set takes, everybody with none. A
 // server older than lists says nothing of them, and nothing is printed.
-func printAppAccess(w io.Writer, exposed []api.ExposedDomain) error {
-	if !slices.ContainsFunc(exposed, func(e api.ExposedDomain) bool { return e.Access.Service != "" }) {
+func printAppAccess(w io.Writer, exposed []api.ExposedDomain, routes []api.RouteAccess) error {
+	if !slices.ContainsFunc(exposed, func(e api.ExposedDomain) bool { return e.Access.Service != "" }) && len(routes) == 0 {
 		return nil
 	}
 	fmt.Fprintln(w, "\nACCESS")
@@ -299,6 +339,16 @@ func printAppAccess(w io.Writer, exposed []api.ExposedDomain) error {
 		}
 		if g := gateLine(a.Gate); g != "" {
 			t.row(a.Service, orDash(a.Domain), marked(g, true), where)
+		}
+	}
+	// A route's list is its file's alone.
+	for _, r := range routes {
+		name := "route " + r.Route
+		for _, l := range entryLines(r.Everybody, r.Allow) {
+			t.row(name, orDash(r.Domain), l, "file")
+		}
+		if g := gateLine(r.Gate); g != "" {
+			t.row(name, orDash(r.Domain), marked(g, true), "file")
 		}
 	}
 	return t.Flush()

@@ -1235,6 +1235,20 @@ type ExposedDomain struct {
 	Access     ServiceAccess `json:"access"`
 }
 
+// RouteAccess is one of an app's routes to the ingress node's host
+// (routes in sheerglass.yaml): its domain, the host's port and who may
+// reach it, Everybody or the entries of Allow. Its list changes by its file
+// alone. Gate, when set, is why the tokens its list names are refused, a
+// word of ServiceAccess.Gate's.
+type RouteAccess struct {
+	Route     string        `json:"route"`
+	Domain    string        `json:"domain"`
+	Port      int           `json:"port"`
+	Everybody bool          `json:"everybody"`
+	Allow     []AccessEntry `json:"allow"`
+	Gate      string        `json:"gate,omitempty"`
+}
+
 // AppDetail answers GET /v1/apps/{app}: the latest spec version with each
 // value explained (the file's values), the exposed services' domains, the
 // containers the nodes report and the last deployments, newest first.
@@ -1243,9 +1257,12 @@ type AppDetail struct {
 	SpecVersion int             `json:"spec_version"`
 	Spec        []SpecField     `json:"spec"`
 	Exposed     []ExposedDomain `json:"exposed"`
-	Containers  []AppContainer  `json:"containers"`
-	Deployments []Deployment    `json:"deployments"`
-	Resources   []string        `json:"resources"`
+	// Routes are the spec's routes to the ingress node's host, by name;
+	// absent when it has none.
+	Routes      []RouteAccess  `json:"routes,omitempty"`
+	Containers  []AppContainer `json:"containers"`
+	Deployments []Deployment   `json:"deployments"`
+	Resources   []string       `json:"resources"`
 	// LogResources are the resources that run containers (a database, not
 	// a volume), whose logs can be read on their own, by name.
 	LogResources []string `json:"log_resources,omitempty"`

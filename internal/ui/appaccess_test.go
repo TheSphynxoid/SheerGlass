@@ -439,3 +439,25 @@ func TestAccessChangedFromTheDialog(t *testing.T) {
 		t.Errorf("plain preview: %d, dialog %q", pres.StatusCode, dialog)
 	}
 }
+
+// The Domains page lists an app's routes with their lists, their gate's
+// word and that they change by the file alone; a routes-only app is not
+// said to have no domain.
+func TestDomainsPageShowsRoutes(t *testing.T) {
+	var b bytes.Buffer
+	p := pages.AppProps{Name: "office", Section: pages.SecDomains, Actions: pages.AppActions{CanDeploy: true},
+		Routes: routeRows([]api.RouteAccess{{Route: "back", Domain: "back.example.com", Port: 9100,
+			Allow: []api.AccessEntry{{IPs: []string{"203.0.113.10/32"}}}, Gate: api.GatePortClash}})}
+	if err := pages.DomainsPanel(p).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, w := range []string{"back", "back.example.com", "9100", "ips=203.0.113.10/32", "(verify-port-clash)", "routes.back.allow"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("the panel lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "so it has no domain") {
+		t.Errorf("a routes-only app is said to have no domain:\n%s", out)
+	}
+}

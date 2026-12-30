@@ -985,7 +985,8 @@ with its current images. Changing who may reach a service needs the owner's
 explicit yes (rule 4): a narrower list cuts off live users.
 
 ```sh
-sheerglass access show galerie                 # each exposed service: its entries, and whether they are the file's or the dashboard's
+sheerglass access show galerie                 # each exposed service: its entries, and whether they are the file's or the dashboard's; then each route
+sheerglass access show office backoffice       # one route: its domain, the host's port, its entries (the file's alone)
 sheerglass access show galerie web --json      # one service, as the API answers
 sheerglass access set galerie web --entry ips=203.0.113.0/24+2001:db8::/48 --entry token=PARTNER_GATE,header=X-Gate
                                                # shows the plan; asks, or changes nothing without a terminal
@@ -994,6 +995,14 @@ sheerglass access set galerie web --everybody --yes   # anyone, whatever the fil
 sheerglass access clear galerie web --yes             # back to the list in sheerglass.yaml
 ```
 
+- **A route** (`routes` in sheerglass.yaml) is listed after the services,
+  as `route <name> (<domain>, port <n> of the ingress host)`, with its
+  entries and gate word, and in `sheerglass app`'s ACCESS as `route
+  <name>`; in JSON it is the app's `routes` (`GET /v1/apps/{app}`), not the
+  access answer. Its list changes by the file alone: `access set` on a
+  route's name is refused (404, exit 3) with `<name> is a route of app
+  <app>, not a service: its list (routes.<name>.allow) changes by its file
+  alone`.
 - **An entry** is written `ips=<range>[+<range>...]`, `token=<SECRET>`,
   `header=<Header>`, `tailnet` and `tailnet_tags=<tag>[+<tag>...]`, joined
   by commas, one `--entry` each; any one entry

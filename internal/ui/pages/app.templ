@@ -168,6 +168,7 @@ type AppProps struct {
 	// picker offers (DefaultZone preselected), the picker's last input and
 	// the plan of a previewed change.
 	Domains     []DomainRow
+	Routes      []RouteRow // the app's routes to the ingress node's host
 	Zones       []string
 	DefaultZone string
 	DomainForm  DomainForm

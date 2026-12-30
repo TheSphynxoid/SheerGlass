@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
@@ -22,6 +23,15 @@ import (
 // AccessDigest names the list shown: a change is made from it. Open and
 // Clear are the plans of opening it to everybody and of going back to the
 // spec file's list, shown before either is confirmed; nil when not offered.
+// RouteRow is one of the app's routes to the ingress node's host: its
+// name, domain and port, and who may reach it in Access's form (Access's
+// Service is the route's name). Its list changes by its file alone.
+type RouteRow struct {
+	Route, Host string
+	Port        int
+	Access      DomainRow
+}
+
 type DomainRow struct {
 	Service, Host, FileHost string
 	Overridden              bool
@@ -168,8 +178,10 @@ templ DomainsPanel(p AppProps) {
 	<section id="domains-panel" class="panel" aria-labelledby="domains-h">
 		<h2 id="domains-h" class="sr-only">Domains</h2>
 		@SectionNotice(p.Notice, SecDomains)
-		if len(p.Domains) == 0 {
+		if len(p.Domains) == 0 && len(p.Routes) == 0 {
 			<p class="panel-note">No service of this app is exposed, so it has no domain. A service gets one with <code>expose:</code> in sheerglass.yaml.</p>
+		} else if len(p.Domains) == 0 {
+			<p class="panel-note">No service of this app is exposed. Its routes to the ingress node’s host are below.</p>
 		} else {
 			<table class="tbl">
 				<thead>
@@ -288,7 +300,40 @@ templ DomainsPanel(p AppProps) {
 			}
 			<p class="panel-note">A change of a domain, or of who may reach a service, is stored as an override on top of sheerglass.yaml, kept by later deploys, and applied at once by redeploying the app's current images.</p>
 		}
+		if len(p.Routes) > 0 {
+			@routesTable(p.Routes)
+		}
 	</section>
+}
+
+// routesTable lists the app's routes to the ingress node's host, with who
+// may reach each; a route's list changes by its file alone, so no row has
+// an action.
+templ routesTable(rs []RouteRow) {
+	<h3 class="sub-title">Routes to the host</h3>
+	<table class="tbl">
+		<thead>
+			<tr>
+				<th scope="col">Route</th>
+				<th scope="col">Answers on</th>
+				<th scope="col">Port of the ingress host</th>
+				<th scope="col">Who may reach it</th>
+			</tr>
+		</thead>
+		<tbody>
+			for _, r := range rs {
+				<tr>
+					<td><b>{ r.Route }</b></td>
+					<td><code>{ orDash(r.Host) }</code></td>
+					<td><code>{ strconv.Itoa(r.Port) }</code></td>
+					<td>
+						@accessCell(r.Access)
+						<div class="cell-muted cell-sub">Set by the spec file alone (<code>{ "routes." + r.Route + ".allow" }</code>): change it there and deploy.</div>
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
 }
 
 // DomainPlanBox is a previewed domain change and its confirmation.

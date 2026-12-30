@@ -118,7 +118,7 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := printAppAccess(c.Stdout, d.Exposed); err != nil {
+	if err := printAppAccess(c.Stdout, d.Exposed, d.Routes); err != nil {
 		return err
 	}
 

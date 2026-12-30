@@ -578,3 +578,32 @@ func TestAccessUnknownServiceIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+// access show lists an app's routes with their lists, and names one by
+// itself; a routes-only app is no app that "exposes no service".
+func TestAccessShowListsRoutes(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/apps/office/access", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []api.ServiceAccess{})
+	})
+	h.mux.HandleFunc("GET /v1/apps/office", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AppDetail{Routes: []api.RouteAccess{{Route: "back", Domain: "back.example.com", Port: 9100,
+			Allow: []api.AccessEntry{{IPs: []string{"203.0.113.10/32"}}}, Gate: api.GatePortClash}}})
+	})
+	for _, args := range [][]string{{"access", "show", "office"}, {"access", "show", "office", "back"}} {
+		h.reset()
+		if code := h.run(append(args, "--server", h.url)...); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, h.stderr)
+		}
+		out := h.stdout.String()
+		for _, w := range []string{"route back (back.example.com, port 9100 of the ingress host)", "ips=203.0.113.10/32",
+			"! closed (verify-port-clash)", "the spec file's (routes.back.allow): it changes by the file alone"} {
+			if !strings.Contains(out, w) {
+				t.Errorf("%v lacks %q:\n%s", args, w, out)
+			}
+		}
+		if strings.Contains(out, "exposes no service") {
+			t.Errorf("%v: %s", args, out)
+		}
+	}
+}

@@ -525,6 +525,9 @@ func (s *Service) planAccess(ctx context.Context, a Actor, app, service string, 
 		return ch, err
 	}
 	sv, ok := sp.Services[service]
+	if _, route := sp.Routes[service]; !ok && route {
+		return ch, serviceErr(KindNotFound, "%s is a route of app %s, not a service: its list (routes.%s.allow) changes by its file alone; edit sheerglass.yaml and deploy it", service, app, service)
+	}
 	if !ok {
 		return ch, serviceErr(KindNotFound, "app %q has no service %q", app, service)
 	}

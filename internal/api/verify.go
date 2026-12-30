@@ -903,18 +903,30 @@ func gatedLists(ctx context.Context, sc *store.Scoped, app string, f *model.Assi
 // service; token-not-admitted only on a service one of whose own tokens has
 // no entry. A service of addresses alone has none.
 func (s *Service) serviceGates(ctx context.Context, sc *store.Scoped, app string) (map[string]string, error) {
+	services, _, err := s.listGates(ctx, sc, app)
+	return services, err
+}
+
+// listGates are serviceGates, and the same of app's routes by name.
+func (s *Service) listGates(ctx context.Context, sc *store.Scoped, app string) (services, routes map[string]string, err error) {
 	_, closed, err := s.gateClosed(ctx, sc, app)
 	if err != nil || len(closed) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	g := closed[0]
-	out := map[string]string{}
+	services, routes = map[string]string{}, map[string]string{}
 	for _, l := range gatedLists(ctx, sc, app, g.f) {
-		if l.owner.service != "" && (g.word != GateTokenNotAdmitted || l.missing) {
-			out[l.owner.service] = g.word
+		if g.word == GateTokenNotAdmitted && !l.missing {
+			continue
+		}
+		switch {
+		case l.owner.service != "":
+			services[l.owner.service] = g.word
+		case l.owner.route != "":
+			routes[l.owner.route] = g.word
 		}
 	}
-	return out, nil
+	return services, routes, nil
 }
 
 // gateWarning is WarnGateClosed's message of app's gate word: a node word

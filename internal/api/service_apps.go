@@ -257,9 +257,14 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 			return AppDetail{}, err
 		}
 		dom := domainOverrides(ovr)
-		gates, err := s.serviceGates(ctx, sc, app)
+		gates, routeGates, err := s.listGates(ctx, sc, app)
 		if err != nil {
 			return AppDetail{}, err
+		}
+		for _, rn := range slices.Sorted(maps.Keys(a.Routes)) {
+			r := a.Routes[rn]
+			d.Routes = append(d.Routes, RouteAccess{Route: rn, Domain: r.Domain, Port: r.Port,
+				Everybody: r.Allow == nil, Allow: wireList(r.Allow), Gate: routeGates[rn]})
 		}
 		for _, sn := range slices.Sorted(maps.Keys(a.Services)) {
 			e := a.Services[sn].Expose

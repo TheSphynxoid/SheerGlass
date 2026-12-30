@@ -2676,6 +2676,23 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (time, host, the address matched, which kind of entry was missing),
   reachable by whoever may read the app's access, in the CLI and on the
   Domains page; never a header or a token.
+- **A routes-only app's status is unknown for good.** An app with
+  `routes` and no service runs no container, so `sheerglass ps` and
+  `status` say `unknown` and the UI `WAITING` however its routes are
+  served; a route's own state (served, or `route-closed` with its word) is
+  in `status`'s warnings alone. `access show`, `sheerglass app` and the
+  Domains page show each route with its list and gate word since v0.21.0.
+  Fix: an app's state from its routes when it has no service (served, or
+  closed with the word), on the app's page and in `ps`.
+- **An ingress container that can't start is not named.** When `sg-caddy`
+  (or another of the edge's containers) can't be created or started,
+  `status` says nothing of it, `platform status` says only that the node's
+  assignment "is not all applied yet; the deploys to it say why", and the
+  deploys name only the app's containers; `ps` shows it with the state `-`.
+  Only `journalctl -u sheerglass-agent` on the node says why. Fix: the
+  node's report names the box's own containers that failed to apply, in
+  SheerGlass's words, and `status` and `platform status` warn with the
+  container's name and the reason's word.
 - **A verifier that listens but that Caddy can't reach has no word.** A host
   firewall without the rule for `ingress.verify_port` (install.md's own
   case): every request with a token waits out Caddy's tries and gets 403,

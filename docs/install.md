@@ -1886,7 +1886,8 @@ change** shows the plan, which you then confirm. **Open to everybody…** and
 **Back to the file's list…** are confirmed with their own plans. The menu is
 there only for whoever may deploy the app, and only for a service with a
 domain. An AI agent's change waits for its person's approval. A route's list
-(`routes.*.allow`) changes by its file alone.
+(`routes.*.allow`) changes by its file alone; `sheerglass access show <app>`
+and the Domains page list each route with its list.
 
 **The verifier's port.** A list with a token or a tailnet entry is checked
 by the verifier, which the ingress node's agent runs on the edge network's

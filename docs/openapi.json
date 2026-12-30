@@ -278,6 +278,13 @@
             },
             "type": "array"
           },
+          "routes": {
+            "description": "Routes are the spec's routes to the ingress node's host, by name; absent when it has none.",
+            "items": {
+              "$ref": "#/components/schemas/RouteAccess"
+            },
+            "type": "array"
+          },
           "spec": {
             "items": {
               "$ref": "#/components/schemas/SpecField"
@@ -3319,6 +3326,33 @@
         "description": "RotateTOTPResponse carries the new seed's URI; it is shown once.",
         "properties": {
           "totp_uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RouteAccess": {
+        "description": "RouteAccess is one of an app's routes to the ingress node's host (routes in sheerglass.yaml): its domain, the host's port and who may reach it, Everybody or the entries of Allow. Its list changes by its file alone. Gate, when set, is why the tokens its list names are refused, a word of ServiceAccess.Gate's.",
+        "properties": {
+          "allow": {
+            "items": {
+              "$ref": "#/components/schemas/AccessEntry"
+            },
+            "type": "array"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "everybody": {
+            "type": "boolean"
+          },
+          "gate": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "route": {
             "type": "string"
           }
         },
