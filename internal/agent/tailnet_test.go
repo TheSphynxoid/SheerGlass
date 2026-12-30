@@ -914,3 +914,47 @@ func TestReportBoundsAStuckTailscaled(t *testing.T) {
 		t.Errorf("once it answers: %+v", r)
 	}
 }
+
+// stateAsker answers Self with the state it holds, counting the asks.
+type stateAsker struct {
+	mu    sync.Mutex
+	state string
+	asks  int
+}
+
+func (a *stateAsker) WhoIs(context.Context, netip.Addr) (tailnetPeer, error) {
+	return tailnetPeer{}, errTailnetNoPeer
+}
+
+func (a *stateAsker) Self(context.Context) (tailnetSelf, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.asks++
+	return tailnetSelf{State: a.state, Tailnet: "tail.example", ID: "self"}, nil
+}
+
+// A device read while tailscaled starts (a new tailnet image, a restart) is
+// kept for tailnetRetryAfter, not tailnetSelfFor: the routes on the tailnet
+// answer once it runs, not up to 30 seconds after.
+func TestSelfNotRunningIsReadAgainSoon(t *testing.T) {
+	clk := clock.NewFake(vStart)
+	a := &stateAsker{state: "starting"}
+	src := &tailnetSource{ask: a, clk: clk}
+	ctx := context.Background()
+	if s, ok := src.selfFor(ctx); !ok || s.State != "starting" {
+		t.Fatalf("the first read: %+v, %v", s, ok)
+	}
+	a.mu.Lock()
+	a.state = "running"
+	a.mu.Unlock()
+	clk.Advance(tailnetRetryAfter)
+	if s, ok := src.selfFor(ctx); !ok || s.State != "running" {
+		t.Errorf("%s after a starting device: %+v, %v; want it read again", tailnetRetryAfter, s, ok)
+	}
+	// A running one is kept.
+	clk.Advance(tailnetSelfFor / 2)
+	src.selfFor(ctx)
+	if a.asks != 2 {
+		t.Errorf("a running device was asked %d times, want 2", a.asks)
+	}
+}

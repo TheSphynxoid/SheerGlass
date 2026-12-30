@@ -440,7 +440,7 @@ var registry = []Entry{
 		Key: "tailnet.image", Title: "Tailnet image", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "string", Default: DefaultTailnetImage, Example: DefaultTailnetImage,
 		Explain: "The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. " +
-			"Changing it restarts that node, which stops the tailnet's routes for a few seconds.",
+			"Changing it restarts that node, which stops the tailnet's routes for about 10 seconds.",
 	}, "", validImage, func(s *Snapshot, v string) { s.Tailnet.Image = v }),
 	def(Entry{
 		Key: "tailnet.hostname", Title: "Tailnet host name", Group: GroupTailnet, Scope: ScopeServer, Apply: ApplyRecompose,

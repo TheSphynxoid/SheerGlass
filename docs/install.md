@@ -2138,8 +2138,18 @@ minute) it is on `tailscale up`'s command line, which any user of the host
 can read: that is why it must be single use. Once the node reports it joined
 (a report of the device running on the control server `tailnet.control_url`
 names, from an assignment that carried the key), `sg-tailnet` is made again
-without it, which stops the tailnet's routes for a few seconds, once (the
-deploy or the save that sends a key says so). Its state in
+without it, which stops the tailnet's routes for about 10 seconds, once (the
+deploy or the save that sends a key says so). Until then the server asks the
+node for a report at each of its polls, so that happens within about 30
+seconds (one poll) of the device running.
+
+A pair stopped while its device first joins (by hand, by Docker, or by the
+agent, as `tailnet-route-unread` does) can spend the single-use key: the
+control server took it, but tailscaled had not yet saved its state, so the
+next start finds no login and `sheerglass status` says
+`tailnet-needs-login`. Make a new single-use key and save it
+(`sheerglass settings set tailnet.auth_key < tailnet-key.txt`): the old one
+is used up and can't be sent again. Its state in
 `sg-tailnetstate-<hash>`, a volume of that control server's, keeps it joined
 from then on. A key saved while the device is joined is not sent to it
 (nothing stops); one saved after the device said it needs a login is, and
@@ -2151,7 +2161,7 @@ empty state volume of the new server's (never the old server's state), and
 from the save until the device has joined the new server the routes on the
 tailnet answer 403, so that the old tailnet's devices keep no access;
 `sheerglass status` says `tailnet-server-changed` meanwhile. Once it has
-joined, the key leaves its config (a few seconds' stop) and the old server's
+joined, the key leaves its config (a stop of about 10 seconds) and the old server's
 state volume is removed from the node. The old device stays in the old
 server's admin: delete it there. If the node
 can't run the pair later (its agent rolled back, the key can't be read),
@@ -2297,11 +2307,12 @@ devices that need the tailnet's services.
 **Stops and changes.** Every start or recreate of `sg-tailnet` (a new
 `tailnet.image`, a restart by hand or by Docker's policy) makes
 `sg-caddytailnet` again: the tailnet's routes stop for tailscaled's start
-and Caddy's, a few seconds plus Docker's create time; nothing else is
-touched. A save that makes the pair anew while it runs (`tailnet.image`,
+(from its saved state) and Caddy's, about 10 seconds plus Docker's create
+time (a trial with Headscale measured 7 to 10), and answer 403 meanwhile;
+nothing else is touched. A save that makes the pair anew while it runs (`tailnet.image`,
 `tailnet.control_url` with its new key, `tailnet.hostname`,
 `ingress.caddy_image`, or `public.dns01` and its token where they cover the
-tailnet's names) says so: the tailnet's routes stop for a few seconds, or a
+tailnet's names) says so: the tailnet's routes stop for about 10 seconds, or a
 minute when the routes of the pair's network namespace can't be read at
 once, and nothing else does. When no route needs the tailnet any more, the
 pair is removed and its volumes stay; its device stays in your tailnet until
@@ -4758,7 +4769,7 @@ release with migrations. What to know:
   Caddy and of the verifier's table, never a container made again, with one
   exception: the first tailnet entry starts the tailnet pair, whose
   `sg-tailnet` is made again once without its key after it joined (the
-  tailnet's routes stop for a few seconds, as the deploy says), and the last
+  tailnet's routes stop for about 10 seconds, as the deploy says), and the last
   one removes the pair ("The tailnet").
 - **Specs stay valid.** A `sheerglass.yaml` without `version` is version 1,
   as before. Only a file that uses `allow`, `routes` or `tailnet_dns` says
@@ -6113,7 +6124,7 @@ Example: `https://headscale.example.net`
 
 Tailnet image. Type: string. Default: `"tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"`. Scope: server. Applies: recompose.
 
-The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. Changing it restarts that node, which stops the tailnet's routes for a few seconds.
+The container image of the box's tailnet node (Tailscale's official image), pinned by its digest. Changing it restarts that node, which stops the tailnet's routes for about 10 seconds.
 
 System setting: an operator saves it.
 

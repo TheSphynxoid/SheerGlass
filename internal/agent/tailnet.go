@@ -358,6 +358,7 @@ type tailnetSource struct {
 	mu       sync.Mutex
 	self     *tailnetSelf
 	at       time.Time
+	keep     time.Duration // how long self is used: tailnetSelfFor, or tailnetRetryAfter for one not running
 	failedAt time.Time
 	stuckAt  time.Time     // a report's read was cut short by its wait
 	fetching chan struct{} // closed when the read under way ends
@@ -378,13 +379,14 @@ func (s *tailnetSource) markStuck() {
 }
 
 // selfFor is the box's device as last read, read again when older than
-// tailnetSelfFor (once at a time; a check waits for it within ctx); false
-// when it can't be read, and then for tailnetRetryAfter.
+// tailnetSelfFor, or tailnetRetryAfter when it was not running (once at a
+// time; a check waits for it within ctx); false when it can't be read, and
+// then for tailnetRetryAfter.
 func (s *tailnetSource) selfFor(ctx context.Context) (tailnetSelf, bool) {
 	for {
 		s.mu.Lock()
 		now := s.clk.Now()
-		if s.self != nil && now.Sub(s.at) < tailnetSelfFor {
+		if s.self != nil && now.Sub(s.at) < s.keep {
 			v := *s.self
 			s.mu.Unlock()
 			return v, true
@@ -419,6 +421,14 @@ func (s *tailnetSource) selfFor(ctx context.Context) (tailnetSelf, bool) {
 			s.self = nil
 		default:
 			s.self, s.at, s.failedAt, s.stuckAt = &v, s.clk.Now(), time.Time{}, time.Time{}
+			// A device not running yet (tailscaled starting after a new
+			// image or a restart) refuses every check while it is used:
+			// read again as soon as a failed read would be, so its routes
+			// answer once it runs.
+			s.keep = tailnetSelfFor
+			if v.State != "running" || v.Tailnet == "" {
+				s.keep = tailnetRetryAfter
+			}
 		}
 		s.mu.Unlock()
 		return v, err == nil

@@ -78,7 +78,7 @@ const tailnetLoginGrace = 5 * time.Minute
 
 // tailnetStopNote is what a save or a deploy that makes the pair anew says:
 // its one announced stop, of the tailnet routes alone.
-const tailnetStopNote = "the box's tailnet pair (sg-tailnet and sg-caddytailnet) is made anew: the routes served on the tailnet stop for a few seconds (a minute when the routes of its network namespace can't be read at once); nothing else stops"
+const tailnetStopNote = "the box's tailnet pair (sg-tailnet and sg-caddytailnet) is made anew: the routes served on the tailnet stop for about 10 seconds, while the new tailscaled starts (a minute when the routes of its network namespace can't be read at once); nothing else stops"
 
 // tailnetGoneNote is what a deploy that takes the pair away says.
 func tailnetGoneNote(host string) string {
@@ -217,6 +217,34 @@ func (s *Service) tailnetJoinOf(ctx context.Context, ingID string) (tailnetJoin,
 	}
 	j.keyAt, err = s.tailnetKeyAt(ctx)
 	return j, err
+}
+
+// tailnetJoinAwaited reports whether nodeID runs the tailnet pair with the
+// auth key it was last sent and has not been told to have joined, or has
+// not applied the pair without it since: its polls then ask for a report
+// (ReportRequestHeader), so the join is recorded, and the spent key taken
+// out of sg-tailnet's config, at the first report after the device runs,
+// not when the node next has something else to say. A node that never
+// carried the pair reads one row of its own.
+func (s *Service) tailnetJoinAwaited(ctx context.Context, nodeID string) bool {
+	tj, err := s.st.NodeTailnetJoin(ctx, nodeID)
+	if err != nil {
+		return false
+	}
+	if tj.RemovalDue {
+		return true
+	}
+	if tj.KeyGen == 0 {
+		return false
+	}
+	j := tailnetJoin{TailnetJoin: tj}
+	if j.JoinedAt > 0 && j.LostAt == 0 {
+		return false // joined: no key is sent
+	}
+	if j.keyAt, err = s.tailnetKeyAt(ctx); err != nil || j.keyAt == 0 {
+		return false
+	}
+	return j.withKey() && j.KeyGenAt == j.keyAt
 }
 
 // tailnetKeyAt is the time (unix ns) tailnet.auth_key was set, 0 for none,
@@ -922,7 +950,7 @@ func pairChangeNotes(before, after string, withKey bool, snap *settings.Snapshot
 // tailnetJoinNote is what the deploy that brings the pair with its key
 // says: the key leaves sg-tailnet's config once the device has joined,
 // which is one more stop, of the tailnet routes alone.
-const tailnetJoinNote = "once the box's device has joined the tailnet, sg-tailnet is made again without its auth key, so that the key stays in its config no longer than needed: the routes served on the tailnet stop for a few seconds then, once; nothing else stops"
+const tailnetJoinNote = "once the box's device has joined the tailnet, sg-tailnet is made again without its auth key, so that the key stays in its config no longer than needed: the routes served on the tailnet stop for about 10 seconds then, once; nothing else stops"
 
 // tailnetKeptNote is what saving a key says while the device is joined.
 const tailnetKeptNote = "the box's tailnet device has joined, so the new key is not sent to it and nothing stops: a key is used only once the device must log in again, and only one saved after it said so (tailnet-needs-login)"

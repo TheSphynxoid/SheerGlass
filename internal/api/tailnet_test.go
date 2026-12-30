@@ -287,14 +287,14 @@ func TestTailnetPairRemovedKeepsState(t *testing.T) {
 }
 
 // A change of what the pair is made from, while it runs, says its one
-// stop: the tailnet's routes, for a few seconds; nothing else is made anew.
+// stop: the tailnet's routes, for about 10 seconds; nothing else is made anew.
 // While it does not run, the same save says nothing of it.
 func TestTailnetImageChangeSaysItStops(t *testing.T) {
 	ctx := context.Background()
 	f, _, _ := tailnetBox(t)
 	svc := f.srv.Service()
 	res, err := svc.SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"tailnet.image": "tailscale/tailscale:v1.90.1"}), false)
-	if err != nil || saysPart(res.Warnings, "a few seconds") {
+	if err != nil || saysPart(res.Warnings, "about 10 seconds") {
 		t.Fatalf("no pair: %+v, %v", res.Warnings, err)
 	}
 	deployAs(t, f, org, "shop", exposedSpec("shop", "shop.example.test"), nil)
@@ -694,7 +694,7 @@ func TestTailnetKeyOnlyUntilTheFirstJoin(t *testing.T) {
 	if has, h := pairHasKey(t, f); has || h != joinedHash {
 		t.Error("a new key, the device joined, made sg-tailnet again")
 	}
-	if saysPart(r2.Warnings, "a few seconds") || !saysPart(r2.Warnings, "a key is used only once the device must log in again") {
+	if saysPart(r2.Warnings, "about 10 seconds") || !saysPart(r2.Warnings, "a key is used only once the device must log in again") {
 		t.Errorf("the save says %q", r2.Warnings)
 	}
 	// The device lost its state: still no key, until a person saves one.
@@ -735,7 +735,7 @@ func TestTailnetSaveSaysWhatItDoes(t *testing.T) {
 		t.Fatal("joined, the key stays")
 	}
 	res := deployAs(t, f, org, "wiki", tailnetOnly("wiki", "wiki.example.net", ""), nil)
-	if saysPart(res.Warnings, "a few seconds") {
+	if saysPart(res.Warnings, "about 10 seconds") {
 		t.Errorf("a second app on the tailnet says the pair stops: %q", res.Warnings)
 	}
 	type step struct {
@@ -1351,5 +1351,49 @@ func TestTailnetNotAnsweringWarns(t *testing.T) {
 	tailnetReport(t, f, "running")
 	if warned() {
 		t.Error("still said once it answers")
+	}
+}
+
+// While the ingress node runs the pair with its auth key, every poll asks
+// it to report, so the join is told, and the spent key taken out, at the
+// first report after the device runs, not when the node next has something
+// else to say; once the node applied the pair without the key, polls ask
+// no more.
+func TestPollAsksForTheJoinUntilTheKeyIsGone(t *testing.T) {
+	f, _, _ := tailnetBox(t)
+	ctx := context.Background()
+	asked := func(what string) bool {
+		t.Helper()
+		ans, err := f.node.Poll(ctx, f.nodeID, 0, "")
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return ans.ReportRequested
+	}
+	// Heard from, and no pair: no ask.
+	if err := f.node.Report(ctx, f.nodeID, Report{}); err != nil {
+		t.Fatal(err)
+	}
+	if asked("no pair") {
+		t.Error("a node with no pair is asked to report")
+	}
+	deployAs(t, f, org, "office", tailnetOnly("office", "office.example.test", ""), nil)
+	markDone(t, f, "office") // no deploy settling, which asks too
+	if has, _ := pairHasKey(t, f); !has {
+		t.Fatal("the pair has no key")
+	}
+	if !asked("the pair with its key") || !asked("again") {
+		t.Error("a pair with its key: the polls don't ask for the join")
+	}
+	tailnetReport(t, f, "running") // the join: the key is taken out
+	if has, _ := pairHasKey(t, f); has {
+		t.Fatal("joined, and the pair keeps its key")
+	}
+	if !asked("the removal composed, not yet applied") {
+		t.Error("the key's removal not yet applied: the poll doesn't ask")
+	}
+	tailnetReport(t, f, "running") // applied without the key
+	if asked("the key gone") {
+		t.Error("the key gone: the poll still asks")
 	}
 }

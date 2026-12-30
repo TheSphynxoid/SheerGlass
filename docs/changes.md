@@ -126,7 +126,7 @@ release you know. The whole story of a release is in
   pair has no network of its own: it is on sg-edge and the routes' app
   networks, so no app's pin is refused for it. The key is in sg-tailnet's
   config until the device first joins; then sg-tailnet is made again
-  without it (the tailnet's routes stop for a few seconds, once, as the
+  without it (the tailnet's routes stop for about 10 seconds, once, as the
   deploy that brings the pair says). A key saved while the device is joined
   is not sent: save one after `tailnet-needs-login`. The pair's state is a
   volume of its control server's (`sg-tailnetstate-<hash>`): changing

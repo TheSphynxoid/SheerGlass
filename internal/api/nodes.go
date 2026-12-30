@@ -662,7 +662,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		// A node not heard from since this server started is asked to
 		// report, so its sg-edge gateway (publiclocal.go) is known without
 		// waiting for its next event.
-		if s.edgeGW.askReport(p.nodeID, s.now()) || s.settling(ctx, p) {
+		if s.edgeGW.askReport(p.nodeID, s.now()) || s.settling(ctx, p) || s.tailnetJoinAwaited(ctx, p.nodeID) {
 			w.Header().Set(ReportRequestHeader, "1")
 		}
 	}
