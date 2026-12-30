@@ -301,7 +301,9 @@ func checkEntry(place string, e AllowEntry, add func(string, ...any)) {
 	seen := make(map[string]bool, len(e.IPs))
 	for _, s := range e.IPs {
 		if why := prefixRefused(s); why != "" {
-			add("%s: %s", field("ips"), why)
+			// Whole: prefixRefused cuts what it quotes itself, and a
+			// suggestion cut short could name the wider range alone.
+			add("%s: "+strings.ReplaceAll(why, "%", "%%"), field("ips"))
 		} else if seen[s] {
 			add("%s: %s is given twice", field("ips"), s)
 		}
@@ -348,6 +350,10 @@ func reservedGateHeader(h string) bool {
 func prefixRefused(s string) string {
 	p, err := netip.ParsePrefix(s)
 	if err != nil {
+		// One address: its own range, never a wider one.
+		if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" && !a.Is4In6() {
+			return fmt.Sprintf("%q is not an address range: write %s for that one address", s, netip.PrefixFrom(a, a.BitLen()))
+		}
 		return fmt.Sprintf("%q is not an address range like 203.0.113.0/24 or 2001:db8::/48", cutText(s, maxQuoted))
 	}
 	switch {
@@ -360,7 +366,10 @@ func prefixRefused(s string) string {
 	case p.Bits() == 0:
 		return fmt.Sprintf("%s is every address: leave allow out for everybody", s)
 	case p != p.Masked():
-		return fmt.Sprintf("%s has host bits set: write %s", s, p.Masked())
+		// Never only the wider range: who meant one address would open it
+		// to the whole range.
+		return fmt.Sprintf("%s has host bits set: write %s for that one address, or %s for the whole range (SheerGlass doesn't guess which)",
+			s, netip.PrefixFrom(p.Addr(), p.Addr().BitLen()), p.Masked())
 	case p.String() != s:
 		return fmt.Sprintf("%s is not written as SheerGlass writes it: write %s", s, p)
 	}

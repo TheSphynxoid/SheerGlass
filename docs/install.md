@@ -1677,9 +1677,13 @@ The conditions an entry can hold:
 | `tailnet_tags` | `tailnet_tags: [tag:ci]`, beside `tailnet` | comes from a tagged device with one of those tags, never a person's untagged device |
 
 The limits: at most 64 ranges and 8 tokens over the whole list, and 16 tags
-in an entry. A range is written without host bits (`10.0.0.0/8`, not
-`10.0.0.1/8`), and `0.0.0.0/0` and `::/0` are refused: leave the list out
-to let everybody in.
+in an entry. One address is a range of its own: `203.0.113.10/32` (IPv4) or
+`2001:db8::10/128` (IPv6); a bare `203.0.113.10` is refused, and the
+refusal names its `/32`. A range is written without host bits
+(`10.0.0.0/8`, not `10.0.0.1/8`): `203.0.113.10/24` is refused, and the
+refusal offers both `203.0.113.10/32` (that one address) and
+`203.0.113.0/24` (all 256), never guessing which you meant. `0.0.0.0/0`
+and `::/0` are refused: leave the list out to let everybody in.
 
 What you need before you use one:
 

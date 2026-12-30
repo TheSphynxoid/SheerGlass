@@ -1007,7 +1007,10 @@ sheerglass access clear galerie web --yes             # back to the list in shee
   one line each, under ACCESS, and `everybody` for a service without a list.
 - **The list is checked before anything is sent**, by the rules a file's
   list is checked by, and refused in the server's own words, such as
-  `allow[0].ips: 10.0.0.1/8 has host bits set: write 10.0.0.0/8` (exit 2).
+  `allow[0].ips: 10.0.0.1/8 has host bits set: write 10.0.0.1/32 for that
+  one address, or 10.0.0.0/8 for the whole range (SheerGlass doesn't guess
+  which)` (exit 2). Don't pick the wider range for the person: one address
+  is `/32` (IPv4) or `/128` (IPv6); ask which they meant.
   A value written where a condition or a secret's name goes is never
   repeated.
 - **The plan comes first.** It shows the list now and after, then what the

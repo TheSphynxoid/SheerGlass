@@ -1825,7 +1825,7 @@ func TestBrowserAccessDialog(t *testing.T) {
 		if (visit > 1) { out.left = location.pathname; return; }
 		let dialog = await open();
 		let plan = await preview(dialog, "ips=10.0.0.1/8");
-		out.refused = dialog.open + ", " + plan.textContent.includes("has host bits set: write 10.0.0.0/8");
+		out.refused = dialog.open + ", " + plan.textContent.includes("has host bits set: write 10.0.0.1/32 for that one address, or 10.0.0.0/8 for the whole range");
 		plan = await preview(dialog, "ips=203.0.113.0/24");
 		out.closes = plan.textContent.includes("It closes:") + ", " + [...plan.querySelectorAll("code.given")].map((e) => e.textContent).join(" ");
 		plan.querySelector('input[name="confirm"]').checked = true;
